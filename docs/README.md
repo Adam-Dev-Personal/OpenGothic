@@ -20,6 +20,7 @@ How the fork is built, run and developed, and why.
 | [workflow.md](tech/workflow.md) | Branches, pull requests, docs-update rule, release policy |
 | [decisions.md](tech/decisions.md) | Dated decision log |
 | [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents (planned) |
+| [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
 
 ## Feature documentation (`features/`)
 

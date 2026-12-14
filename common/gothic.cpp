@@ -183,6 +183,7 @@ Gothic::Gothic(GameModDescriptor desc) {
   defaults.reset(new IniFile());
   defaults->set("GAME", "enableMouse",         1);
   defaults->set("GAME", "mouseSensitivity",    0.5f);
+  defaults->set("GAME", "mouseCursorToggle",   0);
   defaults->set("GAME", "invCatOrder",         "COMBAT,POTION,FOOD,ARMOR,MAGIC,RUNE,DOCS,OTHER,NONE");
   defaults->set("GAME", "invMaxColumns",       5);
   defaults->set("GAME", "animatedWindows",     1);

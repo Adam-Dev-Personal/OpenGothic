@@ -31,6 +31,7 @@ class GameMenu : public Tempest::Widget {
     void onBeginTouch(Tempest::Point pos);
     void onDragTouch(Tempest::Point pos);
     void onEndTouch(bool activate);
+    void onMouseMove(Tempest::Point pos);
     void onTick();
     void processMusicTheme();
 
@@ -100,6 +101,7 @@ class GameMenu : public Tempest::Widget {
     void                                  getText(const Item &it, std::vector<char>& out);
     const GthFont&                        getTextFont(const Item &it);
     Item*                                 touchHitTest(Item& p, Tempest::Point pos);
+    Item*                                 selectAt(Tempest::Point pos);
 
     static bool                           isSelectable(const std::shared_ptr<zenkit::IMenuItem>& item);
     static bool                           isHorSelectable(const std::shared_ptr<zenkit::IMenuItem>& item);

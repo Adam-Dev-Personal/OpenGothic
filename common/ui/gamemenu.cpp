@@ -30,7 +30,6 @@ static const float scriptDiv=8192.0f;
 struct GameMenu::ListContentDialog : Dialog {
   ListContentDialog(Item& textView):textView(textView) {
     setFocusPolicy(ClickFocus);
-    setCursorShape(CursorShape::Hidden);
     setFocus(true);
     }
 
@@ -78,7 +77,6 @@ struct GameMenu::ListContentDialog : Dialog {
 struct GameMenu::ListViewDialog : Dialog {
   ListViewDialog(GameMenu& owner, Item& list):owner(owner),list(list){
     setFocusPolicy(ClickFocus);
-    setCursorShape(CursorShape::Hidden);
     setFocus(true);
     status = toStatus(list.handle->user_string[0]);
     }
@@ -194,7 +192,6 @@ struct GameMenu::ListViewDialog : Dialog {
 struct GameMenu::KeyEditDialog : Dialog {
   KeyEditDialog(){
     setFocusPolicy(ClickFocus);
-    setCursorShape(CursorShape::Hidden);
     setFocus(true);
     }
   void keyDownEvent(KeyEvent &e) override { e.accept(); }
@@ -219,7 +216,6 @@ struct GameMenu::KeyEditDialog : Dialog {
 struct GameMenu::SavNameDialog : Dialog {
   SavNameDialog(std::string& text):text(text), text0(text) {
     setFocusPolicy(ClickFocus);
-    setCursorShape(CursorShape::Hidden);
     setFocus(true);
     }
 
@@ -268,7 +264,6 @@ struct GameMenu::SavNameDialog : Dialog {
 
 GameMenu::GameMenu(MenuRoot &owner, KeyCodec& keyCodec, zenkit::DaedalusVm& vm, std::string_view menuSection, KeyCodec::Action kClose)
   :owner(owner), keyCodec(keyCodec), vm(&vm), kClose(kClose) {
-  setCursorShape(CursorShape::Hidden);
   timer.timeout.bind(this,&GameMenu::onTick);
   timer.start(100);
 
@@ -611,10 +606,7 @@ GameMenu::Item* GameMenu::touchHitTest(Item& p, Point pos) {
   return nullptr;
   }
 
-void GameMenu::onBeginTouch(Point pos) {
-  touchSlider = nullptr;
-  touchActive = false;
-
+GameMenu::Item* GameMenu::selectAt(Point pos) {
   // reverse of draw order
   for(uint32_t i = zenkit::IMenu::item_count; i-- > 0;) {
     if(hItems[i].handle==nullptr)
@@ -627,17 +619,23 @@ void GameMenu::onBeginTouch(Point pos) {
     auto hit = touchHitTest(hItems[i], pos);
     if(hit==nullptr)
       continue;
-    setSelection(int(i), -1);
-    if(auto s = selectedItem()) {
-      updateSavThumb(*s);
-      touchActive = true;
+    if(i!=curItem) {
+      setSelection(int(i), -1);
+      if(auto s = selectedItem())
+        updateSavThumb(*s);
+      update();
       }
-    if(hit->handle->type==zenkit::MenuItemType::SLIDER) {
-      touchSlider = hit;
-      break;
-      }
-    break;
+    return hit;
     }
+  return nullptr;
+  }
+
+void GameMenu::onBeginTouch(Point pos) {
+  auto hit    = selectAt(pos);
+  touchActive = hit != nullptr && selectedItem() != nullptr;
+  touchSlider = nullptr;
+  if(touchActive && hit->handle->type == zenkit::MenuItemType::SLIDER)
+    touchSlider = hit;
   }
 
 void GameMenu::onDragTouch(Point pos) {
@@ -666,6 +664,13 @@ void GameMenu::onEndTouch(bool activate) {
   touchActive = false;
   if(activate && tap)
     onKeyboard(KeyCodec::ActionGeneric);
+  }
+
+void GameMenu::onMouseMove(Point pos) {
+  const uint32_t prev = curItem;
+  selectAt(pos);
+  if(curItem != prev)
+    Gothic::inst().emitGlobalSound("MENU_BROWSE");
   }
 
 void GameMenu::onKeyboard(KeyCodec::Action key) {

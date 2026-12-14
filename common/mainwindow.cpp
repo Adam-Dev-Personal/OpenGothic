@@ -29,6 +29,10 @@
 
 using namespace Tempest;
 
+static bool isAltKey(Event::KeyType k) {
+  return k == Event::K_LAlt || k == Event::K_RAlt;
+  }
+
 MainWindow::MainWindow(Device& device)
   : Window(Maximized),device(device),swapchain(device,hwnd()),
     atlas(device),rootMenu(keycodec),inventory(keycodec),
@@ -134,6 +138,10 @@ MainWindow::~MainWindow() {
 
 float MainWindow::uiScale() const {
   return SystemApi::uiScale(hwnd());
+  }
+
+bool MainWindow::uiCursor() const {
+  return isUiActive() || cursorModifier();
   }
 
 void MainWindow::setupUi() {
@@ -299,7 +307,7 @@ void MainWindow::resizeEvent(SizeEvent&) {
   if(auto camera = Gothic::inst().camera())
     camera->setViewport(swapchain.w(),swapchain.h());
 
-  if(SystemApi::isFullscreen(hwnd())) {
+  if(SystemApi::isFullscreen(hwnd()) && !uiCursor()) {
     setCursorPosition(Point(w()/2,h()/2));
     }
 
@@ -321,6 +329,8 @@ void MainWindow::metricsEvent(DisplayMetricsEvent& event) {
   }
 
 void MainWindow::mouseDownEvent(MouseEvent &event) {
+  if(uiCursor())
+    return;
   if(event.button<sizeof(mouseP))
     mouseP[event.button]=true;
   auto act     = keycodec.tr(event);
@@ -329,6 +339,8 @@ void MainWindow::mouseDownEvent(MouseEvent &event) {
   }
 
 void MainWindow::mouseUpEvent(MouseEvent &event) {
+  if(event.button < sizeof(mouseP) && !mouseP[event.button])
+    return;
   auto act     = keycodec.tr(event);
   auto mapping = keycodec.mapping(event);
   player.onKeyReleased(act,mapping);
@@ -346,10 +358,14 @@ void MainWindow::mouseDragEvent(MouseEvent &event) {
   }
 
 void MainWindow::mouseMoveEvent(MouseEvent &event) {
+  if(!isUiActive() && cursorModifier())
+    onHudCursor(event.pos());
   processMouse(event,SystemApi::isFullscreen(hwnd()));
   }
 
 void MainWindow::processMouse(MouseEvent& event, bool enable) {
+  if(uiCursor())
+    return;
   auto center = Point(w()/2,h()/2);
   if(enable && event.pos()!=center && hasFocus()) {
     dMouse += (event.pos()-center);
@@ -359,7 +375,7 @@ void MainWindow::processMouse(MouseEvent& event, bool enable) {
 
 void MainWindow::tickMouse(uint64_t dt) {
   auto camera = Gothic::inst().camera();
-  if(dialogs.hasContent() || Gothic::inst().isPause() || camera==nullptr || camera->isCutscene()) {
+  if(uiCursor() || dialogs.hasContent() || Gothic::inst().isPause() || camera==nullptr || camera->isCutscene()) {
     dMouse = Point();
     return;
     }
@@ -400,6 +416,39 @@ void MainWindow::tickMouse(uint64_t dt) {
   dMouse = Point();
   }
 
+bool MainWindow::isUiActive() const {
+  return rootMenu.isActive() || inventory.isActive() || dialogs.isActive() || document.isActive() || console.isActive();
+  }
+
+bool MainWindow::cursorModifier() const {
+  if(!Gothic::inst().isInGame())
+    return false;
+  return cursorToggleMode ? cursorToggled : altDown;
+  }
+
+void MainWindow::updateCursor() {
+  if(isUiActive() || !Gothic::inst().isInGame())
+    cursorToggled = false;
+
+  const bool fs = SystemApi::isFullscreen(hwnd());
+  const bool ui = uiCursor();
+  if(ui!=uiCursorActive) {
+    uiCursorActive = ui;
+    dMouse         = Point();
+    if(!ui && fs && hasFocus())
+      setCursorPosition(Point(w() / 2, h() / 2));
+    }
+
+  const auto cs = ((ui && !video.isActive()) || !fs) ? CursorShape::Arrow : CursorShape::Hidden;
+  if(cs == cursorShape())
+    return;
+  // Tempest applies the shape of the hovered widget only, and pressed UI widgets become hovered while dragging
+  for(auto wx : std::initializer_list<Widget*>{this, &rootMenu, &inventory, &dialogs, &document})
+    wx->setCursorShape(cs);
+  }
+
+void MainWindow::onHudCursor(Point) {}
+
 void MainWindow::onSettings() {
   auto zMaxFps = Gothic::options().fpsLimit;
   if(zMaxFps<=0)
@@ -407,6 +456,7 @@ void MainWindow::onSettings() {
   if(zMaxFps>0)
     maxFpsInv = 1000u/uint64_t(zMaxFps); else
     maxFpsInv = 0;
+  cursorToggleMode = Gothic::inst().settingsGetI("GAME", "mouseCursorToggle") != 0;
   }
 
 void MainWindow::mouseWheelEvent(MouseEvent &event) {
@@ -415,6 +465,10 @@ void MainWindow::mouseWheelEvent(MouseEvent &event) {
   }
 
 void MainWindow::keyDownEvent(KeyEvent &event) {
+  const bool alt = isAltKey(event.key);
+  if(alt)
+    altDown = true;
+
   if(video.isActive()){
     event.accept();
     video.keyDownEvent(event);
@@ -470,6 +524,14 @@ void MainWindow::keyDownEvent(KeyEvent &event) {
     }
   uiKeyUp=nullptr;
 
+  if(alt) {
+    if(cursorToggleMode)
+      cursorToggled = !cursorToggled;
+    updateCursor();
+    event.accept();
+    return;
+    }
+
   auto act     = keycodec.tr(event);
   auto mapping = keycodec.mapping(event);
   player.onKeyPressed(act,event.key,mapping);
@@ -512,6 +574,12 @@ void MainWindow::keyRepeatEvent(KeyEvent& event) {
   }
 
 void MainWindow::keyUpEvent(KeyEvent &event) {
+  const bool alt = isAltKey(event.key);
+  if(alt) {
+    altDown = false;
+    updateCursor();
+    }
+
   if(uiKeyUp==&video){
     video.keyUpEvent(event);
     if(event.isAccepted())
@@ -541,7 +609,8 @@ void MainWindow::keyUpEvent(KeyEvent &event) {
     if(event.isAccepted())
       return;
     }
-
+  if(alt)
+    return;
 
   auto act     = keycodec.tr(event);
   auto mapping = keycodec.mapping(event);
@@ -575,11 +644,13 @@ void MainWindow::keyUpEvent(KeyEvent &event) {
   }
 
 void MainWindow::focusEvent(FocusEvent &event) {
-  if(!event.in)
+  if(!event.in) {
+    altDown = false;
     return;
+    }
   dMouse = Point();
 
-  if(SystemApi::isFullscreen(hwnd()))
+  if(SystemApi::isFullscreen(hwnd()) && !uiCursor())
     setCursorPosition(Point(w()/2,h()/2));
   }
 
@@ -889,6 +960,8 @@ void MainWindow::onMarvinKey() {
   }
 
 uint64_t MainWindow::tick() {
+  updateCursor();
+
   auto time = Application::tickCount();
   auto dt   = time-lastTick;
   // NOTE: limit to ~200 FPS in game logic to avoid math issues
@@ -1237,7 +1310,7 @@ void MainWindow::clearInput() {
 
 void MainWindow::setFullscreen(bool fs) {
   SystemApi::setAsFullscreen(hwnd(),fs);
-  setCursorShape(fs ? CursorShape::Hidden : CursorShape::Arrow);
+  updateCursor();
   }
 
 void MainWindow::render(){
