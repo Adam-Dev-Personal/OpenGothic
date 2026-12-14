@@ -48,6 +48,7 @@ class MainWindow : public Tempest::Window {
     ~MainWindow() override;
 
     float uiScale() const;
+    bool  uiCursor() const;
 
   private:
     void paintEvent     (Tempest::PaintEvent& event) override;
@@ -91,6 +92,10 @@ class MainWindow : public Tempest::Window {
 
     void processMouse(Tempest::MouseEvent& event, bool enable);
     void tickMouse(uint64_t dt);
+    bool isUiActive() const;
+    bool cursorModifier() const;
+    void updateCursor();
+    void onHudCursor(Tempest::Point pos);
     void onSettings();
 
     void setupUi();
@@ -141,6 +146,10 @@ class MainWindow : public Tempest::Window {
     const Tempest::Texture2d* saveback=nullptr;
 
     bool                      mouseP[Tempest::MouseEvent::ButtonBack]={};
+    bool                      altDown          = false;
+    bool                      cursorToggled    = false;
+    bool                      cursorToggleMode = false;
+    bool                      uiCursorActive   = false;
 
     KeyCodec                  keycodec;
 
