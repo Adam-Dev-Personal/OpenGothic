@@ -1,0 +1,95 @@
+# Decision log
+
+Decisions that shape the fork, newest last. Each entry is short and ADR-like: context, decision, consequences. Decisions are made by the project owner unless noted. To change a decision, add a new entry that supersedes the old one and set the old one's status to *superseded by D-xxx*.
+
+Template:
+
+```
+## D-xxx Title
+- Date: yyyy-mm-dd
+- Status: accepted | superseded by D-xxx
+- Decided by: project owner | dev lead (noted)
+
+**Context** - why a decision was needed.
+**Decision** - what was decided.
+**Consequences** - what follows from it.
+```
+
+---
+
+## D-001 Build on an OpenGothic fork
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: project owner
+
+**Context** - Gothic 2 can be extended as a Daedalus script mod, as a Union plugin for the original Windows engine, or in an engine reimplementation. Planned features (mouse UI, map with markers, performance, tool-driven development) need engine-level changes, and development happens on macOS.
+
+**Decision** - Build on a fork of [Try/OpenGothic](https://github.com/Try/OpenGothic): not a Daedalus script mod, not a Windows Union plugin.
+
+**Consequences** - Features are C++ changes to the engine, following upstream's rules. The fork keeps upstream syncs cheap ([overview.md](overview.md#relation-to-upstream)). Players need the original Gothic 2 data, as with upstream.
+
+## D-002 Separate stable and dev installs; release policy
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: project owner
+
+**Context** - The project owner plays on the same machine that development happens on. Without `-g`, OpenGothic on macOS uses `~/Library/Application Support/OpenGothic` and writes saves and `Gothic.ini` there.
+
+**Decision** - The stable install is `/Applications/OpenGothic.app` with data, `Gothic.ini` and saves in `~/Library/Application Support/OpenGothic`. It is replaced only when the project owner publishes a real release of the fork, never by dev, staging or test builds. Development uses `~/Dev/OpenGothic-dev` (`gamedata/` as APFS clone without saves and `Gothic.ini`, `run/` as working dir) and starts the game only through the dev launcher.
+
+**Consequences** - [dev-environment.md](dev-environment.md), [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh), [`tools/dev/setup-dev-env.sh`](../../tools/dev/setup-dev-env.sh), [release policy](workflow.md#release-policy). Agents never touch the stable install.
+
+## D-003 Documentation in English: technical and feature docs
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: project owner
+
+**Context** - Every feature needs a place to describe how it works for players and how it is built. Upstream has no `docs/` folder.
+
+**Decision** - Keep fork documentation in English under `docs/`: technical docs in `docs/tech/`, feature/product docs in `docs/features/`. Upstream's `README.md`, `AGENTS.md` and `CONTRIBUTING.md` stay unchanged and are referenced.
+
+**Consequences** - Every feature PR updates the docs ([docs-update rule](workflow.md#docs-update-rule)). Agent rules for the fork live in `CLAUDE.md`.
+
+## D-004 Mouse cursor in UIs, Alt to show it in play
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: project owner; the split into T1a/T1b by the dev lead
+
+**Context** - Gothic 2's UIs are keyboard-driven; the mouse only turns the camera.
+
+**Decision** - The system arrow cursor is visible and usable in all UIs and hidden in normal play (mouse = look). Holding Alt/Option shows the cursor in normal play and freezes the camera. Alt is reserved for this, so game actions bound to Alt (Jump, map) no longer fire via Alt. Hold vs toggle is set with `Gothic.ini` `[GAME] mouseCursorToggle` (0 = hold, default; 1 = toggle). There is no in-game menu entry, because menu items come from the game's `MENU.DAT` scripts. A custom Gothic-style cursor comes later.
+
+Work is split into T1a (cursor core, modifier, game menus; in progress) and T1b (inventory, dialog choices, quest log, document view; planned).
+
+**Consequences** - [features/mouse-cursor.md](../features/mouse-cursor.md). Players who use Alt for Jump or the map must rebind those actions.
+
+## D-005 World map with fog of war, pins and markers
+
+- Date: 2026-12-15
+- Status: accepted (planned, after T1)
+- Decided by: project owner
+
+**Context** - Finding places, traders and teachers in Gothic 2 depends on memory or the in-game map items.
+
+**Decision** - T2, in three phases:
+1. Key M opens the current world's map with the player position and fog of war over unvisited areas; fully revealed when the hero owns that world's map item.
+2. Own pins, set by mouse click, stored in the save game.
+3. Automatic trader, teacher and point-of-interest markers, only with the map item.
+
+**Consequences** - [features/map.md](../features/map.md). Needs the mouse cursor (D-004) for pins, and save-game extensions for pins and visited areas.
+
+## D-006 Debug interface for tools and agents
+
+- Date: 2026-12-15
+- Status: accepted (planned, right after T1a)
+- Decided by: project owner
+
+**Context** - Agents and CI need to check game behaviour without a human at the keyboard.
+
+**Decision** - T4: dev builds connect to the Warfish debug-hub (`ws://127.0.0.1:7430`, protocol `debug-interface v2`), so tools, CI and agents can read state and data, navigate screens, trigger actions (for example teleport, items, time) and take screenshots. Not shipped in release builds.
+
+**Consequences** - [debug-interface.md](debug-interface.md). Needs a build switch that keeps the interface out of release builds.

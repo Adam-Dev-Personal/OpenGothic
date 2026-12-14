@@ -1,0 +1,39 @@
+# Fork documentation
+
+This folder documents the [Adam-Dev-Personal/OpenGothic](https://github.com/Adam-Dev-Personal/OpenGothic) fork of [Try/OpenGothic](https://github.com/Try/OpenGothic). Upstream's own docs stay where they are and are not edited here:
+
+- [README.md](../README.md) - what OpenGothic is, how to play, build instructions, command-line arguments
+- [CONTRIBUTING.md](../CONTRIBUTING.md) - project layout, build and verify, code and formatting rules
+- [AGENTS.md](../AGENTS.md) - rules for coding agents
+
+> **Stable vs dev:** the playable install (`/Applications/OpenGothic.app` and `~/Library/Application Support/OpenGothic`) is never touched by development work. Dev builds run only through [`tools/dev/run-dev.sh`](../tools/dev/run-dev.sh). See [tech/dev-environment.md](tech/dev-environment.md).
+
+## Technical documentation (`tech/`)
+
+How the fork is built, run and developed, and why.
+
+| Page | Contents |
+| --- | --- |
+| [overview.md](tech/overview.md) | Fork purpose, relation to upstream, syncing upstream |
+| [building.md](tech/building.md) | Building on macOS (Apple Silicon) |
+| [dev-environment.md](tech/dev-environment.md) | Stable vs dev install, dev launcher, setup script |
+| [workflow.md](tech/workflow.md) | Branches, pull requests, docs-update rule, release policy |
+| [decisions.md](tech/decisions.md) | Dated decision log |
+| [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents (planned) |
+
+## Feature documentation (`features/`)
+
+What the fork adds for players: behaviour, controls and settings.
+
+| Page | Status |
+| --- | --- |
+| [features/README.md](features/README.md) | Feature list with status |
+| [mouse-cursor.md](features/mouse-cursor.md) | In progress |
+| [map.md](features/map.md) | Planned |
+
+## Extending these docs
+
+- New feature: add `features/<feature>.md` (copy the structure of an existing page) and a row in [features/README.md](features/README.md).
+- New technical topic: add `tech/<topic>.md` and a row in the table above.
+- New decision: append an entry to [tech/decisions.md](tech/decisions.md).
+- Every feature PR updates the affected pages; see [tech/workflow.md](tech/workflow.md#docs-update-rule).
