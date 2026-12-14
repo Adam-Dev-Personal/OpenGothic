@@ -1,6 +1,6 @@
 # Workflow
 
-The fork is developed task by task, mostly by coding agents coordinated by a dev lead; the project owner reviews and merges.
+The fork is developed task by task, mostly by coding agents coordinated by a dev lead; the dev lead reviews and merges, the project owner sets direction (see [D-007](decisions.md#d-007-dev-lead-decides-and-merges)).
 
 ## Branches
 
@@ -19,7 +19,7 @@ The fork is developed task by task, mostly by coding agents coordinated by a dev
 
 - Never open PRs, issues or pushes against upstream Try/OpenGothic from this workflow.
 - The PR description lists what was changed and which build, runtime and docs checks ran (and which could not run), as [CONTRIBUTING.md](../../CONTRIBUTING.md#build-and-verify) asks. Visible changes get screenshots.
-- The project owner merges. Agents never merge.
+- The dev lead merges after reviewing the PR against the task's done criteria. Worker agents never merge.
 
 ## Running the game
 
