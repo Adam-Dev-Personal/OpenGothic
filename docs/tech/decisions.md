@@ -93,3 +93,27 @@ Work is split into T1a (cursor core, modifier, game menus; in progress) and T1b 
 **Decision** - T4: dev builds connect to the Warfish debug-hub (`ws://127.0.0.1:7430`, protocol `debug-interface v2`), so tools, CI and agents can read state and data, navigate screens, trigger actions (for example teleport, items, time) and take screenshots. Not shipped in release builds.
 
 **Consequences** - [debug-interface.md](debug-interface.md). Needs a build switch that keeps the interface out of release builds.
+
+## D-007 Dev-lead decides and merges
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: project owner
+
+**Context** - The project owner wants fast iteration and acts as the source of ideas and tasks, not as reviewer of every detail.
+
+**Decision** - The dev-lead (main Claude session) makes product, UX and technical decisions on its own and records them here. It reviews each task PR against the task's done criteria and merges it into the fork's `master` itself. Workers never merge. Still decided by the project owner: replacing the stable install (D-002), new third-party dependencies, paid services, CI/infrastructure changes and anything destructive. When no task is open, the dev-lead proposes next steps.
+
+**Consequences** - Tasks that build on each other can run back to back without waiting for a manual merge.
+
+## D-008 Debug interface split and design
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead
+
+**Context** - The debug interface (D-006) is too large for one PR and must not add dependencies or reach release builds.
+
+**Decision** - T4a: CMake option `OPENGOTHIC_DEBUG_INTERFACE` (on for Debug/RelWithDebInfo, off for Release), a small in-repo WebSocket client (no new dependency), hello/manifest, state derivation, read-only data, reconnect with backoff, opt-in unit-test target. T4b: commands (navigate, actions, setData), screenshots, shipped flows, live verification. In builds with the option on, the interface is enabled by default and silent when no hub runs; `-no-debug-interface` disables it. A CI step for the unit tests needs the project owner's approval.
+
+**Consequences** - [debug-interface.md](debug-interface.md). The cursor action and setting are added after T1a is merged.
