@@ -63,7 +63,7 @@ Template:
 
 **Decision** - The system arrow cursor is visible and usable in all UIs and hidden in normal play (mouse = look). Holding Alt/Option shows the cursor in normal play and freezes the camera. Alt is reserved for this, so game actions bound to Alt (Jump, map) no longer fire via Alt. Hold vs toggle is set with `Gothic.ini` `[GAME] mouseCursorToggle` (0 = hold, default; 1 = toggle). There is no in-game menu entry, because menu items come from the game's `MENU.DAT` scripts. A custom Gothic-style cursor comes later.
 
-Work is split into T1a (cursor core, modifier, game menus; in progress) and T1b (inventory, dialog choices, quest log, document view; planned).
+Work is split into T1a (cursor core, modifier, game menus; merged, manual runtime check pending) and T1b (inventory, dialog choices, quest log, document view; planned).
 
 **Consequences** - [features/mouse-cursor.md](../features/mouse-cursor.md). Players who use Alt for Jump or the map must rebind those actions.
 
