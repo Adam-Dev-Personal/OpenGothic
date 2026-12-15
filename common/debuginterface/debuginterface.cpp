@@ -583,6 +583,12 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     return success("{}");
     }
 
+  // a cutscene video (also one started by a dialog) is skipped with Esc, like the player does
+  if(id == "dialog_skip" && ui.video.isActive()) {
+    pressEscape(ui.video);
+    return success(R"({"skipped":"video"})");
+    }
+
   // everything below needs the hero
   if(pl == nullptr)
     return fail(what + "no game is running");
@@ -722,8 +728,9 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
       return fail(what + "a document is already open");
     size_t item = size_t(-1);
     if(id == "open_map") {
+      // the Gothic II script returns the world's map item whether or not the hero carries it
       const int map = world->script().playerHotKeyScreenMap(*pl);
-      if(map < 0)
+      if(map < 0 || pl->itemCount(size_t(map)) == 0)
         return fail(what + "the hero has no map of " + std::string(world->name()));
       item = size_t(map);
       }
@@ -888,6 +895,8 @@ void DebugInterface::finishPending(std::string_view state, Replies& out) {
       const std::string what = p.cmd.kind == "action" ? p.cmd.target : p.cmd.kind + " " + p.cmd.target;
       if(!idle)
         r = fail(what + ": timeout, still loading; use a wait with untilState to wait for the end");
+      else if(p.wait == Wait::Document)
+        r = fail(what + ": the document did not open; the hero may still be busy with the last item, retry soon");
       else
         r = fail(what + ": timeout, the game is in \"" + std::string(state) + "\"");
       done = true;
