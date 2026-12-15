@@ -175,6 +175,10 @@ void MainWindow::onHeadlessTick() {
   try {
     debugInterface.tick();
     tickGame();
+    // render() decodes the next video frame before it paints; do it here, so the video advances (and ends) and
+    // debugCapture() has its current frame. It waits for the frame's due time, as in render().
+    if(video.isActive())
+      video.paint(device, cmdId);
     // without render() no new frame starts; once the last ones are done, recycled resources can go
     if(std::all_of(std::begin(fence), std::end(fence), [](Fence& f) { return f.wait(0); }))
       Resources::resetRecycled(cmdId);
@@ -199,7 +203,8 @@ Pixmap MainWindow::debugCapture() {
     return Pixmap();
   device.waitIdle();
   if(headless) {
-    // render() does not paint the UI while headless; paint it now, as render() does (no video frame upload)
+    // render() does not paint the UI while headless; paint it now, as render() does (the headless tick has
+    // already decoded the current video frame)
     if(video.isActive()) {
       uiLayer.clear();
       PaintEvent p(uiLayer, atlas, this->w(), this->h());

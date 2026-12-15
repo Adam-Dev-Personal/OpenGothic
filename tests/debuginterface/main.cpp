@@ -355,6 +355,12 @@ static void testActions() {
   CHECK(!ac("load_save", "null"));
   CHECK(ac("heal", "null") && ac("quick_save", "{}") && ac("open_inventory", "null") && ac("close_inventory", "null") &&
         ac("open_map", "null") && ac("new_game", "null"));
+  // new_game skips the intro unless asked (T8)
+  CHECK(ac("new_game", "null") && !act.intro);
+  CHECK(ac("new_game", R"({"intro":false})") && !act.intro);
+  CHECK(ac("new_game", R"({"intro":true})") && act.intro);
+  CHECK(!ac("new_game", R"({"intro":1})") && err.find("\"intro\" must be a boolean") != std::string::npos);
+  CHECK(!ac("new_game", R"({"world":"NEWWORLD.ZEN"})") && err.find("unknown parameter \"world\"") != std::string::npos);
   CHECK(ac("open_document", R"({"item":"ItWr_Map_NewWorld"})"));
   CHECK(ac("dialog_skip", "null"));
   CHECK(ac("dialog_choose", R"({"index":2})") && act.index == 2);
@@ -513,6 +519,12 @@ static void testManifest() {
     }
   for(auto id : {"smoke", "teleport-screenshot", "save-load-roundtrip"})
     CHECK(flows.count(id) == 1);
+
+  for(auto& a : m["actions"].GetArray())
+    if(isStr(a["id"], "new_game")) {
+      auto& intro = a["params"]["properties"]["intro"];
+      CHECK(intro.IsObject() && isStr(intro["type"], "boolean") && intro["default"].IsFalse());
+      }
 
   CHECK(m["dataSchema"]["properties"].HasMember("player"));
   CHECK(m["dataSchema"]["properties"]["ui"]["properties"].HasMember("cursor"));

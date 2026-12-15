@@ -117,7 +117,7 @@ class DebugInterface final {
     std::vector<Pending>             pending;
     uint64_t                         frame     = 0;
     uint64_t                         lastChangeAt = 0; // last command that may change the screen, or its completion
-    uint64_t                         skipUntil = 0; // navigate in_world: skip intro video / chapter screen until then
+    uint64_t                         skipUntil = 0; // navigate in_world, new_game: skip intro / chapter screen until
     Marvin                           marvin;
     std::vector<std::string>         marvinOutput;
   };

@@ -1,6 +1,6 @@
 # Debug interface
 
-**Status: T4a (read-only core), T4b (commands, screenshots, flows) and T6 (headless tick) done.**
+**Status: T4a (read-only core), T4b (commands, screenshots, flows), T6 (headless tick) and T8 (videos while headless, `new_game` skips the intro) done.**
 
 Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. It reports the current screen (state) and game data (T4a), and takes commands that change the game, screenshots and shipped flows (T4b).
 
@@ -57,7 +57,8 @@ How it works:
 - `render()` records when it last ran. The timer does nothing while `render()` ran within the last 3 intervals (100 ms), so a visible window behaves as before and nothing ticks twice. Once `render()` stops, the timer runs `debugInterface.tick()` and the game update that `render()` shares (`MainWindow::tickGame()`: game logic, global sounds, animation, camera); it never acquires or presents a swapchain image. As soon as the display link resumes, `render()` takes over again.
 - Game speed stays right: the game update measures real time since its last tick (and caps a step at 50 ms), whichever path calls it.
 - While headless, resources the game update recycles are freed once no frame is in flight, as `render()` does per frame.
-- `screenshot` (`capture_screen`) works: while headless, `debugCapture()` first paints the UI again (menus, inventory, dialogs; `render()` is not doing it), then renders world and UI offscreen as usual. If the window was never shown and the swapchain has no size, it uses the window size times the UI scale. The two frames a screenshot waits for are headless ticks.
+- Videos advance while headless: after the game update the headless tick decodes the next video frame (`VideoWidget::paint`, the step `render()` does before it paints), which waits for the frame's due time as in `render()`. So the video keeps its speed, its sound keeps playing and it ends (and the game goes on) as with a visible window. Videos with more than 30 fps (the tick rate) would play slower; the Gothic II videos have 25 fps.
+- `screenshot` (`capture_screen`) works: while headless, `debugCapture()` first paints the UI again (menus, inventory, dialogs; `render()` is not doing it), then renders world and UI offscreen as usual. During a video it paints the frame the headless tick decoded last, so the screenshot shows the current video frame. If the window was never shown and the swapchain has no size, it uses the window size times the UI scale. The two frames a screenshot waits for are headless ticks.
 - macOS: the game takes a process activity assertion at start (`NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`, `common/debuginterface/headlessactivity.mm`), so App Nap and timer coalescing do not throttle the timer while the window is hidden. It does not keep the system awake.
 - `data.build.headless` is `true` when the game was started with the flag (and the interface is enabled).
 - `log.txt` shows the handovers: `debug-interface: headless tick enabled` at start, then `no frames presented, headless tick drives the game` and `frames presented again, headless tick idle` whenever the window is hidden or shown again.
@@ -65,10 +66,9 @@ How it works:
 Limits:
 
 - Nothing is presented while headless; the window shows its last frame when it comes back.
-- Videos keep running (their timing ticks), but their frames are not decoded into the screenshot: a screenshot during a video may show a black frame.
 - Window capture tools (`tools/dev/capture-dev-window.sh`, computer use) see no new frames while the window is hidden; use the debug `screenshot` command (`capture_screen`).
 - The game keeps using CPU while hidden (world, scripts and animation at 30 Hz; about 60-80 % of one core on an M4 Max in the tower start area).
-- Verified with a hidden window (T6). Display sleep and screen lock take the same path (the display link stops) but were not tested live.
+- Verified with a hidden window (T6; videos in T8: the intro played at its own speed, 113 s for 2845 frames at 25 fps, and ended into Xardas' dialog). Display sleep and screen lock take the same path (the display link stops) but were not tested live.
 - The flag does not exist in builds with the option OFF: the game logs `unrecognized commandline option: "-headless-tick"` and runs as without it.
 
 ## Architecture
@@ -93,7 +93,7 @@ MainWindow::render() ──tick()──► DebugInterface ──► DebugConnect
 Hooks outside the folder, all under `#ifdef OPENGOTHIC_DEBUG_INTERFACE`:
 
 - `MainWindow`: one member `debugInterface` (declared last, so the UI widgets it references exist) and one `debugInterface.tick()` at the top of `render()` (and of the headless tick).
-- `MainWindow`: the headless timer, `onHeadlessTick()` and the UI repaint in `debugCapture()` ([Headless tick](#headless-tick)).
+- `MainWindow`: the headless timer, `onHeadlessTick()` (incl. the video frame decode) and the UI repaint in `debugCapture()` ([Headless tick](#headless-tick)).
 - `CommandLine`: the `-no-debug-interface` and `-headless-tick` flags, `isDebugInterfaceEnabled()` and `isHeadlessTick()`.
 
 ### Threading
@@ -217,8 +217,8 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 | `give_item` | `item` (alias `instance`), `count` (alias `amount`, 1–10000) | `in_world`, `inventory` | the item must be a C_ITEM instance |
 | `set_time` | `hour` (0–23), `minute` (0–59, default 0), `day` (optional) | `in_world` | without `day`, moves forward to the next hour:minute (Marvin's `set time`) |
 | `heal` | | `in_world`, `inventory`, `dialog` | `{hp, mana}` at maximum |
-| `new_game` | | `main_menu` | answers when loading is done; the intro video may still play |
-| `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` | as `new_game`; fails if the file does not exist |
+| `new_game` | `intro` (bool, default `false`) | `main_menu` | `{world, intro}`; skips the intro video with Esc as `navigate in_world {newGame: true}` does and answers once it is skipped (`video` shows up for one tick), then Xardas' dialog starts; with `intro: true` it answers when loading is done and the intro plays (state `video`, about 2 minutes; `dialog_skip` skips it) |
+| `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` | answers when loading is done; fails if the file does not exist |
 | `quick_save` | | `in_world` | writes `save_slot_0.sav` into the working directory; refused in dialogs, cutscenes, while paused or dead, and when the working directory is the installed game's data directory |
 | `open_inventory`, `close_inventory` | | `in_world` / `inventory` | |
 | `open_map` | | `in_world` | opens the map of the current world as the map key does: the hero's map item if the script's map hotkey picks one (result `item` = its instance; in Gothic II worlds with a map view only when the hero carries a map of the whole world, `data.fog.wholeMap`), otherwise the [map view without an item](map.md#map-view-without-an-item) with fog of war (result `item: null`, state param `fog: true`); fails only in worlds without a map (Irdorath, mods). Right after an item document was closed the hero may still be busy with the item; the action then fails after 3 s with a hint to retry |
