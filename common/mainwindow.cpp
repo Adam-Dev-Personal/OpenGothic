@@ -1315,6 +1315,9 @@ void MainWindow::setFullscreen(bool fs) {
 
 void MainWindow::render(){
   try {
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+    debugInterface.tick();
+#endif
     static uint64_t time=Application::tickCount();
 
     static bool once=true;

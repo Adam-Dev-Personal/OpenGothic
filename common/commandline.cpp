@@ -118,6 +118,11 @@ CommandLine::CommandLine(int argc, const char** argv) {
     else if(arg=="-nomenu") {
       noMenu = true;
       }
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+    else if(arg=="-no-debug-interface") {
+      debugInterface = false;
+      }
+#endif
     else if(arg=="-benchmark") {
       isBenchmark = Benchmark::Normal;
       if(i+1<argc && argv[i+1][0]!='-') {

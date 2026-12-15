@@ -117,3 +117,17 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - T4a: CMake option `OPENGOTHIC_DEBUG_INTERFACE` (on for Debug/RelWithDebInfo, off for Release), a small in-repo WebSocket client (no new dependency), hello/manifest, state derivation, read-only data, reconnect with backoff, opt-in unit-test target. T4b: commands (navigate, actions, setData), screenshots, shipped flows, live verification. In builds with the option on, the interface is enabled by default and silent when no hub runs; `-no-debug-interface` disables it. A CI step for the unit tests needs the project owner's approval.
 
 **Consequences** - [debug-interface.md](debug-interface.md). The cursor action and setting are added after T1a is merged.
+
+*Amended 2026-12-15 (dev-lead):* the option defaults to OFF for every build type; dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON`. Reason: CI and `linux/debian/rules` build `RelWithDebInfo`, and CI changes need owner approval. See [D-009](#d-009-debug-interface-state-derivation-and-snapshot-rules).
+
+## D-009 Debug interface state derivation and snapshot rules
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead (worker proposal in T4a)
+
+**Context** - T4a (D-008) needs a stable mapping from OpenGothic's overlapping UI widgets to one debug-hub state, and a snapshot policy that stays cheap and never touches a session owned by the loader thread.
+
+**Decision** - One state per frame by fixed precedence: `loading` > `video` > `chapter` > `console` > `main_menu` > `document` > `inventory` > `dialog` > `paused` > `in_world` > `boot`. The menu family (`main`/`status`/`log`) comes from the open menu's close key, without new accessors in `common/ui`. State changes are sent at once; data at most every 100 ms and only when changed. While loading or saving, the snapshot leaves world and player out. The product sends an explicit empty `capabilities` list until T4b. Strings are sanitised to valid UTF-8.
+
+**Consequences** - [debug-interface.md](debug-interface.md). Script sub-menus (settings, save, load) are reported as `main` until T4b adds a `MenuRoot` accessor. Because CI and `linux/debian/rules` build `RelWithDebInfo`, the build option defaults to OFF everywhere and dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON` (dev-lead, 2026-12-15), so CI and package artifacts never contain the interface.
