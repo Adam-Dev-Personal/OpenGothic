@@ -34,6 +34,7 @@ class DocumentMenu : public Tempest::Widget {
       // map
       bool              showPlayer=false;
       Tempest::Rect     wbounds;
+      bool              mapView   =false;
       };
 
     void show(const Show& doc);
@@ -45,9 +46,12 @@ class DocumentMenu : public Tempest::Widget {
     void keyUpEvent  (Tempest::KeyEvent &e);
 
   protected:
-    void paintEvent(Tempest::PaintEvent& e);
+    void paintEvent    (Tempest::PaintEvent& e);
+    void mouseDownEvent(Tempest::MouseEvent& e);
 
   private:
+    void drawPlayer(Tempest::Painter& p, const Tempest::Rect& page);
+
     DocumentMenu::Show        document;
     const KeyCodec&           keycodec;
     const Tempest::Texture2d* cursor = nullptr;

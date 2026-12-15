@@ -184,7 +184,7 @@ R"json("actions": [
   "docs": {"summary": "Closes the inventory (like Tab / Esc); a trade returns to the dialog."}},
  {"id": "open_map", "label": "Open map", "availableIn": ["in_world"],
   "params": {"type": "object", "properties": {}},
-  "docs": {"summary": "Uses the hero's map of the current world (the script's map hotkey function); errors when the hero has none. Answers once the map is shown."},
+  "docs": {"summary": "Opens the map of the current world as the map key does: the hero's map item if the script's map hotkey function picks one, otherwise the map view without an item (T2a; item null in the result). Errors only in worlds without a map. Answers once the map is shown."},
   "effects": [{"path": "state", "op": "eq", "value": "document"}]},
  {"id": "open_document", "label": "Open document", "availableIn": ["in_world"],
   "params": {"type": "object", "required": ["item"], "properties": {"item": {"type": "string", "description": "Readable item script instance the hero carries"}}},

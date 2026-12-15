@@ -3,6 +3,7 @@
 #include <Tempest/Log>
 #include <Tempest/SoundEffect>
 
+#include <algorithm>
 #include <cctype>
 
 #include "game/compatibility/directmemory.h"
@@ -1256,6 +1257,42 @@ int GameScript::playerHotKeyScreenMap(Npc& pl) {
   if(map>=0)
     pl.useItem(size_t(map));
   return map;
+  }
+
+bool GameScript::playerWorldMap(Npc& pl) {
+  static const std::pair<std::string_view,std::string_view> maps[] = {
+    {"newworld.zen",   "ItWr_Map_NewWorld"  },
+    {"oldworld.zen",   "ItWr_Map_OldWorld"  },
+    {"addonworld.zen", "ItWr_Map_AddonWorld"},
+    };
+  if(owner.version().game != 2 || owner.world() == nullptr)
+    return false;
+
+  auto it  = std::find_if(std::begin(maps),std::end(maps),[&](auto& m){ return m.first==owner.world()->name(); });
+  auto sym = it != std::end(maps) ? vm.find_symbol_by_name(it->second) : nullptr;
+  if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE)
+    return false;
+
+  // init_instance binds the instance symbol to the temporary item; scripts must keep seeing the old binding
+  auto item = std::make_shared<zenkit::IItem>();
+  auto prev = sym->get_instance();
+  vm.init_instance(item, sym);
+  sym->set_instance(prev);
+
+  // Use_Map_* remembers the last used map (B_SetPlayerMap), which player_hotkey_screen_map prefers
+  auto*         mapVar  = vm.find_symbol_by_name("PlayerMapInstance");
+  const bool    hasVar  = mapVar != nullptr && mapVar->type() == zenkit::DaedalusDataType::INT;
+  const int32_t lastMap = hasVar ? mapVar->get_int() : 0;
+
+  auto doc = Gothic::inst().captureDocument([&](){ invokeItem(&pl, uint32_t(item->on_state[0])); });
+  if(hasVar)
+    mapVar->set_int(lastMap);
+
+  if(!doc || !doc->showPlayer || doc->wbounds.w == 0 || doc->wbounds.h == 0)
+    return false;
+  doc->mapView = true;
+  Gothic::inst().onShowDocument(*doc);
+  return true;
   }
 
 void GameScript::playerHotLamePotion(Npc& pl) {

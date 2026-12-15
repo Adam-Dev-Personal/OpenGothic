@@ -655,6 +655,22 @@ bool Gothic::isInDialog() const {
   return isNpcInDialogFn(nullptr);
   }
 
+auto Gothic::captureDocument(const std::function<void()>& fn) -> std::optional<DocumentMenu::Show> {
+  std::optional<DocumentMenu::Show> ret;
+  auto*                             prev = docCapture;
+
+  docCapture = &ret;
+  try {
+    fn();
+    }
+  catch(...) {
+    docCapture = prev;
+    throw;
+    }
+  docCapture = prev;
+  return ret;
+  }
+
 const FightAi& Gothic::fai() {
   return *instance->fight;
   }
@@ -1150,7 +1166,10 @@ void Gothic::doc_setfont(int handle, int page, std::string_view font) {
 void Gothic::doc_show(int handle) {
   auto& doc = getDocument(handle);
   if(doc!=nullptr){
-    onShowDocument(*doc);
+    if(docCapture != nullptr)
+      *docCapture = std::move(*doc);
+    else
+      onShowDocument(*doc);
     doc.reset();
     }
 

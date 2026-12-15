@@ -144,6 +144,18 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - [debug-interface.md](debug-interface.md). On macOS nothing ticks while the display sleeps or the screen is locked; unattended runs keep the display awake, and a headless frame is a follow-up. Quick saves go only into the working directory and are refused in the installed game's data directory. Script sub-menu names (settings, save, load) are still reported as `main`.
 
+## D-011 Map view without a map item, read from the item's script
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead (implemented in T2a)
+
+**Context** - D-005 phase 1 needs the map of the current world on M even when the hero owns no map item. Map texture and world coordinates exist only in the game's Daedalus scripts (each map item's use function).
+
+**Decision** - The map key (and the debug `open_map` action) keeps the script hotkey `player_hotkey_screen_map` when it picks a map item the hero carries (item view, unchanged). Otherwise the engine runs the use function of the world's most complete map item (`ItWr_Map_NewWorld`, `ItWr_Map_OldWorld`, `ItWr_Map_AddonWorld`) with `self` = hero while `Doc_Show` is captured, restores `PlayerMapInstance` and shows the captured document as the map view. No item, animation or interaction is involved. Worlds without a map item (Irdorath, mods) and Gothic I get no map view. M, Esc, the inventory key and a right click close any document view.
+
+**Consequences** - [map.md](map.md), [features/map.md](../features/map.md). Mods that change a map item's use function are followed automatically; mods with other world names need an entry in the per-world table. T2b adds fog of war on top of the view.
+
 ## D-012 Dev builds as their own app bundle, "OpenGothic Dev"
 
 - Date: 2026-12-15

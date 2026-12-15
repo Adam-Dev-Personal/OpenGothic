@@ -26,6 +26,8 @@ void DocumentMenu::close() {
     return;
   active=false;
 
+  if(document.mapView)
+    return;
   if(auto pl = Gothic::inst().player())
     pl->setInteraction(nullptr);
   }
@@ -36,7 +38,8 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
     return;
     }
 
-  if(e.key!=Event::K_ESCAPE && keycodec.tr(e)!=KeyCodec::Inventory){
+  const auto act = keycodec.tr(e);
+  if(e.key!=Event::K_ESCAPE && act!=KeyCodec::Inventory && act!=KeyCodec::Map){
     e.ignore();
     return;
     }
@@ -44,6 +47,15 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
   }
 
 void DocumentMenu::keyUpEvent(KeyEvent&) {
+  }
+
+void DocumentMenu::mouseDownEvent(MouseEvent& e) {
+  if(!active) {
+    e.ignore();
+    return;
+    }
+  if(e.button == Event::ButtonRight)
+    close();
   }
 
 void DocumentMenu::paintEvent(PaintEvent &e) {
@@ -64,7 +76,6 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
 
   int   x  = SafeArea::center(w(),int(k*mw),margins().left,margins().right);
   int   y  = SafeArea::center(h(),int(mh),margins().top,margins().bottom);
-  auto  pl = Gothic::inst().player();
 
   Painter p(e);
   for(auto& i:document.pages) {
@@ -99,21 +110,27 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
                   h - mgr.yMargin(),
                   i.text, Tempest::AlignLeft);
 
-    if(document.showPlayer && cursor!=nullptr && pl!=nullptr) {
-      auto  pos = pl->position();
-      float wx  = (pos.x-float(document.wbounds.x))/float(document.wbounds.w);
-      float wy  = (pos.z-float(document.wbounds.y))/float(document.wbounds.h);
-
-      p.setBrush(*cursor);
-      int cx = x+int(wx*float(w));
-      int cy = y+int(wy*float(h));
-
-      p.pushState();
-      p.translate(cx,cy);
-      p.rotate(-pl->rotation()-90);
-      p.drawRect(-cursor->w()/2,-cursor->h()/2, cursor->w(),cursor->h());
-      p.popState();
-      }
+    drawPlayer(p, Rect(x, y, w, h));
     x+=w;
     }
+  }
+
+void DocumentMenu::drawPlayer(Painter& p, const Rect& page) {
+  auto pl = Gothic::inst().player();
+  if(!document.showPlayer || cursor == nullptr || pl == nullptr)
+    return;
+
+  auto  pos = pl->position();
+  float wx  = (pos.x - float(document.wbounds.x)) / float(document.wbounds.w);
+  float wy  = (pos.z - float(document.wbounds.y)) / float(document.wbounds.h);
+
+  p.setBrush(*cursor);
+  int cx = page.x + int(wx * float(page.w));
+  int cy = page.y + int(wy * float(page.h));
+
+  p.pushState();
+  p.translate(cx, cy);
+  p.rotate(-pl->rotation() - 90);
+  p.drawRect(-cursor->w() / 2, -cursor->h() / 2, cursor->w(), cursor->h());
+  p.popState();
   }
