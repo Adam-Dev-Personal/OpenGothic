@@ -362,6 +362,12 @@ static void testActions() {
   CHECK(DebugProtocol::parseSlot("\"quick\"") == 0);
   CHECK(DebugProtocol::parseSlot("-1") == -1);
   CHECK(DebugProtocol::parseSlot("\"\"") == -1);
+
+  // map documents: Gothic II's NewWorld map passes top > bottom (h = -93000)
+  CHECK(DebugProtocol::isMapBounds(128000, -93000));
+  CHECK(DebugProtocol::isMapBounds(100, 100));
+  CHECK(!DebugProtocol::isMapBounds(0, 0));
+  CHECK(!DebugProtocol::isMapBounds(100, 0));
   }
 
 static void testDataPatch() {

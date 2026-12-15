@@ -253,6 +253,10 @@ int DebugProtocol::parseSlot(std::string_view json) {
   return slot <= 20 ? slot : -1;
   }
 
+bool DebugProtocol::isMapBounds(int32_t w, int32_t h) {
+  return w != 0 && h != 0;
+  }
+
 std::string DebugProtocol::saveFile(int slot) {
   return "save_slot_" + std::to_string(slot) + ".sav";
   }

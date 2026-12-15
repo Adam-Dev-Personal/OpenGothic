@@ -89,6 +89,9 @@ class DebugProtocol final {
     // "q" / "quick" / 0 = quick save, 1-20 = slot; as JSON string or integer. -1 if invalid.
     static int  parseSlot(std::string_view json);
     static auto saveFile(int slot) -> std::string;
+    // A document is a map when Doc_SetLevelCoords gave it a world rectangle. Gothic II scripts pass
+    // top > bottom, so the height is negative: only a zero-sized side means "no coordinates".
+    static bool isMapBounds(int32_t w, int32_t h);
 
     static auto  actionIds(std::string_view manifest) -> std::vector<std::string>;
     // action id -> states listed in its availableIn

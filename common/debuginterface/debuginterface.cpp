@@ -197,7 +197,7 @@ void DebugInterface::onSaveGame(std::string_view slot, std::string_view /*name*/
   }
 
 void DebugInterface::onShowDocument(const DocumentMenu::Show& doc) {
-  documentIsMap = doc.wbounds.w > 0 && doc.wbounds.h > 0;
+  documentIsMap = DebugProtocol::isMapBounds(doc.wbounds.w, doc.wbounds.h);
   }
 
 void DebugInterface::tick() {

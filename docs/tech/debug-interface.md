@@ -95,7 +95,7 @@ Derived each frame from the UI widgets and `Gothic`, in this order of precedence
 | `chapter` | chapter screen active | | `data.paused` eq true |
 | `console` | Marvin console open | | |
 | `main_menu` | script menu active | `menu`: `main` / `status` / `log` (from the menu's close key); `inGame` | `data.ui.cursor` eq true; `params.menu` in list |
-| `document` | document view active | `kind`: `map` (document has world coordinates) / `document` | `params.kind` in list |
+| `document` | document view active | `kind`: `map` (document has world coordinates from `Doc_SetLevelCoords`; width and height non-zero, the height is negative in Gothic II) / `document` | `params.kind` in list |
 | `inventory` | inventory screen active | `mode`: `player` / `trade` / `loot` / `lockpick`; `source`: `chest` / `body` for loot | `data.player` exists |
 | `dialog` | dialog choices or subtitle on screen | | `data.player` exists |
 | `paused` | in game, `Gothic::isPause()` | | `data.paused` eq true |
