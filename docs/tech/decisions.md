@@ -131,3 +131,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - One state per frame by fixed precedence: `loading` > `video` > `chapter` > `console` > `main_menu` > `document` > `inventory` > `dialog` > `paused` > `in_world` > `boot`. The menu family (`main`/`status`/`log`) comes from the open menu's close key, without new accessors in `common/ui`. State changes are sent at once; data at most every 100 ms and only when changed. While loading or saving, the snapshot leaves world and player out. The product sends an explicit empty `capabilities` list until T4b. Strings are sanitised to valid UTF-8.
 
 **Consequences** - [debug-interface.md](debug-interface.md). Script sub-menus (settings, save, load) are reported as `main` until T4b adds a `MenuRoot` accessor. Because CI and `linux/debian/rules` build `RelWithDebInfo`, the build option defaults to OFF everywhere and dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON` (dev-lead, 2026-12-15), so CI and package artifacts never contain the interface.
+
+## D-012 Dev builds as their own app bundle, "OpenGothic Dev"
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead
+
+**Context** - Agents must see and operate dev builds for PR verification. A bare `Gothic2Notr` binary has no bundle id, so computer-use access cannot be granted to it, and macOS could confuse a dev build with the stable app if both used the same identity.
+
+**Decision** - [`tools/dev/make-dev-app.sh`](../../tools/dev/make-dev-app.sh) wraps a dev build into `~/Dev/OpenGothic-dev/OpenGothic Dev.app`, bundle id `io.github.adam-dev-personal.opengothic.dev`, signed ad hoc. Its executable is a launcher that runs a bundled copy of `run-dev.sh`, so a start through `open` keeps the dev guarantees (`-g` to the dev game data, working dir `run/`). The binary is copied, not linked, and the bundle is updated in place on every run, so its path and identity stay stable for granted permissions. Window screenshots use `screencapture -l` ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh)), which needs no computer-use grant.
+
+**Consequences** - [dev-environment.md](dev-environment.md#dev-app-bundle-opengothic-devapp), [`.claude/hand-off.md`](../../.claude/hand-off.md). After every rebuild the bundle has to be refreshed. The stable app's bundle id and name are never reused.
