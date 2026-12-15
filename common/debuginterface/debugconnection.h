@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -27,10 +28,18 @@ class DebugConnection final {
 
     // Game thread: queue a message (dropped while offline) and take the received events.
     void send(std::string msg);
+    // Queue a message that the network thread builds when it is its turn, e.g. an encoded screenshot.
+    void send(std::function<std::string()> make);
     void poll(std::vector<Event>& out);
 
   private:
+    struct Outgoing {
+      std::string                  text;
+      std::function<std::string()> make;
+      };
+
     void run();
+    void queue(Outgoing&& o);
     bool waitFor(int ms);
     void push(Event&& e);
 
@@ -42,6 +51,6 @@ class DebugConnection final {
     bool                     stopRequested = false;
     bool                     online        = false;
     std::vector<Event>       inbox;
-    std::vector<std::string> outbox;
+    std::vector<Outgoing>    outbox;
     std::thread              thread;
   };

@@ -2,13 +2,25 @@
 
 #include <Tempest/Application>
 #include <Tempest/Log>
+#include <Tempest/MemWriter>
+#include <Tempest/Pixmap>
 
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <filesystem>
+#include <memory>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "game/gamescript.h"
 #include "game/questlog.h"
@@ -29,6 +41,7 @@
 #include "debugmanifest.h"
 #include "gothic.h"
 #include "mainwindow.h"
+#include "wscodec.h"
 
 #ifndef OPENGOTHIC_GIT_VERSION
 #define OPENGOTHIC_GIT_VERSION "unknown"
@@ -37,8 +50,17 @@
 using namespace Tempest;
 using Writer = rapidjson::Writer<rapidjson::StringBuffer>;
 
-static constexpr uint64_t DataIntervalMs = 100;
-static constexpr size_t   TopItems       = 20;
+static constexpr uint64_t DataIntervalMs  = 100;
+static constexpr size_t   TopItems        = 20;
+static constexpr uint64_t CommandTimeout  = 9000; // the hub expects every result within 10 s
+static constexpr uint64_t DocumentTimeout = 3000;
+static constexpr uint64_t ShotFrames      = 2;     // frames rendered between the last change and a screenshot
+static constexpr uint64_t SkipIntroMs     = 60000; // a timed-out navigate in_world still skips the intro for so long
+
+static constexpr const char* MissingSaveHint =
+  " does not exist in the working directory (dev run dir); see \"Dev save\" in docs/tech/debug-interface.md";
+
+static const std::vector<std::string> Capabilities = {"navigate", "action", "setData", "screenshot"};
 
 static const char* platformName() {
 #if defined(__ANDROID__)
@@ -62,6 +84,51 @@ static uint16_t hubPort() {
   if(port <= 0 || port > 65535)
     return 7430;
   return uint16_t(port);
+  }
+
+static std::string instanceName() {
+  if(const char* env = std::getenv("OG_INSTANCE"); env != nullptr && env[0] != '\0')
+    return DebugProtocol::validUtf8(env);
+#if defined(_WIN32)
+  return "pid" + std::to_string(_getpid());
+#else
+  return "pid" + std::to_string(getpid());
+#endif
+  }
+
+static DebugProtocol::Reply fail(std::string error) {
+  DebugProtocol::Reply r;
+  r.error = std::move(error);
+  return r;
+  }
+
+static DebugProtocol::Reply success(std::string result) {
+  DebugProtocol::Reply r;
+  r.ok     = true;
+  r.result = std::move(result);
+  return r;
+  }
+
+template<class W>
+static void pressKey(W& widget, Tempest::Event::KeyType k) {
+  Tempest::KeyEvent down(k);
+  widget.keyDownEvent(down);
+  Tempest::KeyEvent up(k, Tempest::Event::M_NoModifier, Tempest::Event::KeyUp);
+  widget.keyUpEvent(up);
+  }
+
+template<class W>
+static void pressEscape(W& widget) {
+  pressKey(widget, Tempest::Event::K_ESCAPE);
+  }
+
+// Saves are written relative to the working directory; never write into the stable install's data dir (D-002).
+static bool inStableDataDir() {
+  std::error_code ec;
+  std::string     cwd = std::filesystem::current_path(ec).generic_string();
+  for(auto& c : cwd)
+    c = char(std::tolower(static_cast<unsigned char>(c)));
+  return ec || cwd.find("library/application support/opengothic") != std::string::npos;
   }
 
 static void str(Writer& w, std::string_view s) {
@@ -88,7 +155,9 @@ DebugInterface::DebugInterface(const Ui& ui) : ui(ui) {
   product.build    = OPENGOTHIC_GIT_VERSION;
   product.platform = platformName();
   product.engine   = "opengothic";
-  disabledActions  = DebugProtocol::actionIds(DebugManifest::json());
+  product.instance = instanceName();
+  actionStates     = DebugProtocol::actionStates(DebugManifest::json());
+  marvin.print.bind(this, &DebugInterface::onMarvinPrint);
 
   Gothic::inst().onStartGame.bind(this, &DebugInterface::onStartGame);
   Gothic::inst().onLoadGame.bind(this, &DebugInterface::onLoadGame);
@@ -128,7 +197,7 @@ void DebugInterface::onSaveGame(std::string_view slot, std::string_view /*name*/
   }
 
 void DebugInterface::onShowDocument(const DocumentMenu::Show& doc) {
-  documentIsMap = doc.wbounds.w > 0 && doc.wbounds.h > 0;
+  documentIsMap = DebugProtocol::isMapBounds(doc.wbounds.w, doc.wbounds.h);
   }
 
 void DebugInterface::tick() {
@@ -149,6 +218,10 @@ void DebugInterface::tick() {
     }
   }
 
+void DebugInterface::onMarvinPrint(std::string_view text) {
+  marvinOutput.emplace_back(DebugProtocol::validUtf8(text));
+  }
+
 void DebugInterface::implTick() {
   std::vector<DebugConnection::Event> events;
   connection->poll(events);
@@ -157,15 +230,18 @@ void DebugInterface::implTick() {
   for(auto& e : events) {
     switch(e.type) {
       case DebugConnection::EventType::Connected:
-        Log::i("debug-interface: connected to debug-hub on port ", int(hubPort()));
+        Log::i("debug-interface: connected to debug-hub on port ", int(hubPort()), " as ", product.id, "@",
+               product.instance);
         connected = true;
         needHello = true;
         commands.clear();
+        pending.clear();
         break;
       case DebugConnection::EventType::Disconnected:
         Log::i("debug-interface: disconnected from debug-hub");
         connected = false;
         commands.clear();
+        pending.clear();
         break;
       case DebugConnection::EventType::Text: {
         DebugProtocol::Command cmd;
@@ -178,24 +254,695 @@ void DebugInterface::implTick() {
   if(!connected)
     return;
 
+  ++frame;
+  Replies replies;
+  for(auto& c : commands)
+    handle(c, replies);
+  drivePending();
+
   DebugProtocol::Snapshot s;
   deriveState(s);
+  auto disabled = disabledFor(s.state);
+  finishPending(s.state, replies);
 
   const uint64_t now          = Application::tickCount();
-  const bool     stateChanged = s.state != last.state || s.params != last.params;
-  if(needHello || stateChanged || now - lastDataAt >= DataIntervalMs || !commands.empty()) {
-    s.data     = buildData();
-    lastDataAt = now;
+  const bool     stateChanged = s.state != last.state || s.params != last.params || disabled != disabledActions;
+  const bool     shotDue      = std::any_of(pending.begin(), pending.end(), [this](const Pending& p) {
+    return p.wait == Wait::Shot && frame >= p.frame;
+    });
+  if(needHello || stateChanged || now - lastDataAt >= DataIntervalMs || !commands.empty() || !replies.empty() ||
+     shotDue) {
+    s.data          = buildData();
+    lastDataAt      = now;
+    disabledActions = std::move(disabled);
     if(needHello)
-      connection->send(DebugProtocol::hello(product, {}, DebugManifest::json(), s, disabledActions));
+      connection->send(DebugProtocol::hello(product, Capabilities, DebugManifest::json(), s, disabledActions));
     else if(stateChanged || s.data != last.data)
       connection->send(DebugProtocol::state(s, disabledActions));
     needHello = false;
     last      = s;
     }
 
-  for(auto& c : commands)
-    connection->send(DebugProtocol::result(c, DebugProtocol::execute(c), last, disabledActions));
+  for(auto& r : replies)
+    connection->send(DebugProtocol::result(r.first, r.second, last, disabledActions));
+
+  for(size_t i = 0; i < pending.size();) {
+    if(pending[i].wait == Wait::Shot && frame >= pending[i].frame) {
+      sendShot(pending[i]);
+      pending.erase(pending.begin() + ptrdiff_t(i));
+      }
+    else {
+      ++i;
+      }
+    }
+  }
+
+auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<std::string> {
+  auto&      g     = Gothic::inst();
+  World*     world = g.checkLoading() == Gothic::LoadState::Idle ? g.world() : nullptr;
+  Npc*       pl    = world != nullptr ? g.player() : nullptr;
+  const bool alive = pl != nullptr && !pl->isDead();
+
+  std::vector<std::string> ret;
+  for(auto& [id, states] : actionStates) {
+    bool on = std::find(states.begin(), states.end(), state) != states.end();
+    if(id == "heal")
+      on = on && alive;
+    else if(id == "quick_save")
+      on = on && alive && world->currentCs() == nullptr && !ui.dialogs.isActive();
+    else if(id == "dialog_choose")
+      on = on && ui.dialogs.isChoiceMenuShown();
+    else if(id == "dialog_skip")
+      on = on && !ui.dialogs.isChoiceMenuShown();
+    if(!on)
+      ret.push_back(id);
+    }
+  return ret;
+  }
+
+bool DebugInterface::hasLongPending() const {
+  return std::any_of(pending.begin(), pending.end(), [](const Pending& p) { return p.wait != Wait::Shot; });
+  }
+
+void DebugInterface::startPending(const DebugProtocol::Command& c, Wait wait, bool busy, uint64_t timeoutMs,
+                                  std::string result) {
+  Pending p;
+  p.cmd      = c;
+  p.wait     = wait;
+  p.deadline = Application::tickCount() + timeoutMs;
+  p.frame    = frame + ShotFrames;
+  p.busy     = busy;
+  p.result   = std::move(result);
+  pending.push_back(std::move(p));
+  }
+
+void DebugInterface::handle(const DebugProtocol::Command& c, Replies& out) {
+  // a command changes the screen: screenshots taken right after it must show the new frame
+  for(auto& p : pending)
+    if(p.wait == Wait::Shot)
+      p.frame = std::max(p.frame, frame + ShotFrames);
+
+  DebugProtocol::Reply r;
+  try {
+    if(c.kind == "navigate" || c.kind == "action") {
+      if(hasLongPending())
+        r = fail(c.kind + ": another navigate or action is still running");
+      else
+        r = c.kind == "navigate" ? navigate(c) : action(c);
+      }
+    else if(c.kind == "setData") {
+      r = setData(c);
+      }
+    else if(c.kind == "screenshot") {
+      std::string error;
+      if(!DebugProtocol::parseScreenshot(c, error))
+        r = fail(error);
+      else
+        startPending(c, Wait::Shot, false, CommandTimeout, "null");
+      }
+    else {
+      r = DebugProtocol::execute(c);
+      }
+    }
+  catch(const std::exception& e) {
+    r = fail(c.kind + ": " + e.what());
+    }
+  // empty result string: answered later through `pending`
+  if(r.ok || !r.error.empty())
+    out.emplace_back(c, std::move(r));
+  }
+
+void DebugInterface::closeOverlays() {
+  if(ui.console.isActive())
+    ui.console.close();
+  if(ui.menu.isActive())
+    ui.menu.closeAll();
+  if(ui.document.isActive())
+    ui.document.close();
+  if(ui.inventory.isActive())
+    ui.inventory.close();
+  if(ui.chapter.isActive())
+    pressEscape(ui.chapter);
+  if(ui.video.isActive())
+    pressEscape(ui.video);
+  }
+
+auto DebugInterface::navigate(const DebugProtocol::Command& c) -> DebugProtocol::Reply {
+  DebugProtocol::Navigate nav;
+  std::string             error;
+  if(!DebugProtocol::parseNavigate(c, nav, error))
+    return fail(error);
+
+  auto&      g      = Gothic::inst();
+  const bool idle   = g.checkLoading() == Gothic::LoadState::Idle;
+  const bool inGame = idle && g.isInGame();
+  World*     world  = inGame ? g.world() : nullptr;
+  const auto what   = "navigate " + nav.state + ": ";
+
+  // loading a save or starting a new game resets the dialog like any world change does
+  const bool reload = nav.state == "in_world" && (nav.slot >= 0 || nav.newGame);
+  if(ui.dialogs.isActive() && !reload)
+    return fail(what + "a dialog is running; finish it (dialog_skip / dialog_choose) or load a save");
+
+  if(nav.state == "main_menu") {
+    if(!idle)
+      return fail(what + "the game is loading or saving; wait for in_world or main_menu");
+    if(inGame && ui.video.isActive())
+      return fail(what + "a cutscene video is playing");
+    if(world != nullptr && world->currentCs() != nullptr)
+      return fail(what + "a cutscene is running");
+    if(!inGame && !nav.menu.empty() && nav.menu != "main")
+      return fail(what + "the status screen and quest log need a running game");
+
+    if(!inGame) {
+      // boot videos: skipping them is what Esc does
+      if(ui.video.isActive())
+        pressEscape(ui.video);
+      if(!ui.menu.isActive())
+        ui.menu.setMainMenu();
+      }
+    else {
+      closeOverlays();
+      auto key = KeyCodec::Escape;
+      auto id  = g.menuMain();
+      if(nav.menu == "status") {
+        key = KeyCodec::Status;
+        id  = "MENU_STATUS";
+        }
+      else if(nav.menu == "log") {
+        key = KeyCodec::Log;
+        id  = "MENU_LOG";
+        }
+      ui.menu.setMenu(id, key);
+      ui.menu.showVersion(key == KeyCodec::Escape);
+      if(auto pl = g.player())
+        ui.menu.setPlayer(*pl);
+      }
+    startPending(c, Wait::MainMenu, false, CommandTimeout, R"({"state":"main_menu"})");
+    return DebugProtocol::Reply{};
+    }
+
+  // in_world
+  if(!idle) {
+    if(nav.slot >= 0 || nav.newGame)
+      return fail(what + "the game is already loading or saving");
+    startPending(c, Wait::InWorld, true, CommandTimeout, R"({"state":"in_world"})");
+    return DebugProtocol::Reply{};
+    }
+  if(world != nullptr && world->currentCs() != nullptr)
+    return fail(what + "a cutscene is running");
+
+  if(nav.slot >= 0) {
+    const auto file = DebugProtocol::saveFile(nav.slot);
+    if(!std::filesystem::exists(file))
+      return fail(what + "save " + file + MissingSaveHint);
+    closeOverlays();
+    g.load(file);
+    ui.menu.closeAll();
+    startPending(c, Wait::InWorld, true, CommandTimeout, R"({"state":"in_world","save":")" + file + R"("})");
+    return DebugProtocol::Reply{};
+    }
+  if(nav.newGame || !inGame) {
+    closeOverlays();
+    g.onStartGame(g.defaultWorld());
+    ui.menu.closeAll();
+    startPending(c, Wait::InWorld, true, CommandTimeout, R"({"state":"in_world","newGame":true})");
+    return DebugProtocol::Reply{};
+    }
+  closeOverlays();
+  startPending(c, Wait::InWorld, false, CommandTimeout, R"({"state":"in_world"})");
+  return DebugProtocol::Reply{};
+  }
+
+static bool isItemInstance(GameScript& sc, size_t id) {
+  auto sym = id == size_t(-1) ? nullptr : sc.findSymbol(id);
+  if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE || sym->address() == 0)
+    return false;
+  const zenkit::DaedalusSymbol* cls = sym;
+  while(cls != nullptr && cls->parent() != uint32_t(-1))
+    cls = sc.findSymbol(cls->parent());
+  return cls != nullptr && cls != sym && cls->name() == "C_ITEM";
+  }
+
+auto DebugInterface::runMarvin(std::string_view command, std::string& error) -> std::string {
+  marvinOutput.clear();
+  auto& g = Gothic::inst();
+  g.onPrint.bind(this, &DebugInterface::onMarvinPrint);
+  const bool ok = marvin.exec(command);
+  g.onPrint.ubind(this, &DebugInterface::onMarvinPrint);
+
+  rapidjson::StringBuffer sb;
+  Writer                  w(sb);
+  w.StartArray();
+  for(auto& i : marvinOutput)
+    str(w, i);
+  w.EndArray();
+  if(!ok)
+    error = "marvin: command failed or not recognised: \"" + DebugProtocol::validUtf8(command) + "\"" +
+            (marvinOutput.empty() ? std::string() : ", output: " + std::string(sb.GetString()));
+  return sb.GetString();
+  }
+
+auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::Reply {
+  DebugProtocol::Action act;
+  std::string           error;
+  if(!DebugProtocol::parseAction(c, act, error))
+    return fail(error);
+
+  auto&       g     = Gothic::inst();
+  const bool  idle  = g.checkLoading() == Gothic::LoadState::Idle;
+  World*      world = idle ? g.world() : nullptr;
+  Npc*        pl    = world != nullptr ? g.player() : nullptr;
+  const auto  what  = act.id + ": ";
+  const auto& id    = act.id;
+
+  rapidjson::StringBuffer sb;
+  Writer                  w(sb);
+
+  if(id == "new_game" || id == "load_save") {
+    if(!idle)
+      return fail(what + "the game is already loading or saving");
+    if(ui.dialogs.isActive())
+      return fail(what + "a dialog is running");
+    std::string file;
+    if(id == "load_save") {
+      file = DebugProtocol::saveFile(act.slot);
+      if(!std::filesystem::exists(file))
+        return fail(what + "save " + file + MissingSaveHint);
+      }
+    closeOverlays();
+    if(id == "load_save")
+      g.load(file);
+    else
+      g.onStartGame(g.defaultWorld());
+    ui.menu.closeAll();
+    w.StartObject();
+    key(w, id == "load_save" ? "save" : "world");
+    str(w, id == "load_save" ? file : std::string(g.defaultWorld()));
+    w.EndObject();
+    startPending(c, Wait::Loaded, true, CommandTimeout, sb.GetString());
+    return DebugProtocol::Reply{};
+    }
+
+  if(id == "marvin") {
+    auto output = runMarvin(act.text, error);
+    if(!error.empty())
+      return fail(error);
+    w.StartObject();
+    key(w, "command");
+    str(w, act.text);
+    key(w, "output");
+    w.RawValue(output.data(), output.size(), rapidjson::kArrayType);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "set_time") {
+    if(world == nullptr)
+      return fail(what + "no world is loaded");
+    if(act.day >= 0)
+      g.gameSession()->setTime(gtime(int64_t(act.day), act.hour, act.minute));
+    else
+      world->setDayTime(act.hour, act.minute);
+    const auto t = world->time();
+    w.StartObject();
+    key(w, "day");
+    w.Int64(t.day());
+    key(w, "hour");
+    w.Int64(t.hour());
+    key(w, "minute");
+    w.Int64(t.minute());
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "close_inventory") {
+    if(!ui.inventory.isActive())
+      return fail(what + "the inventory is not open");
+    ui.inventory.close();
+    return success("{}");
+    }
+
+  // a cutscene video (also one started by a dialog) is skipped with Esc, like the player does
+  if(id == "dialog_skip" && ui.video.isActive()) {
+    pressEscape(ui.video);
+    return success(R"({"skipped":"video"})");
+    }
+
+  // everything below needs the hero
+  if(pl == nullptr)
+    return fail(what + "no game is running");
+
+  if(id == "dialog_skip" || id == "dialog_choose") {
+    if(!ui.dialogs.isActive())
+      return fail(what + "no dialog is running");
+    if(id == "dialog_skip") {
+      if(ui.dialogs.isChoiceMenuShown())
+        return fail(what + "the choices are shown; use dialog_choose");
+      pressKey(ui.dialogs, Tempest::Event::K_ESCAPE);
+      return success("{}");
+      }
+    const size_t n = ui.dialogs.choiceCount();
+    if(!ui.dialogs.isChoiceMenuShown())
+      return fail(what + "no choices are shown yet; use dialog_skip or wait");
+    if(size_t(act.index) >= n)
+      return fail(what + "index " + std::to_string(act.index) + " out of range, " + std::to_string(n) + " choices");
+    // the player's keys: move the selection down to the choice, then confirm
+    const size_t steps = (size_t(act.index) + n - ui.dialogs.selectedChoice()) % n;
+    for(size_t i = 0; i < steps; ++i)
+      pressKey(ui.dialogs, Tempest::Event::K_Down);
+    if(ui.dialogs.selectedChoice() != size_t(act.index))
+      return fail(what + "could not select choice " + std::to_string(act.index));
+    const std::string title(ui.dialogs.choiceTitle(size_t(act.index)));
+    pressKey(ui.dialogs, Tempest::Event::K_Return);
+    w.StartObject();
+    key(w, "index");
+    w.Int(act.index);
+    key(w, "title");
+    str(w, title);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "teleport_waypoint") {
+    auto wp = world->findPoint(act.text, false);
+    if(wp == nullptr) {
+      std::string upper = act.text;
+      for(auto& ch : upper)
+        ch = char(std::toupper(static_cast<unsigned char>(ch)));
+      wp = world->findPoint(upper, false);
+      }
+    if(wp == nullptr)
+      return fail(what + "waypoint \"" + DebugProtocol::validUtf8(act.text) + "\" not found in " +
+                  std::string(world->name()));
+    if(ui.dialogs.isActive())
+      return fail(what + "a dialog is running");
+    const std::string name = wp->name;
+    runMarvin("goto waypoint " + name, error);
+    if(!error.empty())
+      return fail(what + "the hero is busy and cannot be moved");
+    const auto pos = pl->position();
+    w.StartObject();
+    key(w, "waypoint");
+    str(w, name);
+    key(w, "position");
+    w.StartObject();
+    key(w, "x");
+    w.Int(int(std::lround(pos.x)));
+    key(w, "y");
+    w.Int(int(std::lround(pos.y)));
+    key(w, "z");
+    w.Int(int(std::lround(pos.z)));
+    w.EndObject();
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "give_item") {
+    auto&        sc  = world->script();
+    const size_t cls = sc.findSymbolIndex(act.text);
+    if(!isItemInstance(sc, cls))
+      return fail(what + "\"" + DebugProtocol::validUtf8(act.text) + "\" is not an item instance");
+    pl->addItem(cls, size_t(act.count));
+    w.StartObject();
+    key(w, "item");
+    str(w, symbolName(*world, cls));
+    key(w, "count");
+    w.Uint64(pl->itemCount(cls));
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "heal") {
+    if(pl->isDead())
+      return fail(what + "the hero is dead");
+    const int hp   = pl->attribute(ATR_HITPOINTSMAX) - pl->attribute(ATR_HITPOINTS);
+    const int mana = pl->attribute(ATR_MANAMAX) - pl->attribute(ATR_MANA);
+    if(hp > 0)
+      pl->changeAttribute(ATR_HITPOINTS, hp);
+    if(mana > 0)
+      pl->changeAttribute(ATR_MANA, mana);
+    w.StartObject();
+    key(w, "hp");
+    w.Int(pl->attribute(ATR_HITPOINTS));
+    key(w, "mana");
+    w.Int(pl->attribute(ATR_MANA));
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "quick_save") {
+    if(pl->isDead())
+      return fail(what + "the hero is dead");
+    if(ui.dialogs.isActive())
+      return fail(what + "a dialog is running");
+    if(world->currentCs() != nullptr)
+      return fail(what + "a cutscene is running");
+    if(g.isPause())
+      return fail(what + "the game is paused");
+    if(inStableDataDir())
+      return fail(what + "refusing to save: the working directory is the stable install's data dir");
+    g.quickSave();
+    if(g.checkLoading() == Gothic::LoadState::Idle)
+      return fail(what + "the game refused to save");
+    startPending(c, Wait::Saved, true, CommandTimeout,
+                 R"({"slot":"q","save":")" + DebugProtocol::saveFile(0) + R"("})");
+    return DebugProtocol::Reply{};
+    }
+
+  if(id == "open_inventory") {
+    if(ui.dialogs.isActive())
+      return fail(what + "a dialog is running");
+    if(ui.inventory.isActive())
+      return fail(what + "the inventory is already open");
+    ui.inventory.open(*pl);
+    if(!ui.inventory.isActive())
+      return fail(what + "the inventory did not open");
+    return success("{}");
+    }
+
+  if(id == "open_map" || id == "open_document") {
+    if(ui.dialogs.isActive())
+      return fail(what + "a dialog is running");
+    if(ui.document.isActive())
+      return fail(what + "a document is already open");
+    size_t item = size_t(-1);
+    if(id == "open_map") {
+      // the Gothic II script returns the world's map item whether or not the hero carries it
+      const int map = world->script().playerHotKeyScreenMap(*pl);
+      if(map < 0 || pl->itemCount(size_t(map)) == 0)
+        return fail(what + "the hero has no map of " + std::string(world->name()));
+      item = size_t(map);
+      }
+    else {
+      item          = world->script().findSymbolIndex(act.text);
+      bool readable = false;
+      for(auto it = pl->inventory().iterator(Inventory::T_Inventory); it.isValid(); ++it)
+        if(it->clsId() == item)
+          readable = (it->mainFlag() & ITM_CAT_DOCS) != 0;
+      if(item == size_t(-1) || pl->itemCount(item) == 0)
+        return fail(what + "the hero does not carry \"" + DebugProtocol::validUtf8(act.text) + "\"");
+      if(!readable)
+        return fail(what + "\"" + DebugProtocol::validUtf8(act.text) + "\" is not a document");
+      pl->useItem(item);
+      }
+    w.StartObject();
+    key(w, "item");
+    str(w, symbolName(*world, item));
+    w.EndObject();
+    startPending(c, Wait::Document, false, DocumentTimeout, sb.GetString());
+    return DebugProtocol::Reply{};
+    }
+
+  return fail("Unknown action \"" + id + "\"");
+  }
+
+auto DebugInterface::setData(const DebugProtocol::Command& c) -> DebugProtocol::Reply {
+  DebugProtocol::DataPatch patch;
+  std::string              error;
+  if(!DebugProtocol::parseDataPatch(c.params, patch, error))
+    return fail(error);
+
+  auto&      g          = Gothic::inst();
+  World*     world      = g.checkLoading() == Gothic::LoadState::Idle ? g.world() : nullptr;
+  Npc*       pl         = world != nullptr ? g.player() : nullptr;
+  const bool needPlayer = patch.hp >= 0 || patch.mana >= 0 || patch.gold >= 0;
+
+  if(world == nullptr || g.gameSession() == nullptr)
+    return fail("setData: no world is loaded");
+  if(needPlayer && pl == nullptr)
+    return fail("setData: no hero");
+  if(needPlayer && pl->isDead())
+    return fail("setData: the hero is dead");
+  if(patch.hp == 0)
+    return fail("setData: player.hp must be at least 1 (use the game to kill the hero)");
+  if(patch.hp >= 0 && patch.hp > pl->attribute(ATR_HITPOINTSMAX))
+    return fail("setData: player.hp must not exceed maxHp (" + std::to_string(pl->attribute(ATR_HITPOINTSMAX)) + ")");
+  if(patch.mana >= 0 && patch.mana > pl->attribute(ATR_MANAMAX))
+    return fail("setData: player.mana must not exceed maxMana (" + std::to_string(pl->attribute(ATR_MANAMAX)) + ")");
+  auto goldSym = world->script().goldId();
+  if(patch.gold >= 0 && goldSym == nullptr)
+    return fail("setData: the scripts define no gold item");
+
+  std::vector<std::string> applied;
+  if(patch.hour >= 0 || patch.minute >= 0) {
+    const auto t = world->time();
+    g.gameSession()->setTime(gtime(t.day(), patch.hour >= 0 ? int64_t(patch.hour) : t.hour(),
+                                   patch.minute >= 0 ? int64_t(patch.minute) : t.minute()));
+    if(patch.hour >= 0)
+      applied.emplace_back("time.hour");
+    if(patch.minute >= 0)
+      applied.emplace_back("time.minute");
+    }
+  if(patch.hp >= 0) {
+    if(const int d = patch.hp - pl->attribute(ATR_HITPOINTS); d != 0)
+      pl->changeAttribute(ATR_HITPOINTS, d);
+    if(pl->attribute(ATR_HITPOINTS) != patch.hp)
+      return fail("setData: the game refused to change player.hp (god mode or cutscene)");
+    applied.emplace_back("player.hp");
+    }
+  if(patch.mana >= 0) {
+    if(const int d = patch.mana - pl->attribute(ATR_MANA); d != 0)
+      pl->changeAttribute(ATR_MANA, d);
+    applied.emplace_back("player.mana");
+    }
+  if(patch.gold >= 0) {
+    const size_t gold = goldSym->index();
+    const size_t have = pl->itemCount(gold);
+    if(size_t(patch.gold) > have)
+      pl->addItem(gold, size_t(patch.gold) - have);
+    else if(size_t(patch.gold) < have)
+      pl->delItem(gold, uint32_t(have - size_t(patch.gold)));
+    applied.emplace_back("player.gold");
+    }
+
+  rapidjson::StringBuffer sb;
+  Writer                  w(sb);
+  w.StartObject();
+  key(w, "applied");
+  w.StartArray();
+  for(auto& i : applied)
+    str(w, i);
+  w.EndArray();
+  w.EndObject();
+  return success(sb.GetString());
+  }
+
+void DebugInterface::drivePending() {
+  auto& g = Gothic::inst();
+  for(auto& p : pending)
+    if(p.wait == Wait::InWorld)
+      skipUntil = Application::tickCount() + SkipIntroMs;
+  if(skipUntil == 0 || g.checkLoading() != Gothic::LoadState::Idle || !g.isInGame())
+    return;
+  if(Application::tickCount() > skipUntil || last.state == "in_world" || ui.dialogs.isActive()) {
+    skipUntil = 0;
+    return;
+    }
+  // navigating into the world skips what a player would skip with Esc: the intro video and chapter screens
+  if(ui.video.isActive())
+    pressEscape(ui.video);
+  else if(ui.chapter.isActive())
+    pressEscape(ui.chapter);
+  }
+
+void DebugInterface::finishPending(std::string_view state, Replies& out) {
+  auto&      g    = Gothic::inst();
+  const auto ls   = g.checkLoading();
+  const bool idle = ls == Gothic::LoadState::Idle;
+  const auto now  = Application::tickCount();
+
+  for(size_t i = 0; i < pending.size();) {
+    auto& p = pending[i];
+    if(p.wait == Wait::Shot) {
+      ++i;
+      continue;
+      }
+    p.failed |= ls == Gothic::LoadState::FailedLoad || ls == Gothic::LoadState::FailedSave;
+
+    DebugProtocol::Reply r;
+    bool                 done = false;
+    switch(p.wait) {
+      case Wait::InWorld:
+      case Wait::Loaded:
+        if(idle && (p.failed || !g.isInGame())) {
+          r    = fail(p.cmd.kind + ": loading failed");
+          done = true;
+          }
+        else if(p.wait == Wait::Loaded ? idle : state == "in_world") {
+          r    = success(p.result);
+          done = true;
+          }
+        break;
+      case Wait::Saved:
+        if(idle) {
+          r    = p.failed ? fail("quick_save: unable to write the save game") : success(p.result);
+          done = true;
+          }
+        break;
+      case Wait::MainMenu:
+        done = state == "main_menu";
+        r    = success(p.result);
+        break;
+      case Wait::Document:
+        done = state == "document";
+        r    = success(p.result);
+        break;
+      case Wait::Shot:
+        break;
+      }
+    if(!done && now >= p.deadline) {
+      const std::string what = p.cmd.kind == "action" ? p.cmd.target : p.cmd.kind + " " + p.cmd.target;
+      if(!idle)
+        r = fail(what + ": timeout, still loading; use a wait with untilState to wait for the end");
+      else if(p.wait == Wait::Document)
+        r = fail(what + ": the document did not open; the hero may still be busy with the last item, retry soon");
+      else
+        r = fail(what + ": timeout, the game is in \"" + std::string(state) + "\"");
+      done = true;
+      }
+    if(done) {
+      out.emplace_back(p.cmd, std::move(r));
+      pending.erase(pending.begin() + ptrdiff_t(i));
+      }
+    else {
+      ++i;
+      }
+    }
+  }
+
+void DebugInterface::sendShot(const Pending& p) {
+  auto pm = std::make_shared<Pixmap>(ui.window.debugCapture());
+  if(pm->isEmpty()) {
+    connection->send(
+      DebugProtocol::result(p.cmd, fail("screenshot: nothing has been rendered yet"), last, disabledActions));
+    return;
+    }
+  // scaling and encoding run on the network thread
+  connection->send([pm, cmd = p.cmd, snap = last, disabled = disabledActions]() -> std::string {
+    try {
+      Pixmap src = pm->format() == TextureFormat::RGBA8 ? std::move(*pm) : Pixmap(*pm, TextureFormat::RGBA8);
+      std::vector<uint8_t> rgb;
+      uint32_t             w = 0, h = 0;
+      DebugProtocol::scaleRgb(reinterpret_cast<const uint8_t*>(src.data()), src.w(), src.h(), cmd.maxWidth, rgb, w,
+                              h);
+      Pixmap out(w, h, TextureFormat::RGB8);
+      std::memcpy(out.data(), rgb.data(), rgb.size());
+
+      const bool           jpeg = cmd.format == "jpeg";
+      std::vector<uint8_t> bytes;
+      MemWriter            writer(bytes);
+      out.save(writer, jpeg ? "jpg" : "png");
+      if(bytes.empty())
+        throw std::runtime_error("encoder produced no data");
+      const auto image = DebugProtocol::image(jpeg ? "image/jpeg" : "image/png",
+                                              WsCodec::base64(bytes.data(), bytes.size()), w, h);
+      return DebugProtocol::result(cmd, success(image), snap, disabled);
+      }
+    catch(const std::exception& e) {
+      return DebugProtocol::result(cmd, fail(std::string("screenshot: encoding failed: ") + e.what()), snap, disabled);
+      }
+    });
   }
 
 void DebugInterface::deriveState(DebugProtocol::Snapshot& s) {
@@ -454,6 +1201,26 @@ auto DebugInterface::buildData() -> std::string {
       if(quests->quest(i).status == QuestLog::Status::Running)
         ++active;
     w.Int(active);
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "dialog");
+  if(player != nullptr && ui.dialogs.isActive()) {
+    const bool shown = ui.dialogs.isChoiceMenuShown();
+    w.StartObject();
+    key(w, "choices");
+    w.StartArray();
+    for(size_t i = 0; shown && i < ui.dialogs.choiceCount(); ++i)
+      str(w, ui.dialogs.choiceTitle(i));
+    w.EndArray();
+    key(w, "selected");
+    if(shown)
+      w.Uint64(ui.dialogs.selectedChoice());
+    else
+      w.Null();
+    w.EndObject();
     }
   else {
     w.Null();

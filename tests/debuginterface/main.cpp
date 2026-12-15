@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "debuginterface/debugmanifest.h"
 #include "debuginterface/debugprotocol.h"
@@ -248,19 +249,175 @@ static void testMessages() {
   CHECK(ping["result"]["pong"].IsTrue());
   CHECK(isStr(ping["state"], "main_menu"));
 
-  for(auto kind : {"navigate", "action", "setData", "screenshot"}) {
-    const std::string text = std::string(R"({"t":"command","id":42,"kind":")") + kind + R"(","stateId":"in_world"})";
-    CHECK(DebugProtocol::parseCommand(text, cmd));
-    auto r = parse(DebugProtocol::result(cmd, DebugProtocol::execute(cmd), s, disabled));
-    CHECK(r["id"].IsInt() && r["id"].GetInt() == 42);
-    CHECK(r["ok"].IsFalse());
-    CHECK(r["error"].IsString() &&
-          std::string_view(r["error"].GetString()).find("not implemented yet (T4b)") != std::string_view::npos);
-    CHECK(!r.HasMember("result"));
-    }
+  CHECK(DebugProtocol::parseCommand(R"({"t":"command","id":42,"kind":"navigate","stateId":"in_world"})", cmd));
+  CHECK(cmd.kind == "navigate" && cmd.target == "in_world" && cmd.params == "null");
+  DebugProtocol::Reply failed;
+  failed.error = "navigate: nope";
+  auto r       = parse(DebugProtocol::result(cmd, failed, s, disabled));
+  CHECK(r["id"].IsInt() && r["id"].GetInt() == 42);
+  CHECK(r["ok"].IsFalse());
+  CHECK(isStr(r["error"], "navigate: nope"));
+  CHECK(!r.HasMember("result"));
 
   CHECK(DebugProtocol::parseCommand(R"({"t":"command","id":1,"kind":"dance"})", cmd));
   CHECK(!DebugProtocol::execute(cmd).ok);
+  CHECK(DebugProtocol::parseCommand(R"({"t":"command","id":1,"kind":"setData"})", cmd));
+  CHECK(!DebugProtocol::execute(cmd).ok);
+
+  p.instance = "pid42";
+  auto inst  = parse(DebugProtocol::hello(p, {"navigate", "screenshot"}, DebugManifest::json(), s, disabled));
+  CHECK(isStr(inst["product"]["instance"], "pid42"));
+  CHECK(inst["capabilities"].Size() == 2 && isStr(inst["capabilities"][1], "screenshot"));
+  }
+
+static DebugProtocol::Command command(const std::string& json) {
+  DebugProtocol::Command c;
+  CHECK(DebugProtocol::parseCommand(json, c));
+  return c;
+  }
+
+static void testCommandFields() {
+  auto c = command(
+    R"({"t":"command","id":"a","kind":"action","actionId":"give_item","params":{"item":"ItMi_Gold","count":5}})");
+  CHECK(c.target == "give_item");
+  CHECK(c.params == R"({"item":"ItMi_Gold","count":5})");
+
+  c = command(R"({"t":"command","id":"b","kind":"setData","patch":{"player":{"gold":3}}})");
+  CHECK(c.params == R"({"player":{"gold":3}})");
+
+  c = command(R"({"t":"command","id":"c","kind":"screenshot","maxWidth":640,"format":"jpeg"})");
+  CHECK(c.maxWidth == 640 && c.format == "jpeg");
+  std::string err;
+  CHECK(DebugProtocol::parseScreenshot(c, err));
+  c = command(R"({"t":"command","id":"c","kind":"screenshot"})");
+  CHECK(c.maxWidth == 1280 && c.format == "png");
+  c = command(R"({"t":"command","id":"c","kind":"screenshot","maxWidth":100000,"format":"gif"})");
+  CHECK(c.maxWidth == 4096);
+  CHECK(!DebugProtocol::parseScreenshot(c, err) && err.find("png or jpeg") != std::string::npos);
+  c = command(R"({"t":"command","id":"c","kind":"screenshot","maxWidth":2})");
+  CHECK(c.maxWidth == 16);
+  }
+
+static void testNavigate() {
+  DebugProtocol::Navigate nav;
+  std::string             err;
+  auto nv = [&](const std::string& state, const std::string& params) {
+    auto c =
+      command(R"({"t":"command","id":1,"kind":"navigate","stateId":")" + state + R"(","params":)" + params + "}");
+    err.clear();
+    return DebugProtocol::parseNavigate(c, nav, err);
+    };
+
+  CHECK(nv("in_world", "null") && nav.slot == -1 && !nav.newGame);
+  CHECK(nv("in_world", R"({"newGame":true})") && nav.newGame);
+  CHECK(nv("in_world", R"({"save":"q"})") && nav.slot == 0);
+  CHECK(nv("in_world", R"({"save":3})") && nav.slot == 3);
+  CHECK(nv("in_world", R"({"save":"20"})") && nav.slot == 20);
+  CHECK(!nv("in_world", R"({"save":"21"})"));
+  CHECK(!nv("in_world", R"({"save":"x"})"));
+  CHECK(!nv("in_world", R"({"save":1,"newGame":true})") && err.find("not both") != std::string::npos);
+  CHECK(!nv("in_world", R"({"level":1})") && err.find("unknown parameter") != std::string::npos);
+  CHECK(!nv("in_world", R"([1])"));
+  CHECK(nv("main_menu", "null") && nav.menu.empty());
+  CHECK(nv("main_menu", R"({"menu":"log","inGame":true})") && nav.menu == "log");
+  CHECK(!nv("main_menu", R"({"menu":"settings"})"));
+  CHECK(!nv("inventory", "null") && err.find("jumpable") != std::string::npos);
+  }
+
+static void testActions() {
+  DebugProtocol::Action act;
+  std::string           err;
+  auto ac = [&](const std::string& id, const std::string& params) {
+    auto c = command(R"({"t":"command","id":1,"kind":"action","actionId":")" + id + R"(","params":)" + params + "}");
+    err.clear();
+    return DebugProtocol::parseAction(c, act, err);
+    };
+
+  CHECK(ac("marvin", R"({"command":"cheat full"})") && act.text == "cheat full");
+  CHECK(!ac("marvin", "{}") && err.find("\"command\"") != std::string::npos);
+  CHECK(!ac("marvin", R"({"command":""})"));
+  CHECK(ac("teleport_waypoint", R"({"waypoint":"NW_XARDAS_START"})") && act.text == "NW_XARDAS_START");
+  CHECK(ac("give_item", R"({"item":"ItMi_Gold"})") && act.text == "ItMi_Gold" && act.count == 1);
+  CHECK(ac("give_item", R"({"instance":"ItFo_Apple","amount":7})") && act.text == "ItFo_Apple" && act.count == 7);
+  CHECK(!ac("give_item", R"({"item":"ItMi_Gold","count":0})"));
+  CHECK(!ac("give_item", R"({"item":"ItMi_Gold","count":"5"})"));
+  CHECK(ac("set_time", R"({"hour":12})") && act.hour == 12 && act.minute == 0 && act.day == -1);
+  CHECK(ac("set_time", R"({"hour":23,"minute":59,"day":3})") && act.minute == 59 && act.day == 3);
+  CHECK(!ac("set_time", R"({"hour":24})"));
+  CHECK(!ac("set_time", R"({"minute":5})"));
+  CHECK(ac("load_save", R"({"slot":"q"})") && act.slot == 0);
+  CHECK(ac("load_save", R"({"slot":12})") && act.slot == 12);
+  CHECK(!ac("load_save", "null"));
+  CHECK(ac("heal", "null") && ac("quick_save", "{}") && ac("open_inventory", "null") && ac("close_inventory", "null") &&
+        ac("open_map", "null") && ac("new_game", "null"));
+  CHECK(ac("open_document", R"({"item":"ItWr_Map_NewWorld"})"));
+  CHECK(ac("dialog_skip", "null"));
+  CHECK(ac("dialog_choose", R"({"index":2})") && act.index == 2);
+  CHECK(!ac("dialog_choose", "{}"));
+  CHECK(!ac("dance", "null") && err.find("Unknown action") != std::string::npos);
+  CHECK(!ac("heal", "5"));
+
+  CHECK(DebugProtocol::saveFile(0) == "save_slot_0.sav");
+  CHECK(DebugProtocol::saveFile(7) == "save_slot_7.sav");
+  CHECK(DebugProtocol::parseSlot("\"quick\"") == 0);
+  CHECK(DebugProtocol::parseSlot("-1") == -1);
+  CHECK(DebugProtocol::parseSlot("\"\"") == -1);
+
+  // map documents: Gothic II's NewWorld map passes top > bottom (h = -93000)
+  CHECK(DebugProtocol::isMapBounds(128000, -93000));
+  CHECK(DebugProtocol::isMapBounds(100, 100));
+  CHECK(!DebugProtocol::isMapBounds(0, 0));
+  CHECK(!DebugProtocol::isMapBounds(100, 0));
+  }
+
+static void testDataPatch() {
+  DebugProtocol::DataPatch d;
+  std::string              err;
+  CHECK(DebugProtocol::parseDataPatch(R"({"time":{"hour":7,"minute":30},"player":{"hp":10,"mana":0,"gold":99}})", d,
+                                      err));
+  CHECK(d.hour == 7 && d.minute == 30 && d.hp == 10 && d.mana == 0 && d.gold == 99);
+  CHECK(DebugProtocol::parseDataPatch(R"({"player":{"gold":0}})", d, err) && d.gold == 0 && d.hp == -1 && d.hour == -1);
+  CHECK(!DebugProtocol::parseDataPatch(R"({"paused":true})", d, err) &&
+        err.find("\"paused\" is read-only") != std::string::npos);
+  CHECK(!DebugProtocol::parseDataPatch(R"({"player":{"level":5}})", d, err) &&
+        err.find("\"player.level\" is read-only") != std::string::npos);
+  CHECK(!DebugProtocol::parseDataPatch(R"({"time":{"day":5}})", d, err));
+  CHECK(!DebugProtocol::parseDataPatch(R"({"time":{"hour":24}})", d, err));
+  CHECK(!DebugProtocol::parseDataPatch(R"({"player":{"gold":-1}})", d, err));
+  CHECK(!DebugProtocol::parseDataPatch(R"({"player":{"gold":null}})", d, err));
+  CHECK(!DebugProtocol::parseDataPatch(R"({"player":5})", d, err));
+  CHECK(!DebugProtocol::parseDataPatch(R"({})", d, err) && err.find("changes nothing") != std::string::npos);
+  CHECK(!DebugProtocol::parseDataPatch("null", d, err));
+  }
+
+static void testImage() {
+  // 4x2 RGBA: left half red, right half blue
+  std::vector<uint8_t> px;
+  for(int y = 0; y < 2; ++y)
+    for(int x = 0; x < 4; ++x) {
+      px.push_back(x < 2 ? 255 : 0);
+      px.push_back(0);
+      px.push_back(x < 2 ? 0 : 255);
+      px.push_back(0);
+      }
+  std::vector<uint8_t> out;
+  uint32_t             w = 0, h = 0;
+  DebugProtocol::scaleRgb(px.data(), 4, 2, 2, out, w, h);
+  CHECK(w == 2 && h == 1 && out.size() == 6);
+  CHECK(out[0] == 255 && out[1] == 0 && out[2] == 0);
+  CHECK(out[3] == 0 && out[4] == 0 && out[5] == 255);
+
+  DebugProtocol::scaleRgb(px.data(), 4, 2, 1280, out, w, h); // never upscales
+  CHECK(w == 4 && h == 2 && out.size() == 24);
+  CHECK(out[9] == 0 && out[11] == 255);
+
+  std::vector<uint8_t> big(1920 * 1080 * 4, 128);
+  DebugProtocol::scaleRgb(big.data(), 1920, 1080, 640, out, w, h);
+  CHECK(w == 640 && h == 360 && out[0] == 128 && out.back() == 128);
+
+  auto img = parse(DebugProtocol::image("image/png", "AAAA", 640, 360));
+  CHECK(isStr(img["mime"], "image/png") && isStr(img["data"], "AAAA"));
+  CHECK(img["width"].GetUint() == 640 && img["height"].GetUint() == 360);
   }
 
 static void testManifest() {
@@ -285,11 +442,17 @@ static void testManifest() {
   for(auto& j : m["jumpable"].GetArray())
     CHECK(states.count(j.GetString()) == 1);
 
+  const auto states2 = DebugProtocol::actionStates(json);
+  CHECK(states2.size() == 14);
+  for(auto& [id, in] : states2)
+    if(id == "close_inventory")
+      CHECK(in.size() == 1 && in[0] == "inventory");
+
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 12);
+  CHECK(actions.size() == 14);
   std::set<std::string> actionSet(actions.begin(), actions.end());
   for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
-                 "open_inventory", "close_inventory", "open_map", "open_document"})
+                 "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -311,6 +474,20 @@ static void testManifest() {
     }
   CHECK(autoBootMenu);
   CHECK(autoLoadingWorld);
+
+  std::set<std::string> flows;
+  for(auto& f : m["flows"].GetArray()) {
+    flows.insert(f["id"].GetString());
+    for(auto& st : f["steps"].GetArray()) {
+      const std::string kind = st["do"].GetString();
+      if(kind == "action")
+        CHECK(actionSet.count(st["action"].GetString()) == 1);
+      if(kind == "navigate")
+        CHECK(states.count(st["state"].GetString()) == 1);
+      }
+    }
+  for(auto id : {"smoke", "teleport-screenshot", "save-load-roundtrip"})
+    CHECK(flows.count(id) == 1);
 
   CHECK(m["dataSchema"]["properties"].HasMember("player"));
   CHECK(m["dataSchema"]["properties"]["ui"]["properties"].HasMember("cursor"));
@@ -334,6 +511,11 @@ int main() {
   testFragmentsAndControl();
   testErrors();
   testMessages();
+  testCommandFields();
+  testNavigate();
+  testActions();
+  testDataPatch();
+  testImage();
   testManifest();
   testUtf8();
   if(failures != 0) {
