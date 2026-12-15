@@ -155,3 +155,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - [`tools/dev/make-dev-app.sh`](../../tools/dev/make-dev-app.sh) wraps a dev build into `~/Dev/OpenGothic-dev/OpenGothic Dev.app`, bundle id `io.github.adam-dev-personal.opengothic.dev`, signed ad hoc. Its executable is a launcher that runs a bundled copy of `run-dev.sh`, so a start through `open` keeps the dev guarantees (`-g` to the dev game data, working dir `run/`). The binary is copied, not linked, and the bundle is updated in place on every run, so its path and identity stay stable for granted permissions. Window screenshots use `screencapture -l` ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh)), which needs no computer-use grant.
 
 **Consequences** - [dev-environment.md](dev-environment.md#dev-app-bundle-opengothic-devapp), [`.claude/hand-off.md`](../../.claude/hand-off.md). After every rebuild the bundle has to be refreshed. The stable app's bundle id and name are never reused.
+
+## D-013 Headless tick for the debug interface
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead
+
+**Context** - On macOS the game loop (`MainWindow::render()`) is driven only by the display link, which stops while the window is hidden, minimised or covered and while the display sleeps. Agents driving a dev build through the debug hub (D-006, D-010) then see a hang: no data, no command results, no screenshots. Unattended runs must not need the window on screen.
+
+**Decision** - A dev-only command-line flag `-headless-tick`, parsed only in builds with `OPENGOTHIC_DEBUG_INTERFACE` and active only while the interface is enabled. A game-side `Tempest::Timer` (33 ms, 30 Hz) ticks the debug interface and the game update shared with `render()` (`MainWindow::tickGame()`) whenever `render()` has not run for 100 ms; it never acquires or presents a swapchain image. Screenshots repaint the UI before the offscreen render while headless. No change to `lib/Tempest`: Tempest timers already run without the display link. On macOS a process activity assertion keeps App Nap and timer coalescing from throttling the timer. The mode is reported as the read-only data field `build.headless`, not as a capability, because the hub validates capabilities against its protocol.
+
+**Consequences** - [debug-interface.md](debug-interface.md#headless-tick), [dev-environment.md](dev-environment.md#unattended-runs-agents). Without the flag, and in builds without the interface, nothing changes. While headless nothing is presented, video frames are not decoded into screenshots, and window capture tools see no new frames; only the debug `screenshot` command does. This supersedes the "headless frame is a follow-up" note in D-010.

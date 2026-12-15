@@ -16,10 +16,10 @@ How the fork is built, run and developed, and why.
 | --- | --- |
 | [overview.md](tech/overview.md) | Fork purpose, relation to upstream, syncing upstream |
 | [building.md](tech/building.md) | Building on macOS (Apple Silicon) |
-| [dev-environment.md](tech/dev-environment.md) | Stable vs dev install, dev launcher, setup script, dev app bundle, window capture |
+| [dev-environment.md](tech/dev-environment.md) | Stable vs dev install, dev launcher, unattended runs, setup script, dev app bundle, window capture |
 | [workflow.md](tech/workflow.md) | Branches, pull requests, docs-update rule, release policy |
 | [decisions.md](tech/decisions.md) | Dated decision log |
-| [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data, commands, screenshots, flows |
+| [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data, commands, screenshots, flows, headless tick |
 | [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
 
 ## Feature documentation (`features/`)

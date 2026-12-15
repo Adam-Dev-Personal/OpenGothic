@@ -50,6 +50,8 @@ class CommandLine {
     std::string_view    defaultSave()       const { return saveDef;      }
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
     bool                isDebugInterfaceEnabled() const { return debugInterface; }
+    // -headless-tick: keep ticking while no frames are presented; only together with the debug interface
+    bool                isHeadlessTick() const { return headlessTick && debugInterface; }
 #endif
 
     std::string         wrldDef;
@@ -84,6 +86,7 @@ class CommandLine {
     uint32_t            aaPresetId    = 0;
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
     bool                debugInterface = true;
+    bool                headlessTick   = false;
 #endif
     };
 
