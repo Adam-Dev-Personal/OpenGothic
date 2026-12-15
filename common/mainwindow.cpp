@@ -1413,7 +1413,21 @@ void MainWindow::tickGame() {
   tickCamera(dt);
   }
 
+void MainWindow::syncClientSize() {
+#if defined(__OSX__)
+  // macOS sends no resize event when a maximized window enters or leaves fullscreen with an unchanged frame
+  // (below the notch, Dock hidden): only the title bar comes or goes. Without this the frame stays at the old size,
+  // is stretched to the new one, and the mouse hits below or above what is drawn.
+  const Rect client = SystemApi::windowClientRect(hwnd());
+  if(client.w <= 0 || client.h <= 0 || (client.w == w() && client.h == h()))
+    return;
+  Log::i("window: client size ", w(), "x", h(), " -> ", client.w, "x", client.h, " without resize event");
+  resize(client.w, client.h);
+#endif
+  }
+
 void MainWindow::render(){
+  syncClientSize();
   try {
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
     lastRenderTick = Application::tickCount();

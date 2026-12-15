@@ -109,6 +109,7 @@ class MainWindow : public Tempest::Window {
 
     void setupUi();
 
+    void syncClientSize();
     void render() override;
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
     void onHeadlessTick();
