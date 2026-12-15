@@ -74,7 +74,7 @@ What it does:
 Output in `~/Dev/OpenGothic-dev/releases/<version>/`:
 
 ```
-OpenGothic.app                                   unzipped bundle (do not double-click)
+app.noindex/OpenGothic.app                       unzipped bundle (do not double-click; .noindex hides it from Spotlight)
 OpenGothic-<version>-macos-arm64.zip             release asset
 OpenGothic-<version>-macos-arm64.zip.sha256      release asset (shasum -a 256 format)
 RELEASE_NOTES.md                                 notes for gh release create
@@ -87,7 +87,7 @@ A clean build takes about a minute on an M4 Max.
 Only through the dev launcher, so it uses the dev game data and the dev saves:
 
 ```sh
-OG_BIN=~/Dev/OpenGothic-dev/releases/1.0.0-rc.1/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
+OG_BIN=~/Dev/OpenGothic-dev/releases/1.0.0-rc.2/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
 ```
 
 Then run the [release checklist](release-checklist.md). Release builds have no debug interface: no debug hub, no `-headless-tick`; agents check them through `log.txt`, the process working dir (`lsof -a -p <pid> -d cwd`) and window captures ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh) `-p <pid>`).
@@ -96,7 +96,7 @@ To test with a real save, copy it from the stable data dir into the dev run dir 
 
 ```sh
 cp ~/Library/Application\ Support/OpenGothic/save_slot_3.sav ~/Dev/OpenGothic-dev/run/save_slot_19.sav
-OG_BIN=<RC>/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window -nomenu -save 19
+OG_BIN=<RC>/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window -nomenu -save 19
 ```
 
 A failed check means a fix PR and a new RC (`-rc.N+1`); RCs are never patched in place.
@@ -105,7 +105,7 @@ A failed check means a fix PR and a new RC (`-rc.N+1`); RCs are never patched in
 
 When the checklist passes:
 
-1. Build the final version from the RC's commit (the full hash is the `OpenGothicForkCommit` key in the RC's `Info.plist`: `plutil -extract OpenGothicForkCommit raw <RC>/OpenGothic.app/Contents/Info.plist`):
+1. Build the final version from the RC's commit (the full hash is the `OpenGothicForkCommit` key in the RC's `Info.plist`: `plutil -extract OpenGothicForkCommit raw <RC>/app.noindex/OpenGothic.app/Contents/Info.plist`):
 
    ```sh
    tools/release/make-release.sh -v 1.0.0 -c <rc commit>

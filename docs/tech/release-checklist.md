@@ -10,13 +10,13 @@ Copy this list into the release's tracking issue or PR comment and tick it off. 
 
 ```sh
 RC=~/Dev/OpenGothic-dev/releases/1.0.0-rc.1      # the RC to test
-export OG_BIN="$RC/OpenGothic.app/Contents/MacOS/Gothic2Notr"
+export OG_BIN="$RC/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr"
 cp ~/Dev/OpenGothic-dev/run/Gothic.ini /tmp/Gothic.ini.before-rc   # restore it afterwards
 tools/dev/run-dev.sh                                # fullscreen as players use it; add -window for a window
 ```
 
 - [ ] `shasum -a 256 -c OpenGothic-<version>-macos-arm64.zip.sha256` in the RC dir says `OK`.
-- [ ] `codesign --verify --deep --strict "$RC/OpenGothic.app"` prints nothing; `plutil -p "$RC/OpenGothic.app/Contents/Info.plist"` shows `io.github.adam-dev-personal.opengothic` and the expected version.
+- [ ] `codesign --verify --deep --strict "$RC/app.noindex/OpenGothic.app"` prints nothing; `plutil -p "$RC/app.noindex/OpenGothic.app/Contents/Info.plist"` shows `io.github.adam-dev-personal.opengothic` and the expected version.
 - [ ] The first line of `~/Dev/OpenGothic-dev/run/log.txt` (after quitting) is `OpenGothic fork <version>+<commit>` (builds from T7 on; older commits print `OpenGothic v1.0 dev`).
 
 ## Smoke
