@@ -2,6 +2,7 @@
 
 #include <string>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include <Tempest/Signal>
@@ -176,6 +177,8 @@ class Gothic final {
     bool         isNpcInDialog(const Npc& npc) const;
     bool         isInDialog() const;
 
+    auto         captureDocument(const std::function<void()>& fn) -> std::optional<DocumentMenu::Show>;
+
     Tempest::Signal<void(std::string_view)>                             onStartGame;
     Tempest::Signal<void(std::string_view)>                             onLoadGame;
     Tempest::Signal<void(std::string_view,std::string_view)>            onSaveGame;
@@ -256,6 +259,7 @@ class Gothic final {
     std::unique_ptr<AsyncSoundFx>           sndFx; // joins the worker before soundDef is destroyed
 
     std::vector<std::unique_ptr<DocumentMenu::Show>> documents;
+    std::optional<DocumentMenu::Show>*      docCapture = nullptr;
     ChapterScreen::Show                     chapter;
     bool                                    pendingChapter=false;
 

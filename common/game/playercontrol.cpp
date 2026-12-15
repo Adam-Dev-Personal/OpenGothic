@@ -208,7 +208,8 @@ void PlayerControl::onKeyReleased(KeyCodec::Action a, KeyCodec::Mapping mapping)
   auto pl = w ? w->player() : nullptr;
 
   if(a==KeyCodec::Map && pl!=nullptr) {
-    w->script().playerHotKeyScreenMap(*pl);
+    if(w->script().playerHotKeyScreenMap(*pl) <= 0 && !Gothic::inst().isInDialog())
+      w->script().playerWorldMap(*pl);
     }
   if(a==KeyCodec::Heal && pl!=nullptr) {
     w->script().playerHotLameHeal(*pl);

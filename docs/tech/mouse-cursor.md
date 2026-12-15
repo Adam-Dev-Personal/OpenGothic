@@ -67,4 +67,4 @@ Each UI has one layout helper that both painting and hit-testing use, so the cli
 
 `InventoryMenu::mouseDragEvent()` accepts the drag while the inventory is open. Tempest then skips the move event, so holding the button on an item (the take timer started by `onItemAction()`) keeps taking that item even if the pointer moves.
 
-`ListContentDialog` (quest text) keeps wheel scrolling and right click to close. `DocumentMenu` has no pages or scrolling and no mouse handling; clicks there fall through to `MainWindow`, which drops them while `uiCursor()`.
+`ListContentDialog` (quest text) keeps wheel scrolling and right click to close. `DocumentMenu` has no pages or scrolling. Its `mouseDownEvent()` closes the view on a right click and swallows other clicks while it is open (T2a, [map.md](map.md#document-view-documentmenu)); while it is closed it ignores them, so they still reach `MainWindow`.

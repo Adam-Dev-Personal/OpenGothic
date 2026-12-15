@@ -21,6 +21,7 @@ How the fork is built, run and developed, and why.
 | [decisions.md](tech/decisions.md) | Dated decision log |
 | [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data (T4a) |
 | [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
+| [map.md](tech/map.md) | World map: map key flow, map view without an item, per-world map items, document view |
 
 ## Feature documentation (`features/`)
 
@@ -30,7 +31,7 @@ What the fork adds for players: behaviour, controls and settings.
 | --- | --- |
 | [features/README.md](features/README.md) | Feature list with status |
 | [mouse-cursor.md](features/mouse-cursor.md) | In progress |
-| [map.md](features/map.md) | Planned |
+| [map.md](features/map.md) | In progress |
 
 ## Extending these docs
 

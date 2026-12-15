@@ -10,7 +10,7 @@
 | T1b | done | inventory (own, trade, loot, chest), dialog choices, quest log list; document view unchanged |
 | Custom cursor | planned (later) | Gothic-style cursor graphic |
 
-The document view (letters, books, maps) has no pages or scrolling, so it gets no mouse actions; close it with Escape as before.
+The document view (letters, books, maps) has no pages or scrolling; a right click closes it, like Escape (since [T2a](map.md)).
 
 ## What it does
 
@@ -41,7 +41,8 @@ The document view (letters, books, maps) has no pages or scrolling, so it gets n
 | Right click | inventory, quest-log list | closes it (unchanged) |
 | Right click | dialog | skips the current spoken line (unchanged) |
 | Mouse wheel | inventory, dialog choices, quest log, quest text | moves the selection or scrolls (unchanged) |
-| Clicks, wheel | document view | nothing (unchanged); close with Escape |
+| Right click | document view (letters, books, maps) | closes it, like Escape (T2a) |
+| Left click, wheel | document view | nothing |
 | Mouse move | normal play | turns the camera (unchanged) |
 | Alt/Option (hold) | normal play | shows the cursor and freezes the camera while held |
 | Alt/Option (press) | normal play, toggle mode | shows or hides the cursor |
@@ -63,7 +64,7 @@ mouseCursorToggle=0
 
 ## Known limitations
 
-- The document view has no mouse actions.
+- The document view has no mouse actions except right click to close.
 - A selection made with the keyboard changes as soon as the mouse moves over another entry.
 - Mouse-wheel camera zoom still works while Alt is held.
 - The cursor is the system arrow until the custom cursor is done.
