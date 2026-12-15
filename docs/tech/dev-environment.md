@@ -57,6 +57,16 @@ All arguments except `-g` are passed through; see upstream's [command-line argum
 
 The log of the last dev run is `~/Dev/OpenGothic-dev/run/log.txt`.
 
+### Unattended runs (agents)
+
+By default a dev build stops ticking while its window is hidden, minimised or covered, or the display sleeps, so the debug hub sees it hang. For agents that drive a build through the hub without anyone watching, start it with `-headless-tick` (debug-interface builds only) and give it an instance name:
+
+```sh
+OG_INSTANCE=<id> OG_BIN="$PWD/build/opengothic/Gothic2Notr" tools/dev/run-dev.sh -window -headless-tick
+```
+
+The game then keeps ticking at 30 Hz while no frames are drawn, answers hub commands, and `capture_screen` still returns current images (rendered offscreen). Hiding the window (Cmd+H, or `osascript -e 'tell application "System Events" to set visible of (first process whose unix id is <pid>) to false'`) keeps it off the user's screen. Window captures (`capture-dev-window.sh`, computer use) see no new frames while it is hidden. Details and limits: [debug-interface.md](debug-interface.md#headless-tick). `OG_INSTANCE` is read by the game's debug interface, not by the launcher.
+
 ## Dev app bundle (`OpenGothic Dev.app`)
 
 A bare binary is not a macOS app: it has no bundle id, so agent tools that work per app (computer use) cannot be granted access to it. [`tools/dev/make-dev-app.sh`](../../tools/dev/make-dev-app.sh) wraps a dev build into its own app bundle, clearly apart from the stable install:

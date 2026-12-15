@@ -55,6 +55,7 @@ class MainWindow : public Tempest::Window {
     bool  uiCursor() const;
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
     // Renders the last frame (world and UI) again into an offscreen image and reads it back. Game thread only.
+    // While the headless tick drives the game, the UI is painted again first.
     Tempest::Pixmap debugCapture();
 #endif
 
@@ -109,7 +110,13 @@ class MainWindow : public Tempest::Window {
     void setupUi();
 
     void render() override;
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+    void onHeadlessTick();
+    // -headless-tick is set and the timer drives the game, because render() has not run recently.
+    bool isHeadlessDriven() const;
+#endif
 
+    void     tickGame();
     uint64_t tick();
     void     updateAnimation(uint64_t dt);
     void     tickCamera(uint64_t dt);
@@ -197,6 +204,11 @@ class MainWindow : public Tempest::Window {
     BenchmarkData benchmark;
     uint64_t      maxFpsInv = 0;
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
+    // -headless-tick: ticks the game at a fixed rate while render() is not called (window hidden, display asleep)
+    static constexpr uint64_t HeadlessIntervalMs = 33;
+    Tempest::Timer            headlessTimer;
+    uint64_t                  lastRenderTick = 0;
+    bool                      headlessActive = false;
     DebugInterface debugInterface{{*this, rootMenu, video, inventory, dialogs, document, chapter, console}};
 #endif
   };
