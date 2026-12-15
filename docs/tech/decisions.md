@@ -131,3 +131,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - One state per frame by fixed precedence: `loading` > `video` > `chapter` > `console` > `main_menu` > `document` > `inventory` > `dialog` > `paused` > `in_world` > `boot`. The menu family (`main`/`status`/`log`) comes from the open menu's close key, without new accessors in `common/ui`. State changes are sent at once; data at most every 100 ms and only when changed. While loading or saving, the snapshot leaves world and player out. The product sends an explicit empty `capabilities` list until T4b. Strings are sanitised to valid UTF-8.
 
 **Consequences** - [debug-interface.md](debug-interface.md). Script sub-menus (settings, save, load) are reported as `main` until T4b adds a `MenuRoot` accessor. Because CI and `linux/debian/rules` build `RelWithDebInfo`, the build option defaults to OFF everywhere and dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON` (dev-lead, 2026-12-15), so CI and package artifacts never contain the interface.
+
+## D-010 Debug interface commands and screenshots
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead (worker proposal in T4b)
+
+**Context** - T4b (D-008) adds commands that change the game. They must not destabilise the game loop, must answer within the hub's 10 s limit and must behave like a player would, so tests exercise real game paths.
+
+**Decision** - Capabilities `navigate`, `action`, `setData`, `screenshot`. All parsing and every game change run on the game thread inside `tick()`; long operations (loading, saving, screenshots) stay pending and are answered from a later frame, with a timeout error after 9 s. Only `main_menu` and `in_world` are jumpable; unsafe jumps (cutscenes, loading, a dialog without loading a save) are refused. UI actions use the widgets' own key handlers (Esc, arrows, Return) instead of new game APIs; `DialogMenu` gets a read-only choice accessor only. `setData` writes only time, hp, mana and gold. Screenshots re-render the last frame with UI into an offscreen image after `waitIdle` (no change to `lib/Tempest`); scaling and encoding (Tempest's stb, PNG or JPEG) run on the network thread. Flows start from a dedicated dev save in slot 20 instead of a new game, because a new game starts in Xardas' dialog. Each game reports an instance id (`$OG_INSTANCE` or the pid) so parallel agents do not collide on the hub.
+
+**Consequences** - [debug-interface.md](debug-interface.md). On macOS nothing ticks while the display sleeps or the screen is locked; unattended runs keep the display awake, and a headless frame is a follow-up. Quick saves go only into the working directory and are refused in the installed game's data directory. Script sub-menu names (settings, save, load) are still reported as `main`.

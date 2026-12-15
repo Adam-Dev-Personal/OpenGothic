@@ -144,6 +144,26 @@ bool MainWindow::uiCursor() const {
   return isUiActive() || cursorModifier();
   }
 
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+Pixmap MainWindow::debugCapture() {
+  if(swapchain.w() == 0 || swapchain.h() == 0)
+    return Pixmap();
+  device.waitIdle();
+  auto img = device.attachment(TextureFormat::RGBA8, swapchain.w(), swapchain.h());
+  // all frames are idle now, so this frame's meshes can be refilled from the last painted UI
+  uiMesh [cmdId].update(device, uiLayer);
+  numMesh[cmdId].update(device, numOverlay);
+  CommandBuffer cmd;
+  {
+  auto enc = cmd.startEncoding(device);
+  renderer.draw(img, enc, cmdId, uiMesh[cmdId], numMesh[cmdId], inventory, video);
+  }
+  auto sync = device.submit(cmd);
+  sync.wait();
+  return device.readPixels(textureCast<const Texture2d&>(img));
+  }
+#endif
+
 void MainWindow::setupUi() {
   setLayout(new StackLayout());
   addWidget(&document);
