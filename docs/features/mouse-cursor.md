@@ -9,6 +9,7 @@
 | T1a | done | cursor core, Alt/Option modifier, game menus |
 | T1b | done | inventory (own, trade, loot, chest), dialog choices, quest log list; document view unchanged |
 | Custom cursor | planned (later) | Gothic-style cursor graphic |
+| T11 | done | fix: in fullscreen the click and hover point is exactly at the cursor tip |
 
 The document view (letters, books, maps) has no pages or scrolling; a right click closes it, like Escape (since [T2a](map.md)).
 
@@ -24,6 +25,7 @@ The document view (letters, books, maps) has no pages or scrolling; a right clic
 - **Holding Alt/Option in normal play** shows the cursor and freezes the camera, so you can point at things on screen without turning around. Clicks while the cursor is shown do not reach your character (no attack, no action). Release Alt to go back to mouse look; the camera does not jump.
 - **Toggle mode** (`mouseCursorToggle=1`): pressing Alt shows the cursor, pressing it again hides it. The toggle switches off by itself when a menu or other UI opens, and when you leave the game.
 - During videos and chapter screens the cursor stays hidden.
+- **Fullscreen** (T11): what you point at is exactly what gets hovered and clicked, also in fullscreen on MacBooks with a notch. Before T11, on those Macs (with the Dock hidden) fullscreen showed the picture slightly stretched, and the hover and click point sat below the cursor tip: nothing at the top edge, about half a menu line in the middle, more towards the bottom. This was most noticeable with the small icons of the map pin picker. Leaving fullscreen had the opposite effect (point above the tip). Windowed mode was not affected.
 
 ## Controls
 

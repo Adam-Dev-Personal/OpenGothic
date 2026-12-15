@@ -68,3 +68,17 @@ Each UI has one layout helper that both painting and hit-testing use, so the cli
 `InventoryMenu::mouseDragEvent()` accepts the drag while the inventory is open. Tempest then skips the move event, so holding the button on an item (the take timer started by `onItemAction()`) keeps taking that item even if the pointer moves.
 
 `ListContentDialog` (quest text) keeps wheel scrolling and right click to close. `DocumentMenu` has no pages or scrolling. Its `mouseDownEvent()` closes the view on a right click and swallows other clicks while it is open (T2a, [map.md](map.md#document-view-documentmenu)); while it is closed it ignores them, so they still reach `MainWindow`.
+
+## Window size in fullscreen (T11)
+
+`MainWindow::syncClientSize()` (macOS only, `#if defined(__OSX__)`) runs at the start of every `render()`. It compares `SystemApi::windowClientRect()` with the widget size `w()`/`h()` and, if they differ, calls `resize()`, which runs `resizeEvent()` (swapchain reset, camera viewport, recentering as before). It logs
+
+```
+window: client size <old w>x<old h> -> <new w>x<new h> without resize event
+```
+
+Why: Tempest updates the window size only from `windowDidResize`. The game opens a *maximized* window (frame = the screen's `visibleFrame`) and then switches to fullscreen. On a notched MacBook with the Dock hidden, the fullscreen frame (below the notch) is exactly the maximized frame (1728x1084 pt on a 16" MacBook Pro), so macOS sends no resize: only the title bar goes away and the content grows from 1052 to 1084 pt. Without the check, the widget size, swapchain and Metal drawable stayed at 3456x2104 px while the view was 3456x2168 px. The frame was stretched by 3 %, but mouse events (correct view pixels) were hit-tested against the unstretched layout, so the hit point was below the cursor tip by about 3 % of its height on screen (0 at the top, about 64 px at the bottom). Leaving fullscreen had the mirror-image error. Windowed mode and the mouse conversion in Tempest are correct.
+
+The proper fix belongs in Tempest (`lib/Tempest/Engine/system/api/macosapi.mm`: also dispatch a resize from `windowDidEnterFullScreen:` / `windowDidExitFullScreen:`). The submodule points to upstream Try/Tempest, which this fork does not change, so the fork follows the client rect itself. If upstream fixes it, `syncClientSize()` becomes a no-op and can be removed.
+
+Manual check: start in fullscreen on a notched Mac with the Dock hidden, hover menu entries and map pin picker cells near the bottom edge; `log.txt` shows the line above once after entering fullscreen.
