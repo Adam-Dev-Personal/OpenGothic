@@ -62,6 +62,8 @@ class InventoryMenu : public Tempest::Widget {
 
     void  mouseDownEvent (Tempest::MouseEvent& event) override;
     void  mouseUpEvent   (Tempest::MouseEvent& event) override;
+    void  mouseMoveEvent (Tempest::MouseEvent& event) override;
+    void  mouseDragEvent (Tempest::MouseEvent& event) override;
     void  mouseWheelEvent(Tempest::MouseEvent& event) override;
 
   private:
@@ -73,6 +75,13 @@ class InventoryMenu : public Tempest::Widget {
     struct PageLocal final {
       size_t                  sel    = 0;
       size_t                  scroll = 0;
+      };
+
+    struct Layout final {
+      int           top   = 0;
+      int           left  = 0;
+      int           right = 0;
+      Tempest::Rect grid[2]; // [0] chest, trader or ransack page, [1] player page; empty if hidden
       };
 
     const KeyCodec&           keycodec;
@@ -108,6 +117,10 @@ class InventoryMenu : public Tempest::Widget {
 
     const Page&               activePage();
     PageLocal&                activePageSel();
+
+    Layout                    layout() const;
+    bool                      slotAt(Tempest::Point pos, uint8_t& grid, size_t& id) const;
+    bool                      selectAt(Tempest::Point pos);
 
     void          processMove(Tempest::KeyEvent& e);
     void          moveLeft(bool usePage);

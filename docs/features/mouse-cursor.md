@@ -7,15 +7,19 @@
 | Part | Status | Covers |
 | --- | --- | --- |
 | T1a | done | cursor core, Alt/Option modifier, game menus |
-| T1b | planned | inventory, dialog choices, quest log, document view (letters, books, maps) |
+| T1b | done | inventory (own, trade, loot, chest), dialog choices, quest log list; document view unchanged |
 | Custom cursor | planned (later) | Gothic-style cursor graphic |
 
-Until a part is done, the screens it covers keep their old mouse handling: the cursor is visible there, but clicks and the wheel act on the current keyboard selection, not on the entry under the cursor.
+The document view (letters, books, maps) has no pages or scrolling, so it gets no mouse actions; close it with Escape as before.
 
 ## What it does
 
 - **In menus and other UIs** the system arrow cursor is visible: main menu, settings, save/load, status and log screens, inventory and trading, dialog choices, document view and the Marvin console. While a UI is open the mouse does not turn the camera.
 - **In the game menus** (main menu, settings, save/load, status, log) pointing at an entry selects it like the arrow keys do; a click activates it. Sliders follow the mouse while you drag them. The menu sound plays only when the selection actually changes.
+- **In the inventory** (own inventory, trading, looting a body, chests) pointing at an item selects it, on either side, like the arrow keys do. A left click uses or equips the item in your own inventory, and moves it to the other side when trading or looting; holding the button keeps moving items, as holding the action key does. While the button is held, moving the mouse does not change the selection. Clicks on empty slots or next to the grids do nothing.
+- **In dialogs** pointing at a choice highlights it; a left click picks it. Clicks next to the choices do nothing. Pointing only works while the choices are shown, not while someone speaks.
+- **In the quest log** pointing at a quest in the list highlights it; a left click opens it. In the opened quest text the wheel scrolls and a right click goes back.
+- Inventory, dialogs and the quest log play no sound when the selection changes, as with the keyboard.
 - **In normal play** the cursor is hidden and the mouse turns the camera, as before. In windowed mode the cursor stays visible and you turn the camera by dragging with the left button, as before.
 - **Holding Alt/Option in normal play** shows the cursor and freezes the camera, so you can point at things on screen without turning around. Clicks while the cursor is shown do not reach your character (no attack, no action). Release Alt to go back to mouse look; the camera does not jump.
 - **Toggle mode** (`mouseCursorToggle=1`): pressing Alt shows the cursor, pressing it again hides it. The toggle switches off by itself when a menu or other UI opens, and when you leave the game.
@@ -30,7 +34,14 @@ Until a part is done, the screens it covers keep their old mouse handling: the c
 | Left drag | game menus, on a slider | moves the slider |
 | Right click | game menus | goes back one menu (as Escape) |
 | Mouse wheel | game menus | moves the selection up or down (unchanged) |
-| Clicks, wheel | inventory, dialog choices, document, quest log | unchanged: act on the current selection (pointing comes with T1b) |
+| Mouse move | inventory, dialog choices, quest-log list | selects the item, choice or quest under the cursor |
+| Left click | inventory | uses or equips the item under the cursor; when trading or looting moves it to the other side (hold to keep moving) |
+| Left click | dialog choices | picks the choice under the cursor |
+| Left click | quest-log list | opens the quest under the cursor |
+| Right click | inventory, quest-log list | closes it (unchanged) |
+| Right click | dialog | skips the current spoken line (unchanged) |
+| Mouse wheel | inventory, dialog choices, quest log, quest text | moves the selection or scrolls (unchanged) |
+| Clicks, wheel | document view | nothing (unchanged); close with Escape |
 | Mouse move | normal play | turns the camera (unchanged) |
 | Alt/Option (hold) | normal play | shows the cursor and freezes the camera while held |
 | Alt/Option (press) | normal play, toggle mode | shows or hides the cursor |
@@ -52,7 +63,8 @@ mouseCursorToggle=0
 
 ## Known limitations
 
-- Inventory, dialog choices, document view and the quest-log list do not react to pointing yet (T1b).
+- The document view has no mouse actions.
+- A selection made with the keyboard changes as soon as the mouse moves over another entry.
 - Mouse-wheel camera zoom still works while Alt is held.
 - The cursor is the system arrow until the custom cursor is done.
 

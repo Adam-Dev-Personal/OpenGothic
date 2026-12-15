@@ -46,11 +46,16 @@ class DialogMenu : public Tempest::Widget {
     void paintChoice(Tempest::PaintEvent& e);
 
     void mouseDownEvent (Tempest::MouseEvent& event) override;
+    void mouseMoveEvent (Tempest::MouseEvent& event) override;
     void mouseWheelEvent(Tempest::MouseEvent& event) override;
 
     void onSelect();
     void setupSettings();
     bool isChoiceMenuActive() const;
+
+    const GthFont& choiceFont(size_t id) const;
+    Tempest::Rect  layoutChoices();
+    size_t         choiceAt(Tempest::Point pos);
 
   private:
     const Tempest::Texture2d* tex    =nullptr;
@@ -124,6 +129,7 @@ class DialogMenu : public Tempest::Widget {
     Tempest::SoundDevice                soundDevice;
 
     std::vector<GameScript::DlgChoice>  choice;
+    std::vector<Tempest::Rect>          choiceRows;
     GameScript::DlgChoice               selected;
     Npc*                                pl   =nullptr;
     Npc*                                other=nullptr;
