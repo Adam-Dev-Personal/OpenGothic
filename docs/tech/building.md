@@ -65,6 +65,10 @@ open -n ~/Dev/OpenGothic-dev/"OpenGothic Dev.app" --args -window
 
 The bundle holds a copy of the binary, so run the script again after every rebuild. The default bundle path is shared by all checkouts and worktrees: the last `make-dev-app.sh` run decides which build it holds. To keep two builds side by side, give the second one its own path with `-o` (same bundle id, so a computer-use grant covers both); start each by path, never with `open -b`. Details: [dev-environment.md](dev-environment.md#dev-app-bundle-opengothic-devapp). Upstream's `Info.plist.in` is only used for the iOS build and is not involved.
 
+## Release builds
+
+Releases are not built by hand: [`tools/release/make-release.sh`](../../tools/release/make-release.sh) makes a clean `Release` build without the debug interface from a scratch clone and packages it as `OpenGothic.app`. See [release.md](release.md).
+
 ## Before opening a PR
 
 - Build `Gothic2Notr`. For shared engine code, upstream also asks to build `Spacer` (`cmake --build build --target Gothic2Notr Spacer`).

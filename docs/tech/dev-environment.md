@@ -10,7 +10,7 @@
 | Game data | `~/Library/Application Support/OpenGothic` | `~/Dev/OpenGothic-dev/gamedata/` (APFS clone of the stable data) |
 | Saves, `Gothic.ini`, `log.txt` | `~/Library/Application Support/OpenGothic` | `~/Dev/OpenGothic-dev/run/` |
 | Started by | the user, from the app | [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh), or `open` on the dev app bundle (which runs a copy of it) |
-| Replaced | only by a published release of the fork ([release policy](workflow.md#release-policy)) | at any time |
+| Replaced | only by a published release of the fork, installed by the user with `tools/release/install-release.sh` ([release policy](workflow.md#release-policy), [release.md](release.md)) | at any time |
 
 Never write to `/Applications/OpenGothic.app` or `~/Library/Application Support/OpenGothic` during development: no builds, no copied files, no test saves.
 

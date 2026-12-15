@@ -1,0 +1,301 @@
+#!/bin/zsh
+# Builds a release (or release candidate) of the fork as a macOS app bundle,
+# from a clean checkout of one commit, and packages it:
+#
+#   <releases>/<version>/OpenGothic.app                          the bundle (ad-hoc signed)
+#   <releases>/<version>/OpenGothic-<version>-macos-arm64.zip    the bundle, zipped with ditto
+#   <releases>/<version>/OpenGothic-<version>-macos-arm64.zip.sha256
+#   <releases>/<version>/RELEASE_NOTES.md                        template + git log since the last fork tag
+#
+# The build is a fresh Release build (CMAKE_BUILD_TYPE=Release,
+# OPENGOTHIC_DEBUG_INTERFACE=OFF) in a scratch clone of the commit, never in a
+# working tree. The script checks that the clone is clean before and after the
+# build and that the binary has no debug-interface symbols.
+#
+# It never writes to /Applications or the stable data dir, never tags and never
+# publishes. Test a release candidate only through the dev launcher:
+#
+#   OG_BIN=<releases>/<version>/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
+#
+# Never open the RC's OpenGothic.app by double click: without the launcher it
+# uses the stable data dir and its saves.
+#
+# Usage: tools/release/make-release.sh -v <version> [-c <commit>] [-o <releases dir>] [-k] [--no-fetch] [-n]
+#   -v <version>   SemVer: 1.0.0 for a release, 1.0.0-rc.1 for a release candidate (required)
+#   -c <commit>    commit or ref to build (default: origin/master, fetched first)
+#   -o <dir>       releases root (default: $OG_DEV_DIR/releases)
+#   -k             keep the scratch dir (clone and build dir) afterwards
+#   --no-fetch     do not run `git fetch origin` before resolving the commit
+#   -n             dry run: run the checks, print the plan, write nothing
+#
+# Environment:
+#   OG_DEV_DIR     dev environment root     (default: ~/Dev/OpenGothic-dev)
+#   OG_STABLE_DIR  stable data dir to guard (default: ~/Library/Application Support/OpenGothic)
+#
+# See docs/tech/release.md.
+
+set -u
+
+die()  { print -u2 -- "make-release: $*"; exit 1 }
+info() { print -- "make-release: $*" }
+
+BUNDLE_ID="io.github.adam-dev-personal.opengothic"
+BUNDLE_NAME="OpenGothic"
+EXE="Gothic2Notr"
+ICON_NAME="opengothic"
+REPO_SLUG="Adam-Dev-Personal/OpenGothic"
+FORK_BASE="3b571ef8"   # upstream commit the fork started from (docs/tech/overview.md)
+ARCH="arm64"
+
+REPO="${0:A:h:h:h}"
+DEV="${OG_DEV_DIR:-$HOME/Dev/OpenGothic-dev}"
+STABLE="${OG_STABLE_DIR:-$HOME/Library/Application Support/OpenGothic}"
+VERSION=""
+REF="origin/master"
+ROOT=""
+KEEP=0
+FETCH=1
+DRY=0
+
+while (( $# > 0 )); do
+  case "$1" in
+    -v) (( $# >= 2 )) || die "-v needs a version"; VERSION="$2"; shift 2 ;;
+    -c) (( $# >= 2 )) || die "-c needs a commit"; REF="$2"; shift 2 ;;
+    -o) (( $# >= 2 )) || die "-o needs a path"; ROOT="$2"; shift 2 ;;
+    -k) KEEP=1; shift ;;
+    --no-fetch) FETCH=0; shift ;;
+    -n|--dry-run) DRY=1; shift ;;
+    -h|--help) sed -n '2,35p' "${0:A}"; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+done
+
+# --- version -----------------------------------------------------------------
+
+[[ -n "$VERSION" ]] || die "missing -v <version> (e.g. -v 1.0.0-rc.1)"
+[[ "$VERSION" =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$' ]] \
+  || die "version must be <major>.<minor>.<patch> or <major>.<minor>.<patch>-rc.<n>: $VERSION"
+SHORT_VERSION="${VERSION%%-*}"
+[[ "$VERSION" == *-rc.* ]] && IS_RC=1 || IS_RC=0
+
+# --- paths and guards --------------------------------------------------------
+
+DEV="${DEV:A}"
+STABLE="${STABLE:A}"
+[[ -n "$ROOT" ]] || ROOT="$DEV/releases"
+ROOT="${ROOT:A}"
+OUT="$ROOT/$VERSION"
+APP="$OUT/$BUNDLE_NAME.app"
+ZIP_NAME="OpenGothic-$VERSION-macos-$ARCH.zip"
+ZIP="$OUT/$ZIP_NAME"
+
+# APFS is case-insensitive by default, so compare lower-cased paths.
+inside() { [[ "${(L)1}" == "${(L)2}" || "${(L)1}" == "${(L)2}"/* ]] }
+
+inside "$ROOT" /Applications && die "releases dir ($ROOT) is inside /Applications. Refusing."
+inside "$ROOT" "$STABLE"     && die "releases dir ($ROOT) is inside the stable data dir ($STABLE). Refusing."
+inside "$STABLE" "$ROOT"     && die "the stable data dir is inside the releases dir ($ROOT). Refusing."
+[[ -e "$OUT" ]] && die "$OUT already exists. Releases are never overwritten; pick the next version (e.g. the next -rc.N)."
+
+for tool in git cmake ninja glslangValidator codesign ditto shasum plutil sips nm otool lipo; do
+  command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool (see docs/tech/building.md)"
+done
+
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "not a git checkout: $REPO"
+COMMON="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" || die "cannot find the git dir of $REPO"
+TEMPLATE="$REPO/tools/release/RELEASE_NOTES.template.md"
+[[ -f "$TEMPLATE" ]] || die "missing $TEMPLATE"
+
+if (( FETCH && ! DRY )); then
+  info "git fetch origin"
+  git -C "$REPO" fetch --quiet origin || die "git fetch origin failed (use --no-fetch to build a local commit)"
+fi
+SHA="$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}")" || die "unknown commit: $REF"
+SHORT="${SHA[1,8]}"
+BUILD_NO="$(git -C "$REPO" rev-list --count "$SHA")"
+SINCE="$(git -C "$REPO" describe --tags --abbrev=0 --match 'fork-v*' "$SHA" 2>/dev/null)" || SINCE="$FORK_BASE"
+
+info "version    $VERSION (bundle $SHORT_VERSION, build $BUILD_NO)$( (( IS_RC )) && print ', release candidate')"
+info "commit     $SHA ($REF)"
+info "changes    since $SINCE"
+info "output     $OUT"
+info "bundle id  $BUNDLE_ID"
+(( DRY )) && { info "dry run: nothing written"; exit 0 }
+
+# --- scratch clone -----------------------------------------------------------
+
+mkdir -p "$ROOT/.work" || die "cannot create $ROOT/.work"
+WORK="$(mktemp -d "$ROOT/.work/$VERSION.XXXXXX")" || die "mktemp failed"
+SRC="$WORK/src"
+BUILD="$WORK/build"
+cleanup() {
+  if (( KEEP )); then info "scratch dir kept: $WORK"
+  else rm -rf "$WORK"; rmdir "$ROOT/.work" 2>/dev/null; fi
+}
+trap cleanup EXIT
+
+info "clone $SHORT into $SRC"
+git clone --quiet --shared --no-checkout "$COMMON" "$SRC" || die "git clone failed"
+git -C "$SRC" -c advice.detachedHead=false checkout --quiet "$SHA" || die "checkout of $SHA failed"
+
+# Submodules: prefer the module repos of the local checkout (fast, offline),
+# fall back to their remotes if a pinned commit is missing there.
+mirrors=(-c protocol.file.allow=always)
+for cfg in "$COMMON"/modules/**/config(N.); do
+  d="${cfg:h}"
+  [[ -d "$d/objects" ]] || continue
+  url="$(git config -f "$cfg" remote.origin.url 2>/dev/null)" || continue
+  [[ -n "$url" && "$url" != /* ]] && mirrors+=(-c "url.$d.insteadOf=$url")
+done
+info "submodules ($(( (${#mirrors} - 2) / 2 )) local mirrors)"
+if ! git -C "$SRC" "${mirrors[@]}" submodule --quiet update --init --recursive; then
+  info "local mirrors incomplete, fetching submodules from their remotes"
+  git -C "$SRC" submodule --quiet update --init --recursive || die "submodule update failed"
+fi
+
+check_clean() {
+  local st
+  st="$(git -C "$SRC" status --porcelain --ignore-submodules=none)" || die "git status failed"
+  [[ -z "$st" ]] || die "checkout is not clean ($1):\n$st"
+  git -C "$SRC" submodule status --recursive | grep -q '^[-+U]' && die "submodules not at their pinned commits ($1)"
+  return 0
+}
+check_clean "before build"
+
+# --- build -------------------------------------------------------------------
+
+info "configure (Release, debug interface OFF)"
+cmake -S "$SRC" -B "$BUILD" -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DOPENGOTHIC_DEBUG_INTERFACE=OFF \
+      -DOPENGOTHIC_DEBUG_INTERFACE_TESTS=OFF \
+      "-DCMAKE_CXX_FLAGS=-DOPENGOTHIC_FORK_VERSION=\\\"$VERSION+$SHORT\\\"" \
+      > "$WORK/configure.log" 2>&1 || { KEEP=1; die "configure failed, see $WORK/configure.log" }
+grep -q '^OPENGOTHIC_DEBUG_INTERFACE:BOOL=OFF$' "$BUILD/CMakeCache.txt" || { KEEP=1; die "CMakeCache.txt does not have OPENGOTHIC_DEBUG_INTERFACE=OFF" }
+
+info "build $EXE (log: $WORK/build.log)"
+if ! cmake --build "$BUILD" --target "$EXE" > "$WORK/build.log" 2>&1; then
+  KEEP=1
+  tail -n 30 "$WORK/build.log" >&2
+  die "build failed, see $WORK/build.log"
+fi
+check_clean "after build"
+
+BIN="$BUILD/opengothic/$EXE"
+[[ -x "$BIN" ]] || die "build produced no $BIN"
+
+# --- verify the binary -------------------------------------------------------
+
+di="$(nm -C "$BIN" 2>/dev/null | grep -i debuginterface)"
+[[ -z "$di" ]] || { KEEP=1; die "binary contains debug-interface symbols:\n${di[1,500]}" }
+archs="$(lipo -archs "$BIN")" || die "lipo failed"
+foreign="$(otool -L "$BIN" | tail -n +2 | awk '{print $1}' | grep -v -e '^/System/' -e '^/usr/lib/')"
+[[ -z "$foreign" ]] || die "binary links libraries outside the system, the bundle would need them:\n$foreign"
+info "binary ok: $archs, system libraries only, no debug-interface symbols"
+
+# --- bundle ------------------------------------------------------------------
+
+C="$APP/Contents"
+mkdir -p "$C/MacOS" "$C/Resources" || die "cannot create $C"
+cp "$BIN" "$C/MacOS/$EXE" && chmod 755 "$C/MacOS/$EXE" || die "cannot copy the binary"
+
+tmp="$WORK/icon"
+mkdir -p "$tmp"
+if sips -s format png "$SRC/icon.ico" --out "$tmp/icon.png" >/dev/null 2>&1 \
+   && sips -s format icns "$tmp/icon.png" --out "$C/Resources/$ICON_NAME.icns" >/dev/null 2>&1; then
+  ICON_KEY="$ICON_NAME"
+else
+  die "cannot convert icon.ico to icns"
+fi
+
+cat > "$C/Info.plist" <<EOF || die "cannot write Info.plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>$BUNDLE_NAME</string>
+	<key>CFBundleExecutable</key>
+	<string>$EXE</string>
+	<key>CFBundleGetInfoString</key>
+	<string>OpenGothic fork $VERSION ($SHORT)</string>
+	<key>CFBundleIconFile</key>
+	<string>$ICON_KEY</string>
+	<key>CFBundleIdentifier</key>
+	<string>$BUNDLE_ID</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$BUNDLE_NAME</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$SHORT_VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>$BUILD_NO</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.games</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>OpenGothicForkCommit</key>
+	<string>$SHA</string>
+	<key>OpenGothicForkVersion</key>
+	<string>$VERSION</string>
+</dict>
+</plist>
+EOF
+plutil -lint -s "$C/Info.plist" || die "invalid Info.plist"
+print -n "APPL????" > "$C/PkgInfo"
+
+codesign -s - -f -i "$BUNDLE_ID" "$APP" >/dev/null 2>&1 || die "codesign failed"
+codesign --verify --deep --strict "$APP" || die "signature check failed"
+info "bundle ok: $APP"
+
+# --- zip and checksum --------------------------------------------------------
+
+ditto -c -k --keepParent "$APP" "$ZIP" || die "zip failed"
+( cd "$OUT" && shasum -a 256 "$ZIP_NAME" > "$ZIP_NAME.sha256" ) || die "shasum failed"
+SUM="$(awk '{print $1}' "$ZIP.sha256")"
+
+# The zip must hold the same, validly signed bundle.
+mkdir -p "$WORK/unzip"
+ditto -x -k "$ZIP" "$WORK/unzip" || die "cannot unzip $ZIP"
+codesign --verify --deep --strict "$WORK/unzip/$BUNDLE_NAME.app" || die "signature check of the zipped bundle failed"
+diff -rq "$APP" "$WORK/unzip/$BUNDLE_NAME.app" >/dev/null || die "zipped bundle differs from $APP"
+info "zip ok: $ZIP_NAME ($SUM)"
+
+# --- release notes -----------------------------------------------------------
+
+changes="$(git -C "$REPO" log --no-merges --format='- %s (%h)' "$SINCE..$SHA")"
+[[ -n "$changes" ]] || changes="- no changes"
+since_label="$SINCE"
+[[ "$SINCE" == "$FORK_BASE" ]] && since_label="the fork base (upstream $FORK_BASE, after v0.99)"
+docs="https://github.com/$REPO_SLUG/blob/$SHA/docs"
+notes="$(<"$TEMPLATE")"
+notes="${notes//\{\{VERSION\}\}/$VERSION}"
+notes="${notes//\{\{TAG\}\}/fork-v$SHORT_VERSION}"
+notes="${notes//\{\{COMMIT\}\}/$SHA}"
+notes="${notes//\{\{SHORT\}\}/$SHORT}"
+notes="${notes//\{\{DATE\}\}/$(date +%Y-%m-%d)}"
+notes="${notes//\{\{ZIP\}\}/$ZIP_NAME}"
+notes="${notes//\{\{SHA256\}\}/$SUM}"
+notes="${notes//\{\{DOCS\}\}/$docs}"
+notes="${notes//\{\{SINCE\}\}/$since_label}"
+notes="${notes//\{\{CHANGES\}\}/$changes}"
+print -r -- "$notes" > "$OUT/RELEASE_NOTES.md" || die "cannot write RELEASE_NOTES.md"
+
+info "done: $OUT"
+info "  $ZIP_NAME"
+info "  $ZIP_NAME.sha256  $SUM"
+info "  RELEASE_NOTES.md"
+info "  $BUNDLE_NAME.app   (do not double-click)"
+info "test it only through the dev launcher:"
+info "  OG_BIN=\"$C/MacOS/$EXE\" tools/dev/run-dev.sh -window"
+(( IS_RC )) && info "release candidates are never tagged or published."
+exit 0
