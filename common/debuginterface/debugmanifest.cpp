@@ -232,7 +232,8 @@ R"json("flows": [
 )json"
 R"json("dataSchema": {"type": "object", "description": "Writable with setData: time.hour, time.minute, player.hp, player.mana, player.gold; everything else is read-only", "properties": {
  "build": {"type": "object", "readOnly": true, "properties": {
-   "version": {"type": "string", "readOnly": true}, "git": {"type": "string", "readOnly": true}, "platform": {"type": "string", "readOnly": true}}},
+   "version": {"type": "string", "readOnly": true}, "git": {"type": "string", "readOnly": true}, "platform": {"type": "string", "readOnly": true},
+   "headless": {"type": "boolean", "readOnly": true, "description": "Started with -headless-tick: keeps ticking while no frames are presented"}}},
  "world": {"type": ["string", "null"], "readOnly": true, "description": "Loaded world, e.g. newworld.zen"},
  "chapter": {"type": ["integer", "null"], "readOnly": true, "description": "Script variable KAPITEL"},
  "time": {"type": ["object", "null"], "properties": {

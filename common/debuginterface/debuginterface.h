@@ -83,6 +83,7 @@ class DebugInterface final {
     void drivePending();
     void finishPending(std::string_view state, Replies& out);
     void sendShot(const Pending& p);
+    bool isShotDue(const Pending& p) const;
     bool hasLongPending() const;
     void closeOverlays();
 
@@ -115,6 +116,7 @@ class DebugInterface final {
 
     std::vector<Pending>             pending;
     uint64_t                         frame     = 0;
+    uint64_t                         lastChangeAt = 0; // last command that may change the screen, or its completion
     uint64_t                         skipUntil = 0; // navigate in_world: skip intro video / chapter screen until then
     Marvin                           marvin;
     std::vector<std::string>         marvinOutput;

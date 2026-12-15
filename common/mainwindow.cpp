@@ -27,6 +27,10 @@
 #include "commandline.h"
 #include "gothic.h"
 
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+#include "debuginterface/headlessactivity.h"
+#endif
+
 using namespace Tempest;
 
 static bool isAltKey(Event::KeyType k) {
@@ -116,6 +120,15 @@ MainWindow::MainWindow(Device& device)
 
   displayPos = Shortcut(*this,Event::M_Alt,Event::K_P);
   displayPos.onActivated.bind(this, &MainWindow::onMarvinKey<Event::K_P>);
+
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+  if(CommandLine::inst().isHeadlessTick()) {
+    Log::i("debug-interface: headless tick enabled");
+    HeadlessActivity::begin();
+    headlessTimer.timeout.bind(this, &MainWindow::onHeadlessTick);
+    headlessTimer.start(HeadlessIntervalMs);
+    }
+#endif
   }
 
 MainWindow::~MainWindow() {
@@ -145,11 +158,61 @@ bool MainWindow::uiCursor() const {
   }
 
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
+bool MainWindow::isHeadlessDriven() const {
+  if(!CommandLine::inst().isHeadlessTick())
+    return false;
+  // render() runs at the display rate while the window is visible; hand over only once it has stopped
+  return Application::tickCount() - lastRenderTick >= 3 * HeadlessIntervalMs;
+  }
+
+void MainWindow::onHeadlessTick() {
+  if(!isHeadlessDriven())
+    return;
+  if(!headlessActive) {
+    Log::i("debug-interface: no frames presented, headless tick drives the game");
+    headlessActive = true;
+    }
+  try {
+    debugInterface.tick();
+    tickGame();
+    // without render() no new frame starts; once the last ones are done, recycled resources can go
+    if(std::all_of(std::begin(fence), std::end(fence), [](Fence& f) { return f.wait(0); }))
+      Resources::resetRecycled(cmdId);
+    }
+  catch(const Tempest::SwapchainSuboptimal&) {
+    Log::e("swapchain is outdated - reset renderer");
+    device.waitIdle();
+    swapchain.reset();
+    }
+  }
+
 Pixmap MainWindow::debugCapture() {
-  if(swapchain.w() == 0 || swapchain.h() == 0)
+  const bool headless = isHeadlessDriven();
+  uint32_t   sw       = swapchain.w();
+  uint32_t   sh       = swapchain.h();
+  if(headless && (sw == 0 || sh == 0)) {
+    // window was never shown: use its size in pixels
+    sw = uint32_t(float(w()) * uiScale());
+    sh = uint32_t(float(h()) * uiScale());
+    }
+  if(sw == 0 || sh == 0)
     return Pixmap();
   device.waitIdle();
-  auto img = device.attachment(TextureFormat::RGBA8, swapchain.w(), swapchain.h());
+  if(headless) {
+    // render() does not paint the UI while headless; paint it now, as render() does (no video frame upload)
+    if(video.isActive()) {
+      uiLayer.clear();
+      PaintEvent p(uiLayer, atlas, this->w(), this->h());
+      video.paintEvent(p);
+      }
+    else {
+      dispatchPaintEvent(uiLayer, atlas);
+      numOverlay.clear();
+      PaintEvent p(numOverlay, atlas, this->w(), this->h());
+      inventory.paintNumOverlay(p);
+      }
+    }
+  auto img = device.attachment(TextureFormat::RGBA8, sw, sh);
   // all frames are idle now, so this frame's meshes can be refilled from the last painted UI
   uiMesh [cmdId].update(device, uiLayer);
   numMesh[cmdId].update(device, numOverlay);
@@ -1333,9 +1396,26 @@ void MainWindow::setFullscreen(bool fs) {
   updateCursor();
   }
 
+void MainWindow::tickGame() {
+  /*
+    Note: game update goes first
+    once player position is updated, animation bones(cameraBone in particular) can be updated
+    lastly - camera position
+    */
+  const uint64_t dt = tick();
+  Gothic::inst().tickGlobalSounds();
+  updateAnimation(dt);
+  tickCamera(dt);
+  }
+
 void MainWindow::render(){
   try {
 #ifdef OPENGOTHIC_DEBUG_INTERFACE
+    lastRenderTick = Application::tickCount();
+    if(headlessActive) {
+      Log::i("debug-interface: frames presented again, headless tick idle");
+      headlessActive = false;
+      }
     debugInterface.tick();
 #endif
     static uint64_t time=Application::tickCount();
@@ -1354,15 +1434,7 @@ void MainWindow::render(){
         }
       }
 
-    /*
-      Note: game update goes first
-      once player position is updated, animation bones(cameraBone in particular) can be updated
-      lastly - camera position
-      */
-    const uint64_t dt = tick();
-    Gothic::inst().tickGlobalSounds();
-    updateAnimation(dt);
-    tickCamera(dt);
+    tickGame();
 
     auto& sync = fence[cmdId];
     if(!sync.wait(0)) {

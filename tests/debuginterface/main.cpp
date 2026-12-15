@@ -491,6 +491,8 @@ static void testManifest() {
 
   CHECK(m["dataSchema"]["properties"].HasMember("player"));
   CHECK(m["dataSchema"]["properties"]["ui"]["properties"].HasMember("cursor"));
+  auto& headless = m["dataSchema"]["properties"]["build"]["properties"]["headless"];
+  CHECK(headless.IsObject() && isStr(headless["type"], "boolean") && headless["readOnly"].IsTrue());
   CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("cells"));
   CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("wholeMap"));
   for(auto& st : m["states"].GetArray())

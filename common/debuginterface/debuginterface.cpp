@@ -56,6 +56,7 @@ static constexpr size_t   TopItems        = 20;
 static constexpr uint64_t CommandTimeout  = 9000; // the hub expects every result within 10 s
 static constexpr uint64_t DocumentTimeout = 3000;
 static constexpr uint64_t ShotFrames      = 2;     // frames rendered between the last change and a screenshot
+static constexpr uint64_t ShotSettleMs    = 150;   // and time: script menus lay themselves out on a 100 ms timer
 static constexpr uint64_t SkipIntroMs     = 60000; // a timed-out navigate in_world still skips the intro for so long
 
 static constexpr const char* MissingSaveHint =
@@ -269,9 +270,7 @@ void DebugInterface::implTick() {
 
   const uint64_t now          = Application::tickCount();
   const bool     stateChanged = s.state != last.state || s.params != last.params || disabled != disabledActions;
-  const bool     shotDue      = std::any_of(pending.begin(), pending.end(), [this](const Pending& p) {
-    return p.wait == Wait::Shot && frame >= p.frame;
-    });
+  const bool     shotDue      = std::any_of(pending.begin(), pending.end(), [this](const Pending& p) { return isShotDue(p); });
   if(needHello || stateChanged || now - lastDataAt >= DataIntervalMs || !commands.empty() || !replies.empty() ||
      shotDue) {
     s.data          = buildData();
@@ -289,7 +288,7 @@ void DebugInterface::implTick() {
     connection->send(DebugProtocol::result(r.first, r.second, last, disabledActions));
 
   for(size_t i = 0; i < pending.size();) {
-    if(pending[i].wait == Wait::Shot && frame >= pending[i].frame) {
+    if(isShotDue(pending[i])) {
       sendShot(pending[i]);
       pending.erase(pending.begin() + ptrdiff_t(i));
       }
@@ -322,6 +321,10 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
   return ret;
   }
 
+bool DebugInterface::isShotDue(const Pending& p) const {
+  return p.wait == Wait::Shot && frame >= p.frame && Application::tickCount() >= lastChangeAt + ShotSettleMs;
+  }
+
 bool DebugInterface::hasLongPending() const {
   return std::any_of(pending.begin(), pending.end(), [](const Pending& p) { return p.wait != Wait::Shot; });
   }
@@ -343,6 +346,8 @@ void DebugInterface::handle(const DebugProtocol::Command& c, Replies& out) {
   for(auto& p : pending)
     if(p.wait == Wait::Shot)
       p.frame = std::max(p.frame, frame + ShotFrames);
+  if(c.kind != "screenshot" && c.kind != "ping")
+    lastChangeAt = Application::tickCount();
 
   DebugProtocol::Reply r;
   try {
@@ -908,6 +913,7 @@ void DebugInterface::finishPending(std::string_view state, Replies& out) {
       done = true;
       }
     if(done) {
+      lastChangeAt = now;
       out.emplace_back(p.cmd, std::move(r));
       pending.erase(pending.begin() + ptrdiff_t(i));
       }
@@ -1089,6 +1095,8 @@ auto DebugInterface::buildData() -> std::string {
   str(w, product.build);
   key(w, "platform");
   str(w, product.platform);
+  key(w, "headless");
+  w.Bool(CommandLine::inst().isHeadlessTick());
   w.EndObject();
 
   key(w, "world");

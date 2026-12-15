@@ -122,6 +122,9 @@ CommandLine::CommandLine(int argc, const char** argv) {
     else if(arg=="-no-debug-interface") {
       debugInterface = false;
       }
+    else if(arg=="-headless-tick") {
+      headlessTick = true;
+      }
 #endif
     else if(arg=="-benchmark") {
       isBenchmark = Benchmark::Normal;

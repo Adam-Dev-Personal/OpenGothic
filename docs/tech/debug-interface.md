@@ -1,10 +1,10 @@
 # Debug interface
 
-**Status: T4a (read-only core) and T4b (commands, screenshots, flows) done.**
+**Status: T4a (read-only core), T4b (commands, screenshots, flows) and T6 (headless tick) done.**
 
 Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. It reports the current screen (state) and game data (T4a), and takes commands that change the game, screenshots and shipped flows (T4b).
 
-Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots).
+Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots), [D-013](decisions.md#d-013-headless-tick-for-the-debug-interface).
 
 | | |
 | --- | --- |
@@ -21,6 +21,7 @@ Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-
 | CMake `OPENGOTHIC_DEBUG_INTERFACE` | Default **OFF** for every build type; dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON`. When OFF, `common/debuginterface/` is not compiled, the define is absent and every hook compiles away. |
 | CMake `OPENGOTHIC_DEBUG_INTERFACE_TESTS` | Default OFF. Builds the `DebugInterfaceTests` executable and registers it with CTest. |
 | `-no-debug-interface` | Command-line flag (only in builds with the option ON): no network thread, no connection attempts. |
+| `-headless-tick` | Command-line flag (only in builds with the option ON, ignored with `-no-debug-interface`): the game keeps ticking at 30 Hz while no frames are presented (window hidden, minimised or covered, display asleep). See [Headless tick](#headless-tick). |
 | `WARFISH_DEV_PORT` | Hub port (default 7430). The host is always `127.0.0.1`. |
 | `OG_INSTANCE` | Instance name sent to the hub (default `pid<process id>`). Set it when several agents run games against one hub. |
 
@@ -40,7 +41,35 @@ To check a build: `nm -C build/opengothic/Gothic2Notr | grep DebugInterface` lis
 
 3. `log.txt` gets one line when the connection comes up (`debug-interface: connected to debug-hub on port 7430 as opengothic@<instance>`) and one when it drops. Without a hub the game logs nothing and runs as usual; it retries in the background.
 
-**The game only runs while its window is drawn.** On macOS the frame loop is driven by the display link, so with the display asleep, the lid closed or the screen locked nothing ticks: no state updates, no command results (the hub times out after 10 s). This looks like a hang but is not one; the debug interface never blocks the game thread. For unattended runs keep the display awake (`caffeinate -d -u -t <seconds> &`, stop it by PID afterwards); with the lid closed and no external display even that does not help. A headless frame for such runs is a follow-up.
+**By default the game only runs while its window is drawn.** On macOS the frame loop is driven by the display link, which stops while the window is hidden, minimised or fully covered, and with the display asleep or the screen locked: no state updates, no command results (the hub times out after 10 s). This looks like a hang but is not one; the debug interface never blocks the game thread. For unattended runs start the game with `-headless-tick` ([Headless tick](#headless-tick)).
+
+## Headless tick
+
+`-headless-tick` lets agents drive a dev build through the hub while nobody looks at it: the window may be hidden (Cmd+H), minimised or covered, the display asleep or the screen locked.
+
+```sh
+OG_INSTANCE=<id> OG_BIN="$PWD/build/opengothic/Gothic2Notr" tools/dev/run-dev.sh -window -headless-tick
+```
+
+How it works:
+
+- `MainWindow` owns a `Tempest::Timer` (33 ms, about 30 Hz). Tempest timers run in the event loop and do not depend on the display link.
+- `render()` records when it last ran. The timer does nothing while `render()` ran within the last 3 intervals (100 ms), so a visible window behaves as before and nothing ticks twice. Once `render()` stops, the timer runs `debugInterface.tick()` and the game update that `render()` shares (`MainWindow::tickGame()`: game logic, global sounds, animation, camera); it never acquires or presents a swapchain image. As soon as the display link resumes, `render()` takes over again.
+- Game speed stays right: the game update measures real time since its last tick (and caps a step at 50 ms), whichever path calls it.
+- While headless, resources the game update recycles are freed once no frame is in flight, as `render()` does per frame.
+- `screenshot` (`capture_screen`) works: while headless, `debugCapture()` first paints the UI again (menus, inventory, dialogs; `render()` is not doing it), then renders world and UI offscreen as usual. If the window was never shown and the swapchain has no size, it uses the window size times the UI scale. The two frames a screenshot waits for are headless ticks.
+- macOS: the game takes a process activity assertion at start (`NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`, `common/debuginterface/headlessactivity.mm`), so App Nap and timer coalescing do not throttle the timer while the window is hidden. It does not keep the system awake.
+- `data.build.headless` is `true` when the game was started with the flag (and the interface is enabled).
+- `log.txt` shows the handovers: `debug-interface: headless tick enabled` at start, then `no frames presented, headless tick drives the game` and `frames presented again, headless tick idle` whenever the window is hidden or shown again.
+
+Limits:
+
+- Nothing is presented while headless; the window shows its last frame when it comes back.
+- Videos keep running (their timing ticks), but their frames are not decoded into the screenshot: a screenshot during a video may show a black frame.
+- Window capture tools (`tools/dev/capture-dev-window.sh`, computer use) see no new frames while the window is hidden; use the debug `screenshot` command (`capture_screen`).
+- The game keeps using CPU while hidden (world, scripts and animation at 30 Hz; about 60-80 % of one core on an M4 Max in the tower start area).
+- Verified with a hidden window (T6). Display sleep and screen lock take the same path (the display link stops) but were not tested live.
+- The flag does not exist in builds with the option OFF: the game logs `unrecognized commandline option: "-headless-tick"` and runs as without it.
 
 ## Architecture
 
@@ -63,15 +92,16 @@ MainWindow::render() ──tick()──► DebugInterface ──► DebugConnect
 
 Hooks outside the folder, all under `#ifdef OPENGOTHIC_DEBUG_INTERFACE`:
 
-- `MainWindow`: one member `debugInterface` (declared last, so the UI widgets it references exist) and one `debugInterface.tick()` at the top of `render()`.
-- `CommandLine`: the `-no-debug-interface` flag and `isDebugInterfaceEnabled()`.
+- `MainWindow`: one member `debugInterface` (declared last, so the UI widgets it references exist) and one `debugInterface.tick()` at the top of `render()` (and of the headless tick).
+- `MainWindow`: the headless timer, `onHeadlessTick()` and the UI repaint in `debugCapture()` ([Headless tick](#headless-tick)).
+- `CommandLine`: the `-no-debug-interface` and `-headless-tick` flags, `isDebugInterfaceEnabled()` and `isHeadlessTick()`.
 
 ### Threading
 
 - The network thread owns the socket. It connects, sends what the game thread queued, waits up to 20 ms for incoming data and pushes received text messages and `Connected` / `Disconnected` events into the inbox. WebSocket-level ping/pong and close are handled on this thread.
 - Reconnect: exponential backoff 0.5 s → 1 s → … → 5 s; after a drop it waits 0.5 s. Connect timeout 1 s, send timeout 2 s.
 - Queues are bounded (256 entries; the oldest entry is dropped). Messages queued while offline are discarded, since every message carries a full snapshot.
-- The game thread calls `tick()` once per frame. It never blocks on the network, catches every exception (logged once) and does nothing while offline except draining the inbox.
+- The game thread calls `tick()` once per frame (with `-headless-tick`, once per headless tick while no frames are rendered). It never blocks on the network, catches every exception (logged once) and does nothing while offline except draining the inbox.
 - Commands are parsed and validated on the game thread inside `tick()`; every game change runs there too. Commands that take longer (loading, saving, screenshots) stay pending and are answered from a later `tick()`.
 - Screenshot pixels are read back on the game thread; scaling, PNG/JPEG encoding and base64 run on the network thread when the message is sent.
 - State and data are built only on the game thread. While a world loads or a save is written, the game session belongs to the loader thread, so the snapshot does not touch the world or the player then (`world`, `player` and friends are `null`).
@@ -125,6 +155,7 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | `build.version` | string | `appBuild` (`game/build.h`) |
 | `build.git` | string | `git describe --always --dirty` at configure time |
 | `build.platform` | string | compile-time platform |
+| `build.headless` | bool | started with `-headless-tick` ([Headless tick](#headless-tick)) |
 | `world` | string / null | `World::name()`, e.g. `newworld.zen` |
 | `chapter` | int / null | script variable `KAPITEL` |
 | `time.day`, `time.hour`, `time.minute` | int | `World::time()`; hour and minute *writable* |
@@ -200,7 +231,7 @@ Writable: `time.hour`, `time.minute`, `player.hp` (1–maxHp), `player.mana` (0�
 
 ### screenshot
 
-`MainWindow::debugCapture()` waits for the GPU to be idle, renders the current frame (world and UI) once more into an offscreen RGBA8 image and reads it back. This costs one extra frame plus a GPU stall, so it is meant for tests, not for video. The image is downscaled (area average, never upscaled) to `maxWidth` and encoded with Tempest's stb encoders (PNG, or JPEG at quality 90). The capture waits two rendered frames after the last command so the UI has caught up.
+`MainWindow::debugCapture()` waits for the GPU to be idle, renders the current frame (world and UI) once more into an offscreen RGBA8 image and reads it back. This costs one extra frame plus a GPU stall, so it is meant for tests, not for video. The image is downscaled (area average, never upscaled) to `maxWidth` and encoded with Tempest's stb encoders (PNG, or JPEG at quality 90). The capture waits two rendered frames and at least 150 ms after the last command (or the completion of a pending one) so the UI has caught up; script menus (status screen, quest log, in-game menu) get their size from a 100 ms timer after they open.
 
 ## Flows
 
