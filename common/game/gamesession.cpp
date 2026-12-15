@@ -166,6 +166,10 @@ GameSession::GameSession(Serialize &fin) {
 
   fin.setEntry("game/camera");
   cam->load(fin,wrld->player());
+
+  // optional: saves of older builds and of upstream OpenGothic have no fog entry
+  if(fin.setEntry("game/mapfog"))
+    fog.load(fin);
   Gothic::inst().setLoadingProgress(96);
   }
 
@@ -222,6 +226,10 @@ void GameSession::save(Serialize &fout, std::string_view name, const Pixmap& scr
 
   fout.setEntry("game/daedalus");
   vm->saveVar(fout);
+
+  // extra entry; readers locate entries by name, so upstream OpenGothic ignores it
+  fout.setEntry("game/mapfog");
+  fog.save(fout);
   Gothic::inst().setLoadingProgress(80);
   }
 
@@ -307,6 +315,7 @@ void GameSession::tick(uint64_t dt) {
 
   vm->tick(dt);
   wrld->tick(dt);
+  updateMapFog(dt);
   // std::this_thread::sleep_for(std::chrono::milliseconds(60));
 
   if(exitSessionFlg) {
@@ -341,6 +350,15 @@ void GameSession::tick(uint64_t dt) {
         });
       }
     }
+  }
+
+void GameSession::updateMapFog(uint64_t dt) {
+  fogTimer += dt;
+  auto pl = wrld->player();
+  if(fogTimer < FogUpdatePeriod || pl == nullptr)
+    return;
+  fogTimer = 0;
+  fog.reveal(wrld->name(), pl->position(), MapFog::RevealRadius);
   }
 
 void GameSession::setTimeMultiplyer(float t) {

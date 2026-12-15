@@ -23,6 +23,7 @@
 #endif
 
 #include "game/gamescript.h"
+#include "game/gamesession.h"
 #include "game/questlog.h"
 #include "ui/chapterscreen.h"
 #include "ui/consolewidget.h"
@@ -198,6 +199,7 @@ void DebugInterface::onSaveGame(std::string_view slot, std::string_view /*name*/
 
 void DebugInterface::onShowDocument(const DocumentMenu::Show& doc) {
   documentIsMap = DebugProtocol::isMapBounds(doc.wbounds.w, doc.wbounds.h);
+  documentFog   = doc.mapView && doc.fog;
   }
 
 void DebugInterface::tick() {
@@ -1008,6 +1010,10 @@ void DebugInterface::deriveState(DebugProtocol::Snapshot& s) {
     w.StartObject();
     key(w, "kind");
     str(w, documentIsMap ? "map" : "document");
+    if(documentIsMap) {
+      key(w, "fog");
+      w.Bool(documentFog);
+      }
     w.EndObject();
     s.params = sb.GetString();
     }
@@ -1191,6 +1197,19 @@ auto DebugInterface::buildData() -> std::string {
     w.EndArray();
     key(w, "count");
     w.Uint64(count);
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "fog");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    w.StartObject();
+    key(w, "cells");
+    w.Uint64(g.gameSession()->mapFog().count(world->name()));
+    key(w, "wholeMap");
+    w.Bool(player != nullptr && world->script().ownsWholeMap(*player, nullptr));
     w.EndObject();
     }
   else {

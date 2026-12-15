@@ -95,7 +95,7 @@ Derived each frame from the UI widgets and `Gothic`, in this order of precedence
 | `chapter` | chapter screen active | | `data.paused` eq true |
 | `console` | Marvin console open | | |
 | `main_menu` | script menu active | `menu`: `main` / `status` / `log` (from the menu's close key); `inGame` | `data.ui.cursor` eq true; `params.menu` in list |
-| `document` | document view active | `kind`: `map` (document has world coordinates from `Doc_SetLevelCoords`; width and height non-zero, the height is negative in Gothic II) / `document` | `params.kind` in list |
+| `document` | document view active | `kind`: `map` (document has world coordinates from `Doc_SetLevelCoords`; width and height non-zero, the height is negative in Gothic II) / `document`; for maps also `fog`: true when the [map view](map.md#fog-of-war-t2b) covers unexplored areas | `params.kind` in list |
 | `inventory` | inventory screen active | `mode`: `player` / `trade` / `loot` / `lockpick`; `source`: `chest` / `body` for loot | `data.player` exists |
 | `dialog` | dialog choices or subtitle on screen | | `data.player` exists |
 | `paused` | in game, `Gothic::isPause()` | | `data.paused` eq true |
@@ -138,6 +138,9 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | `inventory.count` | int | item stacks |
 | `inventory.equipped[]` | string | script instances of equipped items |
 | `inventory.top[]` | `{id, name, count}` | first 20 stacks in inventory order (`id` = script instance, `name` = display name) |
+| `fog` | object / null | fog of war of the current world ([map.md](map.md#fog-of-war-t2b)); `null` while no world is loaded |
+| `fog.cells` | int | explored 1000 × 1000 cells of the current world (`MapFog::count`) |
+| `fog.wholeMap` | bool | the hero carries a map of the whole current world, so the map shows no fog (`GameScript::ownsWholeMap`) |
 | `questsActive` | int / null | running quests in the quest log |
 | `dialog` | object / null | only while a dialog runs |
 | `dialog.choices[]` | string | choice titles while the choice menu is shown, else empty (`DialogMenu::choiceTitle`) |
@@ -184,7 +187,7 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 | `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` | as `new_game`; fails if the file does not exist |
 | `quick_save` | | `in_world` | writes `save_slot_0.sav` into the working directory; refused in dialogs, cutscenes, while paused or dead, and when the working directory is the installed game's data directory |
 | `open_inventory`, `close_inventory` | | `in_world` / `inventory` | |
-| `open_map` | | `in_world` | opens the map of the current world as the map key does: the hero's map item if the script's map hotkey picks one (result `item` = its instance), otherwise the [map view without an item](map.md#map-view-without-an-item) (result `item: null`); fails only in worlds without a map (Irdorath, mods). Right after an item document was closed the hero may still be busy with the item; the action then fails after 3 s with a hint to retry |
+| `open_map` | | `in_world` | opens the map of the current world as the map key does: the hero's map item if the script's map hotkey picks one (result `item` = its instance; in Gothic II worlds with a map view only when the hero carries a map of the whole world, `data.fog.wholeMap`), otherwise the [map view without an item](map.md#map-view-without-an-item) with fog of war (result `item: null`, state param `fog: true`); fails only in worlds without a map (Irdorath, mods). Right after an item document was closed the hero may still be busy with the item; the action then fails after 3 s with a hint to retry |
 | `open_document` | `item` | `in_world` | uses a readable item (map, letter, book); answers when the document is shown |
 | `dialog_skip` | | `dialog`, `video` | skips the spoken line (Esc); in `video` skips the video, e.g. the cutscene Xardas' dialog starts (`{skipped: "video"}`); disabled while the choices are shown |
 | `dialog_choose` | `index` | `dialog` | moves the selection with the Down key and confirms with Return, like the player; `{index, title}`; only while `data.dialog.choices` is not empty |
@@ -246,4 +249,4 @@ cmake --build build --target DebugInterfaceTests
 ctest --test-dir build --output-on-failure
 ```
 
-`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions), command parsing and validation for `navigate`, every action, `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).
+`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions, the `fog` data and document param), command parsing and validation for `navigate`, every action, `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).

@@ -72,7 +72,8 @@ static const char manifest[] = R"json({
  {"id": "document", "label": "Document", "group": "game",
   "description": "A document or map is shown",
   "params": {"type": "object", "properties": {
-    "kind": {"type": "string", "enum": ["document", "map"], "description": "map = map item with world coordinates; document = letter, book, recipe"}}},
+    "kind": {"type": "string", "enum": ["document", "map"], "description": "map = map item with world coordinates; document = letter, book, recipe"},
+    "fog": {"type": "boolean", "description": "Only for kind map: true when the map view covers unexplored areas with fog of war (no map of the whole world carried, T2b)"}}},
   "docs": {"summary": "Readable item (letter, book) or map item opened by script.",
    "impactedBy": [{"ref": "action:open_map", "effect": "Opens the map of the current world"},
     {"ref": "action:open_document", "effect": "Uses a readable item"}],
@@ -184,7 +185,7 @@ R"json("actions": [
   "docs": {"summary": "Closes the inventory (like Tab / Esc); a trade returns to the dialog."}},
  {"id": "open_map", "label": "Open map", "availableIn": ["in_world"],
   "params": {"type": "object", "properties": {}},
-  "docs": {"summary": "Opens the map of the current world as the map key does: the hero's map item if the script's map hotkey function picks one, otherwise the map view without an item (T2a; item null in the result). Errors only in worlds without a map. Answers once the map is shown."},
+  "docs": {"summary": "Opens the map of the current world as the map key does: the hero's map item if the script's map hotkey function picks one, otherwise the map view without an item (item null in the result). In Gothic II worlds with a map view the item is used only when the hero carries a map of the whole world (`data.fog.wholeMap`); otherwise the map view shows fog of war (`params.fog`). Errors only in worlds without a map. Answers once the map is shown."},
   "effects": [{"path": "state", "op": "eq", "value": "document"}]},
  {"id": "open_document", "label": "Open document", "availableIn": ["in_world"],
   "params": {"type": "object", "required": ["item"], "properties": {"item": {"type": "string", "description": "Readable item script instance the hero carries"}}},
@@ -250,6 +251,9 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "equipped": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Script instances of equipped items"},
    "top": {"type": "array", "readOnly": true, "maxItems": 20, "description": "First 20 stacks in inventory order",
      "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "count": {"type": "integer"}}}}}},
+ "fog": {"type": ["object", "null"], "readOnly": true, "description": "Fog of war of the current world (T2b)", "properties": {
+   "cells": {"type": "integer", "readOnly": true, "description": "Explored 1000x1000 cells of the current world"},
+   "wholeMap": {"type": "boolean", "readOnly": true, "description": "The hero carries a map of the whole world, so the map shows no fog"}}},
  "questsActive": {"type": ["integer", "null"], "readOnly": true, "description": "Running quests in the quest log"},
  "dialog": {"type": ["object", "null"], "readOnly": true, "description": "Only while a dialog runs",
    "properties": {"choices": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Choice titles while the choice menu is shown, else empty"},

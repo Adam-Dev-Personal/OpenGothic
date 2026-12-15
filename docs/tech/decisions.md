@@ -147,7 +147,7 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 ## D-011 Map view without a map item, read from the item's script
 
 - Date: 2026-12-15
-- Status: accepted
+- Status: accepted; the map key rule is refined by D-014
 - Decided by: dev-lead (implemented in T2a)
 
 **Context** - D-005 phase 1 needs the map of the current world on M even when the hero owns no map item. Map texture and world coordinates exist only in the game's Daedalus scripts (each map item's use function).
@@ -167,3 +167,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - [`tools/dev/make-dev-app.sh`](../../tools/dev/make-dev-app.sh) wraps a dev build into `~/Dev/OpenGothic-dev/OpenGothic Dev.app`, bundle id `io.github.adam-dev-personal.opengothic.dev`, signed ad hoc. Its executable is a launcher that runs a bundled copy of `run-dev.sh`, so a start through `open` keeps the dev guarantees (`-g` to the dev game data, working dir `run/`). The binary is copied, not linked, and the bundle is updated in place on every run, so its path and identity stay stable for granted permissions. Window screenshots use `screencapture -l` ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh)), which needs no computer-use grant.
 
 **Consequences** - [dev-environment.md](dev-environment.md#dev-app-bundle-opengothic-devapp), [`.claude/hand-off.md`](../../.claude/hand-off.md). After every rebuild the bundle has to be refreshed. The stable app's bundle id and name are never reused.
+
+## D-014 Fog of war cells in an optional save entry
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: dev-lead (implemented in T2b)
+
+**Context** - D-005 phase 1 covers unvisited areas of the map view with fog of war. Explored areas must survive save and load, saves must stay loadable by upstream OpenGothic, and owning a map should still matter. Most Gothic II "partial" map items are the whole world map with marks; only the Khorinis city map covers a smaller region.
+
+**Decision** - Mixed model. Explored areas are sparse cells of 1000 × 1000 world units per world name (`MapFog`, owned by `GameSession`); every second of game time the cells within 3 cells of the hero are revealed. They are saved as the extra entry `game/mapfog` (world count, then per world name, cell count and `int32` cell pairs); `Serialize::Version` is not bumped, a missing entry loads as empty fog and a damaged one keeps what was read. A map item that covers the whole world (table in [map.md](map.md#map-items-and-the-fog), from each item's `Doc_SetLevelCoords`) means no fog; the map key then uses the item as in the original game. Without one, the map key opens the map view with fog even if the hero carries partial maps or maps of other worlds (refines D-011); partial maps reveal their region in the view without writing it into the store. The fog is a dark parchment overlay drawn from a one-texel-per-cell texture that is rebuilt only when the fog changes, softened by lighter border cells and bilinear filtering. Item regions are a fixed table, because running use functions has side effects.
+
+**Consequences** - [map.md](map.md#fog-of-war-t2b), [features/map.md](../features/map.md), [debug-interface.md](debug-interface.md) (`data.fog`, document param `fog`). Builds without T2b load such saves and ignore the entry (checked with the T2a build); saving there drops the fog. Mods with other world names or map items get no fog and no regions until the table is extended. Pins (phase 2) can use the same optional-entry approach.

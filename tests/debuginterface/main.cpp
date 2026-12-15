@@ -491,6 +491,11 @@ static void testManifest() {
 
   CHECK(m["dataSchema"]["properties"].HasMember("player"));
   CHECK(m["dataSchema"]["properties"]["ui"]["properties"].HasMember("cursor"));
+  CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("cells"));
+  CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("wholeMap"));
+  for(auto& st : m["states"].GetArray())
+    if(std::string(st["id"].GetString()) == "document")
+      CHECK(st["params"]["properties"].HasMember("fog"));
   }
 
 static void testUtf8() {
