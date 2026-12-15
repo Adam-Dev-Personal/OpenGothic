@@ -90,17 +90,21 @@ if(OPENGOTHIC_DEBUG_INTERFACE)
   if(WIN32)
     target_link_libraries(${PROJECT_NAME} ws2_32)
   endif()
+  # build id (`git describe`), refreshed on every build into a header in the build dir
   find_package(Git QUIET)
-  if(GIT_FOUND)
-    execute_process(COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=10
-                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                    OUTPUT_VARIABLE OPENGOTHIC_GIT_VERSION
-                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-  endif()
-  if(OPENGOTHIC_GIT_VERSION)
-    set_property(SOURCE common/debuginterface/debuginterface.cpp APPEND PROPERTY
-                 COMPILE_DEFINITIONS "OPENGOTHIC_GIT_VERSION=\"${OPENGOTHIC_GIT_VERSION}\"")
-  endif()
+  set(OPENGOTHIC_GIT_VERSION_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  set(OPENGOTHIC_GIT_VERSION_H "${OPENGOTHIC_GIT_VERSION_DIR}/og_git_version.h")
+  add_custom_target(og_git_version ALL
+                    COMMAND ${CMAKE_COMMAND}
+                            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                            "-DOUTPUT=${OPENGOTHIC_GIT_VERSION_H}"
+                            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+                            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/og-git-version.cmake"
+                    BYPRODUCTS "${OPENGOTHIC_GIT_VERSION_H}"
+                    COMMENT "Updating debug-interface build id"
+                    VERBATIM)
+  add_dependencies(${PROJECT_NAME} og_git_version)
+  target_include_directories(${PROJECT_NAME} PRIVATE "${OPENGOTHIC_GIT_VERSION_DIR}")
 else()
   list(FILTER OPENGOTHIC_SOURCES EXCLUDE REGEX "/common/debuginterface/")
 endif()

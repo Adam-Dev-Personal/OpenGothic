@@ -4,14 +4,14 @@
 
 Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. It reports the current screen (state) and game data (T4a), and takes commands that change the game, screenshots and shipped flows (T4b).
 
-Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots), [D-013](decisions.md#d-013-headless-tick-for-the-debug-interface), [D-017](decisions.md#d-017-hub-reviewed-release-candidates-final-without-debug-features).
+Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots), [D-013](decisions.md#d-013-headless-tick-for-the-debug-interface), [D-017](decisions.md#d-017-hub-reviewed-release-candidates-final-without-debug-features), [D-018](decisions.md#d-018-debug-interface-build-id-at-build-time).
 
 | | |
 | --- | --- |
 | Hub endpoint | `ws://127.0.0.1:7430` (local only; port from `WARFISH_DEV_PORT`) |
 | Protocol | debug-interface v2: `docs/DEBUG-INTERFACE.md` and `docs/statemap-protocol-v1.md` in the `warfish-studio-dev-mcp` repository |
 | Product | id `opengothic`, name "OpenGothic (fork)", engine `opengothic`, platform `macos` / `linux` / `windows` / `android`; `instance` = `$OG_INSTANCE` or `pid<n>`, so several games show up as `opengothic@<instance>` |
-| Version | `version` = `appBuild` from `game/build.h`; `build` = `git describe --always --dirty` at configure time |
+| Version | `version` = `appBuild` from `game/build.h`; `build` = `git describe --always --dirty` at build time: every build runs `cmake/og-git-version.cmake`, which rewrites `og_git_version.h` in the build dir only when the id changed (`unknown` without git) |
 | Capabilities | `navigate`, `action`, `setData`, `screenshot` |
 
 ## Build and runtime switches
@@ -156,7 +156,7 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | Path | Type | Source |
 | --- | --- | --- |
 | `build.version` | string | `appBuild` (`game/build.h`) |
-| `build.git` | string | `git describe --always --dirty` at configure time |
+| `build.git` | string | `git describe --always --dirty` at build time (refreshed by every `cmake --build`, no reconfigure needed) |
 | `build.platform` | string | compile-time platform |
 | `build.headless` | bool | started with `-headless-tick` ([Headless tick](#headless-tick)) |
 | `world` | string / null | `World::name()`, e.g. `newworld.zen` |
