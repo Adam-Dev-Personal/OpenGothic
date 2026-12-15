@@ -102,6 +102,7 @@ class DebugInterface final {
 
     bool                             connected   = false;
     bool                             needHello   = false;
+    bool                             needClips   = false; // the hub knows "clip" flow steps: send the full manifest
     bool                             errorLogged = false;
     uint64_t                         lastDataAt  = 0;
     DebugProtocol::Snapshot          last;

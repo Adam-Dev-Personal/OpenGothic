@@ -1,10 +1,10 @@
 # Debug interface
 
-**Status: T4a (read-only core), T4b (commands, screenshots, flows), T6 (headless tick) and T8 (videos while headless, `new_game` skips the intro) done.**
+**Status: T4a (read-only core), T4b (commands, screenshots, flows), T6 (headless tick), T8 (videos while headless, `new_game` skips the intro) and T9 (`release-review` flow for the hub's Review tab) done.**
 
 Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. It reports the current screen (state) and game data (T4a), and takes commands that change the game, screenshots and shipped flows (T4b).
 
-Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots), [D-013](decisions.md#d-013-headless-tick-for-the-debug-interface).
+Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots), [D-013](decisions.md#d-013-headless-tick-for-the-debug-interface), [D-017](decisions.md#d-017-hub-reviewed-release-candidates-final-without-debug-features).
 
 | | |
 | --- | --- |
@@ -24,6 +24,8 @@ Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-
 | `-headless-tick` | Command-line flag (only in builds with the option ON, ignored with `-no-debug-interface`): the game keeps ticking at 30 Hz while no frames are presented (window hidden, minimised or covered, display asleep). See [Headless tick](#headless-tick). |
 | `WARFISH_DEV_PORT` | Hub port (default 7430). The host is always `127.0.0.1`. |
 | `OG_INSTANCE` | Instance name sent to the hub (default `pid<process id>`). Set it when several agents run games against one hub. |
+
+Release candidates are the one exception to "never in a Release build": `make-release.sh` builds them with the option ON so they can be reviewed in the hub; finals are built OFF ([release.md](release.md), D-017). The CMake warning is expected there.
 
 The default is OFF everywhere because upstream's CI workflow and `linux/debian/rules` build `RelWithDebInfo`: a build-type based default would put the interface into their artifacts. The option is a CMake cache variable, so it stays ON in a build directory once set; pass `-DOPENGOTHIC_DEBUG_INTERFACE=OFF` (or use a fresh directory) to remove it. Configure prints `OpenGothic debug interface: ON|OFF` and warns when the option is ON for a `Release` or `MinSizeRel` build.
 
@@ -108,7 +110,8 @@ Hooks outside the folder, all under `#ifdef OPENGOTHIC_DEBUG_INTERFACE`:
 
 ### What is sent when
 
-- On connect: `hello` with product (incl. `instance`), `interface: "2"`, the four capabilities, manifest (incl. flows), current state, params and data, and `disabledActions`.
+- On connect: `hello` with product (incl. `instance`), `interface: "2"`, the four capabilities, manifest (incl. flows), current state, params and data, and `disabledActions`. The manifest in the hello is the compatible one: flow steps of kind `clip` are sent as `screenshot` steps (see [Hub versions](#hub-versions-and-clip-steps)).
+- On the hub's `welcome` with `hub.version` 2.1 or later: a `manifest` message with the full manifest, incl. the `clip` steps.
 - A state or params change is sent immediately, with data.
 - Data is rebuilt at most every 100 ms and sent only if it changed (about 10 messages per second at most while the hero moves; none while nothing changes).
 - `disabledActions` lists the actions that would be refused right now (see the table below); a change is sent at once.
@@ -241,15 +244,41 @@ Writable: `time.hour`, `time.minute`, `player.hp` (1–maxHp), `player.mana` (0�
 
 ## Flows
 
-The manifest ships three flows (product `opengothic`); run them with `run_flow`, results with `get_flow_runs`:
+The manifest ships four flows (product `opengothic`); run them with `run_flow`, results with `get_flow_runs`:
 
 | Flow | Steps |
 | --- | --- |
 | `smoke` | dev save → screenshot → `open_inventory` (state `inventory`, mode `player`) → screenshot → `close_inventory` |
 | `teleport-screenshot` | dev save → `teleport_waypoint NW_XARDAS_TOWER_IN1_26` (nearest waypoint matches) → screenshot |
 | `save-load-roundtrip` | dev save → gold 1234 → `quick_save` → gold 0 → `load_save q` → gold is 1234 again |
+| `release-review` | dev save → one review scenario per player-visible feature (below) → new game; about 20 s, 65 steps |
 
 `save-load-roundtrip` overwrites the quick save (`save_slot_0.sav`) in the dev run directory.
+
+### `release-review`
+
+Captures the scenarios a release candidate is reviewed with in the hub's Review tab ([release-checklist.md](release-checklist.md), D-017). Each `screenshot` / `clip` step has a `scenario` id, a `label` (the title in the Review tab), a `description` and 3-4 `checks` (the "What to check" list). Screenshots are 1280 px JPEGs; the clip is 640 px.
+
+| Scenario | Kind | What it shows |
+| --- | --- | --- |
+| `menu/main` | screenshot | in-game main menu (`navigate main_menu {menu: main}`), incl. the version line |
+| `world/start-xardas` | screenshot | the hero in Xardas' tower (dev save) |
+| `menu/status` | screenshot | character sheet |
+| `inventory/player` | screenshot | own inventory with gold, apples, health potions (`give_item`) |
+| `map/fog-start` | screenshot | map view without a map item, fog of war at the start |
+| `world/khorinis-market` | clip, 5 s at 6 fps | market stall (`NW_CITY_MERCHANT_PATH_36`) at noon; about 5.9 fps reached (145 ms per frame) |
+| `map/fog-explored` | screenshot | fog after 1 s stops at Lobart's farm, the tavern, the lake by Onar's farm and the market |
+| `map/pins` | screenshot | four pins with umlaut labels (`add_map_pin`), tooltip of the market pin (`map_click` hover) |
+| `map/pin-picker` | screenshot | left click on an empty spot (`map_click`): new pin and icon picker |
+| `document/letter` | screenshot | the pass `ItWr_Passierschein` (`open_document`) |
+| `map/real-map-pins` | screenshot | `ItWr_Map_NewWorld` (whole map, no fog) with the five pins, tooltip of the quest pin |
+| `dialog/xardas-choices` | screenshot | new game (`navigate in_world {newGame: true}`), 6× `dialog_skip`, Xardas' first choices |
+
+Not covered (the hub cannot reach it): the options menu (`navigate main_menu` opens only the main menu, status and log). Start the flow once the game shows a world or a menu; while the game still loads `-save 20` from the command line the first step fails with "already loading". The flow ends in a new game; it never saves.
+
+### Hub versions and `clip` steps
+
+Hubs before 2.1 (the review catalog) strip unknown step fields (`scenario`, `description`, `checks`) but reject flows with an unknown step kind such as `clip`. So the game sends the `hello` with `DebugManifest::compatJson()`: the manifest with every `clip` step turned into a `screenshot` step (`durationMs` and `fps` removed). When the hub's `welcome` reports `hub.version` 2.1 or later, the game sends `{"t":"manifest"}` with the full manifest (`DebugManifest::json()`). On a 2.0 hub `release-review` therefore runs with plain screenshots and no review catalog; on 2.1 it fills the Review tab.
 
 ### Dev save (one-time setup)
 
@@ -270,6 +299,7 @@ Through the Warfish MCP tools of `warfish-studio-dev-mcp`:
 4. `get_events`: state changes as they happen; undeclared transitions are flagged as "undocumented".
 5. `navigate_to_state`, `trigger_action`, `set_product_data`, `capture_screen`: the commands above.
 6. `run_flow` / `get_flow_runs`: the shipped flows.
+7. Hub 2.1 and later: `list_review_items`, `get_review_item`, `set_review_status` (the user approves in the Review tab: `open_debug_hub {tab: "review"}`), `capture_scenario`.
 
 Examples (product id `opengothic`, or `opengothic@<instance>` when several games run):
 
@@ -286,4 +316,4 @@ cmake --build build --target DebugInterfaceTests
 ctest --test-dir build --output-on-failure
 ```
 
-`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions, the `fog` and `mapPins` data and document param), command parsing and validation for `navigate`, every action (incl. `add_map_pin`, `remove_map_pin`, `map_click`), `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The target also compiles `common/game/mappins.cpp` and includes `common/ui/mapprojection.h`, both free of game and Tempest code: it tests the page to world mapping (Gothic II's negative world height, corners, round trips) and the pin store (limit of 200 per world, save and load through a test stream, truncated entries, label editing and clamping). The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).
+`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions, the `fog` and `mapPins` data and document param), the `release-review` flow (scenario ids, titles, descriptions, 2-5 checks each, clip limits), the compatible manifest for hubs before 2.1, the hub version check, `welcome` parsing and the `manifest` message, command parsing and validation for `navigate`, every action (incl. `add_map_pin`, `remove_map_pin`, `map_click`), `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The target also compiles `common/game/mappins.cpp` and includes `common/ui/mapprojection.h`, both free of game and Tempest code: it tests the page to world mapping (Gothic II's negative world height, corners, round trips) and the pin store (limit of 200 per world, save and load through a test stream, truncated entries, label editing and clamping). The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).

@@ -97,6 +97,18 @@ std::string DebugProtocol::state(const Snapshot& s, const std::vector<std::strin
   return sb.GetString();
   }
 
+std::string DebugProtocol::manifest(std::string_view manifest) {
+  rapidjson::StringBuffer sb;
+  Writer                  w(sb);
+  w.StartObject();
+  key(w, "t");
+  str(w, "manifest");
+  key(w, "manifest");
+  raw(w, manifest);
+  w.EndObject();
+  return sb.GetString();
+  }
+
 std::string DebugProtocol::result(const Command& c, const Reply& r, const Snapshot& s,
                                   const std::vector<std::string>& disabledActions) {
   rapidjson::StringBuffer sb;
@@ -155,6 +167,21 @@ bool DebugProtocol::parseCommand(std::string_view text, Command& out) {
     out.maxWidth = uint32_t(std::clamp(v->value.GetDouble(), 16.0, 4096.0));
   if(auto v = doc.FindMember("format"); v != doc.MemberEnd() && v->value.IsString())
     out.format = v->value.GetString();
+  return true;
+  }
+
+bool DebugProtocol::parseWelcome(std::string_view text, std::string& hubVersion) {
+  rapidjson::Document doc;
+  doc.Parse(text.data(), text.size());
+  if(doc.HasParseError() || !doc.IsObject())
+    return false;
+  auto t = doc.FindMember("t");
+  if(t == doc.MemberEnd() || !t->value.IsString() || std::string_view(t->value.GetString()) != "welcome")
+    return false;
+  hubVersion.clear();
+  if(auto hub = doc.FindMember("hub"); hub != doc.MemberEnd() && hub->value.IsObject())
+    if(auto v = hub->value.FindMember("version"); v != hub->value.MemberEnd() && v->value.IsString())
+      hubVersion = v->value.GetString();
   return true;
   }
 

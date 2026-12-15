@@ -252,6 +252,7 @@ void DebugInterface::implTick() {
                product.instance);
         connected = true;
         needHello = true;
+        needClips = false;
         commands.clear();
         pending.clear();
         break;
@@ -263,8 +264,11 @@ void DebugInterface::implTick() {
         break;
       case DebugConnection::EventType::Text: {
         DebugProtocol::Command cmd;
+        std::string            hubVersion;
         if(DebugProtocol::parseCommand(e.text, cmd))
           commands.push_back(std::move(cmd));
+        else if(DebugProtocol::parseWelcome(e.text, hubVersion) && DebugManifest::hubSupportsClips(hubVersion))
+          needClips = true;
         break;
         }
       }
@@ -292,11 +296,17 @@ void DebugInterface::implTick() {
     lastDataAt      = now;
     disabledActions = std::move(disabled);
     if(needHello)
-      connection->send(DebugProtocol::hello(product, Capabilities, DebugManifest::json(), s, disabledActions));
+      connection->send(DebugProtocol::hello(product, Capabilities, DebugManifest::compatJson(), s, disabledActions));
     else if(stateChanged || s.data != last.data)
       connection->send(DebugProtocol::state(s, disabledActions));
     needHello = false;
     last      = s;
+    }
+
+  if(needClips && !needHello) {
+    // D-017: hubs before 2.1 reject flows with "clip" steps, so the hello carries them as screenshots
+    connection->send(DebugProtocol::manifest(DebugManifest::json()));
+    needClips = false;
     }
 
   for(auto& r : replies)
