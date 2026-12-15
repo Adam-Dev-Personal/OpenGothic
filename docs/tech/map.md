@@ -72,7 +72,7 @@ The view is shown through `Gothic::onShowDocument`, so the debug interface repor
 
 - The world is split into square cells of `MapFog::CellSize` = 1000 world units (10 m) on the x/z plane; cell `(cx, cz)` = `floor(x / 1000)`, `floor(z / 1000)`.
 - Explored cells are kept per world name (lower case, e.g. `newworld.zen`) as a sparse set of packed `(cx, cz)` pairs. Entries of all visited worlds are kept, so each world has its own fog.
-- `reveal(world, pos, radius)` adds the cells within a disc of `radius` cells around a position (`dx² + dz² <= r² + r`; for `RevealRadius` = 3 that is 37 cells, about 30 m around the hero). `revision()` changes whenever a cell is added, so the view knows when to rebuild.
+- `reveal(world, pos, radius)` adds the cells within a disc of `radius` cells around a position (`dx² + dz² <= r² + r`; for `RevealRadius` = 4 that is 69 cells, about 40 m around the hero). `revision()` changes whenever a cell is added, so the view knows when to rebuild.
 
 ### Update rule
 

@@ -20,7 +20,7 @@ Details on this page may change while the feature is built; the page is updated 
 - Press **M** to open the map of the world you are in: Khorinis, the Valley of Mines or Jharkendar. *(T2a, done)*
 - Your position and facing are shown on the map as an arrow. *(T2a, done)*
 - You do not need a map item. Without a map of the world you are in, M shows that world's map straight away, without the unfolding animation, and covers the areas you have not explored yet with fog of war. *(T2a, T2b)*
-- Exploring reveals the map: everything within about 30 m of your hero is uncovered as you walk around (checked about once per second). *(T2b)*
+- Exploring reveals the map: everything within about 40 m of your hero is uncovered as you walk around (checked about once per second). *(T2b)*
 - Buying or finding the map of the world reveals everything: with a map of the whole world (for example the Khorinis map from the cartographer, or a mission map of Khorinis), M uses that item as in the original game, so the hero unfolds it and the full map is shown without fog. *(T2b)*
 - Partial maps reveal only their region: with the Khorinis city map (and no map of the whole island), the fog view shows the city uncovered in addition to the areas you explored. The city map itself can still be read from the inventory. *(T2b)*
 - Maps of other worlds do not help: in the Valley of Mines with only the Khorinis map, M shows the valley with fog. *(T2b)*

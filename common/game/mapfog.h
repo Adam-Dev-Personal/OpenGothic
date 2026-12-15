@@ -14,7 +14,7 @@ class Serialize;
 class MapFog final {
   public:
     static constexpr int32_t CellSize     = 1000;
-    static constexpr int32_t RevealRadius = 3;
+    static constexpr int32_t RevealRadius = 4;
 
     static int32_t cellOf(float v);
 
