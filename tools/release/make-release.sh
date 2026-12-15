@@ -2,7 +2,8 @@
 # Builds a release (or release candidate) of the fork as a macOS app bundle,
 # from a clean checkout of one commit, and packages it:
 #
-#   <releases>/<version>/OpenGothic.app                          the bundle (ad-hoc signed)
+#   <releases>/<version>/app.noindex/OpenGothic.app              the bundle (ad-hoc signed; the
+#                     .noindex folder keeps Spotlight and "open with" from finding it)
 #   <releases>/<version>/OpenGothic-<version>-macos-arm64.zip    the bundle, zipped with ditto
 #   <releases>/<version>/OpenGothic-<version>-macos-arm64.zip.sha256
 #   <releases>/<version>/RELEASE_NOTES.md                        template + git log since the last fork tag
@@ -15,7 +16,7 @@
 # It never writes to /Applications or the stable data dir, never tags and never
 # publishes. Test a release candidate only through the dev launcher:
 #
-#   OG_BIN=<releases>/<version>/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
+#   OG_BIN=<releases>/<version>/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
 #
 # Never open the RC's OpenGothic.app by double click: without the launcher it
 # uses the stable data dir and its saves.
@@ -85,7 +86,7 @@ STABLE="${STABLE:A}"
 [[ -n "$ROOT" ]] || ROOT="$DEV/releases"
 ROOT="${ROOT:A}"
 OUT="$ROOT/$VERSION"
-APP="$OUT/$BUNDLE_NAME.app"
+APP="$OUT/app.noindex/$BUNDLE_NAME.app"   # .noindex: not found by Spotlight, so it is not started by accident
 ZIP_NAME="OpenGothic-$VERSION-macos-$ARCH.zip"
 ZIP="$OUT/$ZIP_NAME"
 
@@ -294,7 +295,7 @@ info "done: $OUT"
 info "  $ZIP_NAME"
 info "  $ZIP_NAME.sha256  $SUM"
 info "  RELEASE_NOTES.md"
-info "  $BUNDLE_NAME.app   (do not double-click)"
+info "  app.noindex/$BUNDLE_NAME.app   (do not double-click)"
 info "test it only through the dev launcher:"
 info "  OG_BIN=\"$C/MacOS/$EXE\" tools/dev/run-dev.sh -window"
 (( IS_RC )) && info "release candidates are never tagged or published."
