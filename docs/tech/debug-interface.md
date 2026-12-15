@@ -184,7 +184,7 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 | `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` | as `new_game`; fails if the file does not exist |
 | `quick_save` | | `in_world` | writes `save_slot_0.sav` into the working directory; refused in dialogs, cutscenes, while paused or dead, and when the working directory is the installed game's data directory |
 | `open_inventory`, `close_inventory` | | `in_world` / `inventory` | |
-| `open_map` | | `in_world` | opens the hero's map for the current world (as the map key does); fails if the hero has none. Right after a document was closed the hero may still be busy with the item; the action then fails after 3 s with a hint to retry |
+| `open_map` | | `in_world` | opens the map of the current world as the map key does: the hero's map item if the script's map hotkey picks one (result `item` = its instance), otherwise the [map view without an item](map.md#map-view-without-an-item) (result `item: null`); fails only in worlds without a map (Irdorath, mods). Right after an item document was closed the hero may still be busy with the item; the action then fails after 3 s with a hint to retry |
 | `open_document` | `item` | `in_world` | uses a readable item (map, letter, book); answers when the document is shown |
 | `dialog_skip` | | `dialog`, `video` | skips the spoken line (Esc); in `video` skips the video, e.g. the cutscene Xardas' dialog starts (`{skipped: "video"}`); disabled while the choices are shown |
 | `dialog_choose` | `index` | `dialog` | moves the selection with the Down key and confirms with Return, like the player; `{index, title}`; only while `data.dialog.choices` is not empty |

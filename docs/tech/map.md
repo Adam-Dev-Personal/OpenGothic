@@ -1,6 +1,6 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decision: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script).
 
 | Part | Status |
 | --- | --- |
@@ -11,7 +11,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decision: [D-005
 
 `PlayerControl::onKeyReleased()` handles `KeyCodec::Map` (Gothic.ini `keyShowMap`, default M) on key **release**:
 
-1. `GameScript::playerHotKeyScreenMap()` runs the script hotkey `player_hotkey_screen_map` (Gothic I: `playerHotKeyScreenMap_G1`). If it returns a map item (`> 0`), the engine uses that item as before: the hero plays the map animation and the item's use function shows the map (**item view**). Unchanged.
+1. `GameScript::playerHotKeyScreenMap()` runs the script hotkey `player_hotkey_screen_map` (Gothic I: `playerHotKeyScreenMap_G1`). If it returns a map item (`> 0`) that the hero carries, the engine uses that item as before: the hero plays the map animation and the item's use function shows the map (**item view**). Unchanged.
 2. Otherwise, and only when no dialog is running (`Gothic::isInDialog()`), `GameScript::playerWorldMap()` opens the **map view** of the current world without an item.
 
 The key only reaches `PlayerControl` when no UI consumed it: menus, inventory and the document view take the key first (`MainWindow::keyDownEvent()` / `keyUpEvent()`), so the map cannot open over them. Dialogs ignore M, hence the explicit dialog check.
@@ -60,7 +60,7 @@ Closing: Esc, the Inventory action and the Map action on key press; right mouse 
 
 ## Debug interface
 
-The view is shown through `Gothic::onShowDocument`, so the debug interface sees it like any document (state `document`). Its `kind` (`map` / `document`) is derived from `wbounds.w > 0 && wbounds.h > 0`, which is false for all G2 maps (negative `wbounds.h`, see above), so maps are currently reported as `document`. T4b owns `common/debuginterface/` and will fix the check and add a `fog` param with T2b.
+The view is shown through `Gothic::onShowDocument`, so the debug interface reports state `document` with `kind: map` (`DebugProtocol::isMapBounds`: non-zero width and height, which also holds for the negative `wbounds.h` of G2 maps). The `open_map` action follows the map key: the hero's map item if the script picks one, otherwise `GameScript::playerWorldMap()` ([debug-interface.md](debug-interface.md)). T2b adds a `fog` param.
 
 ## For T2b (fog of war)
 

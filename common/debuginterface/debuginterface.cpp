@@ -728,11 +728,12 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
       return fail(what + "a document is already open");
     size_t item = size_t(-1);
     if(id == "open_map") {
-      // the Gothic II script returns the world's map item whether or not the hero carries it
+      // as the map key: the hero's map item if the script picks one, else the map view without an item
       const int map = world->script().playerHotKeyScreenMap(*pl);
-      if(map < 0 || pl->itemCount(size_t(map)) == 0)
-        return fail(what + "the hero has no map of " + std::string(world->name()));
-      item = size_t(map);
+      if(map > 0 && pl->itemCount(size_t(map)) > 0)
+        item = size_t(map);
+      else if(!world->script().playerWorldMap(*pl))
+        return fail(what + "there is no map of " + std::string(world->name()));
       }
     else {
       item          = world->script().findSymbolIndex(act.text);
@@ -748,7 +749,10 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
       }
     w.StartObject();
     key(w, "item");
-    str(w, symbolName(*world, item));
+    if(item == size_t(-1))
+      w.Null();
+    else
+      str(w, symbolName(*world, item));
     w.EndObject();
     startPending(c, Wait::Document, false, DocumentTimeout, sb.GetString());
     return DebugProtocol::Reply{};

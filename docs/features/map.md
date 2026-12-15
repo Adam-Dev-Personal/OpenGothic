@@ -59,4 +59,4 @@ None yet.
 - With a map item, M may do nothing in situations where the hero cannot use items (for example while swimming), as in the original game.
 - Gothic I: unchanged; M only opens the world map item, as before.
 
-Decision: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script).
