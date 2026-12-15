@@ -54,6 +54,17 @@ OG_BIN="$PWD/build/opengothic/Gothic2Notr" tools/dev/run-dev.sh
 
 Upstream's [AGENTS.md](../../AGENTS.md#exe-isolation) asks to keep agent executables separate from user builds. Here that means: agents build in their own worktree and run only through the dev launcher; the user's playable install is a separate app bundle that development never replaces ([workflow.md](workflow.md#release-policy)).
 
+## Dev app bundle
+
+To run a build as its own macOS app ("OpenGothic Dev", needed for agent tools such as computer use), wrap it after building. Use a build configured with `-DOPENGOTHIC_DEBUG_INTERFACE=ON` as above, so agents can also drive it via the debug hub; the script warns when the build dir's `CMakeCache.txt` does not have it.
+
+```sh
+tools/dev/make-dev-app.sh -b "$PWD/build/opengothic/Gothic2Notr"
+open -n ~/Dev/OpenGothic-dev/"OpenGothic Dev.app" --args -window
+```
+
+The bundle holds a copy of the binary, so run the script again after every rebuild. The default bundle path is shared by all checkouts and worktrees: the last `make-dev-app.sh` run decides which build it holds. To keep two builds side by side, give the second one its own path with `-o` (same bundle id, so a computer-use grant covers both); start each by path, never with `open -b`. Details: [dev-environment.md](dev-environment.md#dev-app-bundle-opengothic-devapp). Upstream's `Info.plist.in` is only used for the iOS build and is not involved.
+
 ## Before opening a PR
 
 - Build `Gothic2Notr`. For shared engine code, upstream also asks to build `Spacer` (`cmake --build build --target Gothic2Notr Spacer`).
