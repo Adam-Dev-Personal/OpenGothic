@@ -38,6 +38,10 @@
 #include "utils/keycodec.h"
 #include "resources.h"
 
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+#include "debuginterface/debuginterface.h"
+#endif
+
 class MenuRoot;
 class GameSession;
 class Interactive;
@@ -188,4 +192,7 @@ class MainWindow : public Tempest::Window {
     Fps           fps;
     BenchmarkData benchmark;
     uint64_t      maxFpsInv = 0;
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+    DebugInterface debugInterface{{*this, rootMenu, video, inventory, dialogs, document, chapter, console}};
+#endif
   };

@@ -77,6 +77,39 @@ endif()
 file(GLOB_RECURSE OPENGOTHIC_SOURCES "common/*.h" "common/*.cpp")
 file(GLOB_RECURSE SPACER_SOURCES "spacer/*.h" "spacer/*.cpp")
 
+# debug interface for the Warfish debug-hub: dev builds only, see docs/tech/debug-interface.md
+if(CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
+  set(OPENGOTHIC_DEBUG_INTERFACE_DEFAULT ON)
+else()
+  set(OPENGOTHIC_DEBUG_INTERFACE_DEFAULT OFF)
+endif()
+option(OPENGOTHIC_DEBUG_INTERFACE "Connect dev builds to the Warfish debug-hub" ${OPENGOTHIC_DEBUG_INTERFACE_DEFAULT})
+option(OPENGOTHIC_DEBUG_INTERFACE_TESTS "Build the debug-interface unit tests" OFF)
+message(STATUS "OpenGothic debug interface: ${OPENGOTHIC_DEBUG_INTERFACE}")
+if(OPENGOTHIC_DEBUG_INTERFACE AND NOT CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
+  message(WARNING "OPENGOTHIC_DEBUG_INTERFACE is ON for build type '${CMAKE_BUILD_TYPE}'; release builds must not contain it")
+endif()
+
+if(OPENGOTHIC_DEBUG_INTERFACE)
+  target_compile_definitions(${PROJECT_NAME} PUBLIC OPENGOTHIC_DEBUG_INTERFACE)
+  if(WIN32)
+    target_link_libraries(${PROJECT_NAME} ws2_32)
+  endif()
+  find_package(Git QUIET)
+  if(GIT_FOUND)
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=10
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                    OUTPUT_VARIABLE OPENGOTHIC_GIT_VERSION
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  if(OPENGOTHIC_GIT_VERSION)
+    set_property(SOURCE common/debuginterface/debuginterface.cpp APPEND PROPERTY
+                 COMPILE_DEFINITIONS "OPENGOTHIC_GIT_VERSION=\"${OPENGOTHIC_GIT_VERSION}\"")
+  endif()
+else()
+  list(FILTER OPENGOTHIC_SOURCES EXCLUDE REGEX "/common/debuginterface/")
+endif()
+
 target_sources(${PROJECT_NAME} PRIVATE game/build.h ${OPENGOTHIC_SOURCES} ${ObjCSOURCES})
 target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/game")
 
@@ -224,6 +257,20 @@ if(ANDROID)
     PACKAGE_NAME org.opengothic.app
     CODE Gothic2Notr
     MANIFEST android/AndroidManifest.xml)
+endif()
+
+# debug-interface unit tests (opt-in, no game code)
+if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
+  enable_testing()
+  add_executable(DebugInterfaceTests
+    tests/debuginterface/main.cpp
+    common/debuginterface/wscodec.cpp
+    common/debuginterface/debugprotocol.cpp
+    common/debuginterface/debugmanifest.cpp)
+  if(NOT MSVC)
+    target_compile_options(DebugInterfaceTests PRIVATE -Wall -Wconversion -Werror)
+  endif()
+  add_test(NAME debuginterface COMMAND DebugInterfaceTests)
 endif()
 
 # installation
