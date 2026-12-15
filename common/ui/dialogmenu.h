@@ -34,6 +34,12 @@ class DialogMenu : public Tempest::Widget {
     bool isActive() const;
     bool hasContent() const;
 
+    // Read-only view for the debug interface: the choice menu as the player sees it.
+    bool   isChoiceMenuShown() const { return isChoiceMenuActive(); }
+    size_t choiceCount() const { return choice.size(); }
+    auto   choiceTitle(size_t i) const -> std::string_view { return choice[i].title; }
+    size_t selectedChoice() const { return dlgSel; }
+
     void print      (std::string_view msg);
     void printScreen(std::string_view msg, int x, int y, int time, const GthFont &font);
     void drawMsg    (Tempest::Painter& p, int offsetY);

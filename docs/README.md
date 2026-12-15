@@ -19,7 +19,7 @@ How the fork is built, run and developed, and why.
 | [dev-environment.md](tech/dev-environment.md) | Stable vs dev install, dev launcher, setup script, dev app bundle, window capture |
 | [workflow.md](tech/workflow.md) | Branches, pull requests, docs-update rule, release policy |
 | [decisions.md](tech/decisions.md) | Dated decision log |
-| [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data (T4a) |
+| [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data, commands, screenshots, flows |
 | [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
 
 ## Feature documentation (`features/`)

@@ -1,18 +1,18 @@
 # Debug interface
 
-**Status: T4a done (read-only core); T4b (commands, screenshots, flows) planned.**
+**Status: T4a (read-only core) and T4b (commands, screenshots, flows) done.**
 
-Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. T4a reports the current screen (state) and game data; T4b adds commands that change the game.
+Dev builds connect to the Warfish debug-hub, so tools, CI and coding agents can see what the running game is doing without a human at the keyboard. It reports the current screen (state) and game data (T4a), and takes commands that change the game, screenshots and shipped flows (T4b).
 
-Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules).
+Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-008](decisions.md#d-008-debug-interface-split-and-design), [D-009](decisions.md#d-009-debug-interface-state-derivation-and-snapshot-rules), [D-010](decisions.md#d-010-debug-interface-commands-and-screenshots).
 
 | | |
 | --- | --- |
 | Hub endpoint | `ws://127.0.0.1:7430` (local only; port from `WARFISH_DEV_PORT`) |
 | Protocol | debug-interface v2: `docs/DEBUG-INTERFACE.md` and `docs/statemap-protocol-v1.md` in the `warfish-studio-dev-mcp` repository |
-| Product | id `opengothic`, name "OpenGothic (fork)", engine `opengothic`, platform `macos` / `linux` / `windows` / `android` |
+| Product | id `opengothic`, name "OpenGothic (fork)", engine `opengothic`, platform `macos` / `linux` / `windows` / `android`; `instance` = `$OG_INSTANCE` or `pid<n>`, so several games show up as `opengothic@<instance>` |
 | Version | `version` = `appBuild` from `game/build.h`; `build` = `git describe --always --dirty` at configure time |
-| Capabilities | `[]` in T4a (the hub sends only `ping`) |
+| Capabilities | `navigate`, `action`, `setData`, `screenshot` |
 
 ## Build and runtime switches
 
@@ -22,6 +22,7 @@ Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-
 | CMake `OPENGOTHIC_DEBUG_INTERFACE_TESTS` | Default OFF. Builds the `DebugInterfaceTests` executable and registers it with CTest. |
 | `-no-debug-interface` | Command-line flag (only in builds with the option ON): no network thread, no connection attempts. |
 | `WARFISH_DEV_PORT` | Hub port (default 7430). The host is always `127.0.0.1`. |
+| `OG_INSTANCE` | Instance name sent to the hub (default `pid<process id>`). Set it when several agents run games against one hub. |
 
 The default is OFF everywhere because upstream's CI workflow and `linux/debian/rules` build `RelWithDebInfo`: a build-type based default would put the interface into their artifacts. The option is a CMake cache variable, so it stays ON in a build directory once set; pass `-DOPENGOTHIC_DEBUG_INTERFACE=OFF` (or use a fresh directory) to remove it. Configure prints `OpenGothic debug interface: ON|OFF` and warns when the option is ON for a `Release` or `MinSizeRel` build.
 
@@ -37,7 +38,9 @@ To check a build: `nm -C build/opengothic/Gothic2Notr | grep DebugInterface` lis
    OG_BIN="$PWD/build/opengothic/Gothic2Notr" tools/dev/run-dev.sh -window -nomenu    # straight into a new game
    ```
 
-3. `log.txt` gets one line when the connection comes up (`debug-interface: connected to debug-hub on port 7430`) and one when it drops. Without a hub the game logs nothing and runs as usual; it retries in the background.
+3. `log.txt` gets one line when the connection comes up (`debug-interface: connected to debug-hub on port 7430 as opengothic@<instance>`) and one when it drops. Without a hub the game logs nothing and runs as usual; it retries in the background.
+
+**The game only runs while its window is drawn.** On macOS the frame loop is driven by the display link, so with the display asleep, the lid closed or the screen locked nothing ticks: no state updates, no command results (the hub times out after 10 s). This looks like a hang but is not one; the debug interface never blocks the game thread. For unattended runs keep the display awake (`caffeinate -d -u -t <seconds> &`, stop it by PID afterwards); with the lid closed and no external display even that does not help. A headless frame for such runs is a follow-up.
 
 ## Architecture
 
@@ -69,15 +72,17 @@ Hooks outside the folder, all under `#ifdef OPENGOTHIC_DEBUG_INTERFACE`:
 - Reconnect: exponential backoff 0.5 s → 1 s → … → 5 s; after a drop it waits 0.5 s. Connect timeout 1 s, send timeout 2 s.
 - Queues are bounded (256 entries; the oldest entry is dropped). Messages queued while offline are discarded, since every message carries a full snapshot.
 - The game thread calls `tick()` once per frame. It never blocks on the network, catches every exception (logged once) and does nothing while offline except draining the inbox.
+- Commands are parsed and validated on the game thread inside `tick()`; every game change runs there too. Commands that take longer (loading, saving, screenshots) stay pending and are answered from a later `tick()`.
+- Screenshot pixels are read back on the game thread; scaling, PNG/JPEG encoding and base64 run on the network thread when the message is sent.
 - State and data are built only on the game thread. While a world loads or a save is written, the game session belongs to the loader thread, so the snapshot does not touch the world or the player then (`world`, `player` and friends are `null`).
 
 ### What is sent when
 
-- On connect: `hello` with product, `interface: "2"`, `capabilities: []`, manifest, current state, params and data, and `disabledActions`.
+- On connect: `hello` with product (incl. `instance`), `interface: "2"`, the four capabilities, manifest (incl. flows), current state, params and data, and `disabledActions`.
 - A state or params change is sent immediately, with data.
 - Data is rebuilt at most every 100 ms and sent only if it changed (about 10 messages per second at most while the hero moves; none while nothing changes).
-- `disabledActions` lists all actions on every message (T4a implements none).
-- Commands: `ping` → `ok: true, result: {"pong": true}`. `navigate`, `action`, `setData`, `screenshot` → `ok: false`, error `"<kind>: not implemented yet (T4b)"`. Unknown kinds → `ok: false`. Every result carries the current state and data. The hub does not send these kinds anyway because the product lists no capabilities.
+- `disabledActions` lists the actions that would be refused right now (see the table below); a change is sent at once.
+- Every command result carries the current state, data and `disabledActions`. Results are sent within 9 s, below the hub's 10 s limit.
 
 ## States
 
@@ -113,7 +118,7 @@ By the player or by a (T4b) action: `main_menu → loading` (`new_game`, `load_s
 
 ## Data reference
 
-All fields are read-only (`dataSchema` marks them `readOnly`). Fields that need a game session are `null` outside one and while loading.
+Fields that need a game session are `null` outside one and while loading. Only the fields marked *writable* can be changed with `setData`; `dataSchema` marks every other field `readOnly`.
 
 | Path | Type | Source |
 | --- | --- | --- |
@@ -122,10 +127,10 @@ All fields are read-only (`dataSchema` marks them `readOnly`). Fields that need 
 | `build.platform` | string | compile-time platform |
 | `world` | string / null | `World::name()`, e.g. `newworld.zen` |
 | `chapter` | int / null | script variable `KAPITEL` |
-| `time.day`, `time.hour`, `time.minute` | int | `World::time()` |
-| `player.hp`, `maxHp`, `mana`, `maxMana` | int | `Npc::attribute(ATR_*)` |
+| `time.day`, `time.hour`, `time.minute` | int | `World::time()`; hour and minute *writable* |
+| `player.hp`, `maxHp`, `mana`, `maxMana` | int | `Npc::attribute(ATR_*)`; hp and mana *writable* |
 | `player.level`, `xp`, `learningPoints` | int | `Npc::level()`, `experience()`, `learningPoints()` |
-| `player.gold` | int | `Inventory::goldCount()` |
+| `player.gold` | int | `Inventory::goldCount()`; *writable* |
 | `player.guild` | int | `Npc::guild()` (GIL_* id) |
 | `player.position.{x,y,z}` | int (cm, rounded) | `Npc::position()` |
 | `player.waypoint` | string / null | waypoint the hero last stood on |
@@ -134,34 +139,86 @@ All fields are read-only (`dataSchema` marks them `readOnly`). Fields that need 
 | `inventory.equipped[]` | string | script instances of equipped items |
 | `inventory.top[]` | `{id, name, count}` | first 20 stacks in inventory order (`id` = script instance, `name` = display name) |
 | `questsActive` | int / null | running quests in the quest log |
+| `dialog` | object / null | only while a dialog runs |
+| `dialog.choices[]` | string | choice titles while the choice menu is shown, else empty (`DialogMenu::choiceTitle`) |
+| `dialog.selected` | int / null | highlighted choice; `null` while no choices are shown |
 | `paused` | bool | `Gothic::isPause()` |
 | `ui.cursor` | bool | `MainWindow::uiCursor()` ([mouse-cursor.md](mouse-cursor.md)) |
 | `settings.mouseCursorToggle` | int | `Gothic.ini [GAME] mouseCursorToggle` |
 
 Strings are sent as valid UTF-8 (invalid bytes become `?`), since the hub drops connections that send invalid UTF-8.
 
-## Actions (declared, implemented in T4b)
+## Commands
 
-All are listed in `disabledActions`, so the hub refuses to run them.
-
-| Action | Params | Available in |
+| Kind | Params | Behaviour |
 | --- | --- | --- |
-| `marvin` | `command` | `in_world`, `console` |
-| `teleport_waypoint` | `waypoint` | `in_world` |
-| `give_item` | `item`, `count` | `in_world`, `inventory` |
-| `set_time` | `hour`, `minute` | `in_world` |
-| `heal` | | `in_world`, `inventory`, `dialog` |
-| `new_game` | | `main_menu` |
-| `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` |
-| `quick_save` | | `in_world` |
-| `open_inventory`, `close_inventory` | | `in_world` / `inventory` |
-| `open_map` | | `in_world` |
-| `open_document` | `item` | `in_world` |
+| `ping` | | `{"pong": true}` |
+| `navigate` | `stateId`, `params` | Jumps to `main_menu` or `in_world` (the only states marked `jumpable`), see below. |
+| `action` | `actionId`, `params` | Runs one of the actions below. |
+| `setData` | `patch` | Changes writable data fields. |
+| `screenshot` | `maxWidth` (16–4096, default 1280), `format` (`png` default, `jpeg`) | Full frame incl. UI as `{mime, base64, width, height}`. |
 
-## What T4b adds
+Errors are `ok: false` with a message that says what to do instead. Unknown parameters are rejected.
 
-- `navigate` (jumps to `main_menu` / `in_world`), the actions above, `setData` where it makes sense, `screenshot`; with them the matching `capabilities` and an empty `disabledActions`.
-- Menu names for sub-menus, shipped flows, live verification of transitions.
+### navigate
+
+| Target | Params | Effect |
+| --- | --- | --- |
+| `main_menu` | `menu`: `main` (default), `status`, `log` | Out of game: skips the boot videos and shows the main menu. In game: closes inventory, document, console and opens the menu. Refused while loading, during a cutscene or a cutscene video. |
+| `in_world` | none | Resumes a running game (closes menus and overlays); without a game it starts a new one. |
+| `in_world` | `save`: slot 1–20 or `q` | Loads `save_slot_<n>.sav` (quick save: `save_slot_0.sav`) from the working directory. Fails if the file does not exist. |
+| `in_world` | `newGame: true` | Starts a new game (`save` and `newGame` exclude each other). |
+
+Loads answer when loading is done and the game reached `in_world`; intro videos and chapter screens on the way are skipped with Esc, like a player would. If that takes longer than 9 s the result is the error `timeout, still loading` (use a flow `wait` with `untilState` afterwards). A running dialog refuses `main_menu` and the plain resume; `save` or `newGame` leave it by loading. A new game starts in Xardas' dialog, so `navigate in_world {newGame: true}` ends in `dialog`; flows start from the dev save instead.
+
+### Actions
+
+| Action | Params | Available in | Result / notes |
+| --- | --- | --- | --- |
+| `marvin` | `command` | `in_world`, `console` | `{output}` with the console output; unknown commands fail |
+| `teleport_waypoint` | `waypoint` | `in_world` | the waypoint must exist in the current world (also tried in upper case); uses Marvin's `goto waypoint` |
+| `give_item` | `item` (alias `instance`), `count` (alias `amount`, 1–10000) | `in_world`, `inventory` | the item must be a C_ITEM instance |
+| `set_time` | `hour` (0–23), `minute` (0–59, default 0), `day` (optional) | `in_world` | without `day`, moves forward to the next hour:minute (Marvin's `set time`) |
+| `heal` | | `in_world`, `inventory`, `dialog` | `{hp, mana}` at maximum |
+| `new_game` | | `main_menu` | answers when loading is done; the intro video may still play |
+| `load_save` | `slot` (1–20 or `q`) | `main_menu`, `in_world` | as `new_game`; fails if the file does not exist |
+| `quick_save` | | `in_world` | writes `save_slot_0.sav` into the working directory; refused in dialogs, cutscenes, while paused or dead, and when the working directory is the installed game's data directory |
+| `open_inventory`, `close_inventory` | | `in_world` / `inventory` | |
+| `open_map` | | `in_world` | opens the hero's map for the current world (as the map key does); fails if the hero has none |
+| `open_document` | `item` | `in_world` | uses a readable item (map, letter, book); answers when the document is shown |
+| `dialog_skip` | | `dialog` | skips the spoken line (Esc); disabled while the choices are shown |
+| `dialog_choose` | `index` | `dialog` | moves the selection with the Down key and confirms with Return, like the player; `{index, title}`; only while `data.dialog.choices` is not empty |
+
+`disabledActions` follows the same checks: an action is listed when the current state is not in its `availableIn`, while loading, or when its own precondition fails (no hero, dead hero for `quick_save`, choices shown or not for the dialog actions).
+
+### setData
+
+Writable: `time.hour`, `time.minute`, `player.hp` (1–maxHp), `player.mana` (0–maxMana), `player.gold` (≥ 0). Any other field is refused with `"<path>" is read-only` and the list of writable fields; nothing is applied unless the whole patch is valid. Time keeps the current day. Gold is changed by adding or removing gold items.
+
+### screenshot
+
+`MainWindow::debugCapture()` waits for the GPU to be idle, renders the current frame (world and UI) once more into an offscreen RGBA8 image and reads it back. This costs one extra frame plus a GPU stall, so it is meant for tests, not for video. The image is downscaled (area average, never upscaled) to `maxWidth` and encoded with Tempest's stb encoders (PNG, or JPEG at quality 90). The capture waits two rendered frames after the last command so the UI has caught up.
+
+## Flows
+
+The manifest ships three flows (product `opengothic`); run them with `run_flow`, results with `get_flow_runs`:
+
+| Flow | Steps |
+| --- | --- |
+| `smoke` | dev save → screenshot → `open_inventory` (state `inventory`, mode `player`) → screenshot → `close_inventory` |
+| `teleport-screenshot` | dev save → `teleport_waypoint NW_XARDAS_TOWER_IN1_26` (nearest waypoint matches) → screenshot |
+| `save-load-roundtrip` | dev save → gold 1234 → `quick_save` → gold 0 → `load_save q` → gold is 1234 again |
+
+`save-load-roundtrip` overwrites the quick save (`save_slot_0.sav`) in the dev run directory.
+
+### Dev save (one-time setup)
+
+All flows start with `navigate in_world {save: 20}`, so they do not depend on the intro dialog. Create slot 20 once per dev run directory (`OpenGothic-dev/run`, the working directory of `tools/dev/run-dev.sh`):
+
+1. Start the game through the dev launcher, start a new game and play through Xardas' first dialog (or use `navigate in_world {newGame: true}`, then `dialog_skip` / `dialog_choose` until the state is `in_world`).
+2. Save into slot 20 from the game's save menu (Esc → Save Game → last slot), or `quick_save` and copy `save_slot_0.sav` to `save_slot_20.sav` if slot 20 does not exist yet.
+
+If the file is missing, the flows fail on their first step with `save save_slot_20.sav does not exist in the working directory (dev run dir)`.
 
 ## How agents use it
 
@@ -171,8 +228,15 @@ Through the Warfish MCP tools of `warfish-studio-dev-mcp`:
 2. `get_state_map` (`productId: "opengothic"`): states with docs, transitions (automatic ones marked), actions and their availability.
 3. `get_product`: live state, params, data, disabled actions, invariant results and recent events.
 4. `get_events`: state changes as they happen; undeclared transitions are flagged as "undocumented".
+5. `navigate_to_state`, `trigger_action`, `set_product_data`, `capture_screen`: the commands above.
+6. `run_flow` / `get_flow_runs`: the shipped flows.
 
-Example: start the game with `-nomenu`, then `get_product` shows `currentState: "loading"` with `params.world`, then `video` (intro), then `in_world` with `data.player.position` and `data.time` updating.
+Examples (product id `opengothic`, or `opengothic@<instance>` when several games run):
+
+- `navigate_to_state {stateId: "in_world", params: {save: 20}}` → loads the dev save; the result arrives when the hero is in the world.
+- `trigger_action {actionId: "teleport_waypoint", params: {waypoint: "NW_XARDAS_TOWER_IN1_26"}}`, then `capture_screen {maxWidth: 640, format: "jpeg"}`.
+- `set_product_data {patch: {player: {gold: 500}, time: {hour: 22}}}`.
+- `trigger_action {actionId: "marvin", params: {command: "cheat god"}}` → `{output: ...}`.
 
 ## Tests
 
@@ -182,4 +246,4 @@ cmake --build build --target DebugInterfaceTests
 ctest --test-dir build --output-on-failure
 ```
 
-`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON, the manifest's consistency and UTF-8 sanitising. CI does not run it yet (needs owner approval).
+`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions), command parsing and validation for `navigate`, every action, `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).

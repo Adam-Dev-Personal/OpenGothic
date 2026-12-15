@@ -26,13 +26,21 @@ DebugConnection::~DebugConnection() {
   }
 
 void DebugConnection::send(std::string msg) {
+  queue(Outgoing{std::move(msg), nullptr});
+  }
+
+void DebugConnection::send(std::function<std::string()> make) {
+  queue(Outgoing{{}, std::move(make)});
+  }
+
+void DebugConnection::queue(Outgoing&& o) {
   std::lock_guard<std::mutex> guard(sync);
   if(!online)
     return;
   // a stalled hub must not grow the queue forever; every message carries a full snapshot
   if(outbox.size() >= MaxQueue)
     outbox.erase(outbox.begin());
-  outbox.push_back(std::move(msg));
+  outbox.push_back(std::move(o));
   }
 
 void DebugConnection::poll(std::vector<Event>& out) {
@@ -59,7 +67,8 @@ void DebugConnection::run() {
   Workers::setThreadName("Debug interface");
 
   int                      backoff = BackoffMinMs;
-  std::vector<std::string> pending, received;
+  std::vector<Outgoing>    pending;
+  std::vector<std::string> received;
   while(true) {
     {
     std::lock_guard<std::mutex> guard(sync);
@@ -92,7 +101,9 @@ void DebugConnection::run() {
       pending.swap(outbox);
       }
       for(auto& m : pending) {
-        if(!ws.sendText(m)) {
+        if(m.make)
+          m.text = m.make();
+        if(!ws.sendText(m.text)) {
           alive = false;
           break;
           }

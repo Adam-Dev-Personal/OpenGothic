@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // JSON messages of the Warfish debug-interface protocol v2 (product side). No sockets, no game code.
@@ -16,6 +18,7 @@ class DebugProtocol final {
       std::string build;
       std::string platform;
       std::string engine;
+      std::string instance; // optional; tells parallel copies of the product apart at the hub
       };
 
     // params and data are raw JSON values
@@ -28,6 +31,10 @@ class DebugProtocol final {
     struct Command {
       std::string id = "null"; // raw JSON value, echoed back as is
       std::string kind;
+      std::string target;            // navigate: stateId, action: actionId
+      std::string params   = "null"; // raw JSON: navigate/action params, setData patch
+      uint32_t    maxWidth = 1280;   // screenshot
+      std::string format   = "png";
       };
 
     struct Reply {
@@ -42,11 +49,56 @@ class DebugProtocol final {
     static std::string result(const Command& c, const Reply& r, const Snapshot& s,
                               const std::vector<std::string>& disabledActions);
 
+    // Validated arguments of a navigate command.
+    struct Navigate {
+      std::string state;
+      std::string menu;         // main_menu: main / status / log, empty = main
+      int         slot    = -1; // in_world: save slot to load (0 = quick save), -1 = none
+      bool        newGame = false;
+      };
+
+    // Validated arguments of an action command. Fields used depend on the action, see parseAction().
+    struct Action {
+      std::string id;
+      std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item
+      int         count  = 1; // give_item
+      int         hour   = 0; // set_time
+      int         minute = 0;
+      int         day    = -1; // set_time, -1 = keep (next occurrence of hour:minute)
+      int         slot   = -1; // load_save (0 = quick save)
+      int         index  = -1; // dialog_choose
+      };
+
+    // Writable subset of the data, -1 = not in the patch.
+    struct DataPatch {
+      int hour   = -1;
+      int minute = -1;
+      int hp     = -1;
+      int mana   = -1;
+      int gold   = -1;
+      };
+
     static bool  parseCommand(std::string_view text, Command& out);
-    // Answers the command kinds T4a supports (ping); everything else is an error reply.
+    // Answers ping and unknown kinds; navigate, action, setData and screenshot are handled by the game.
     static Reply execute(const Command& c);
 
+    static bool parseNavigate(const Command& c, Navigate& out, std::string& error);
+    static bool parseAction(const Command& c, Action& out, std::string& error);
+    static bool parseDataPatch(std::string_view patch, DataPatch& out, std::string& error);
+    static bool parseScreenshot(const Command& c, std::string& error);
+    // "q" / "quick" / 0 = quick save, 1-20 = slot; as JSON string or integer. -1 if invalid.
+    static int  parseSlot(std::string_view json);
+    static auto saveFile(int slot) -> std::string;
+
     static auto  actionIds(std::string_view manifest) -> std::vector<std::string>;
+    // action id -> states listed in its availableIn
+    static auto actionStates(std::string_view manifest)
+        -> std::vector<std::pair<std::string, std::vector<std::string>>>;
+
+    // Area-averaged downscale of RGBA8 pixels to RGB8 at most maxWidth wide (never upscales).
+    static void scaleRgb(const uint8_t* rgba, uint32_t w, uint32_t h, uint32_t maxWidth, std::vector<uint8_t>& out,
+                         uint32_t& outW, uint32_t& outH);
+    static auto image(std::string_view mime, std::string_view base64, uint32_t w, uint32_t h) -> std::string;
     // The hub drops connections that send invalid UTF-8; game texts may use a legacy code page.
     static std::string validUtf8(std::string_view s);
   };
