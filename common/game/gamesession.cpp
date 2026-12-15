@@ -170,6 +170,12 @@ GameSession::GameSession(Serialize &fin) {
   // optional: saves of older builds and of upstream OpenGothic have no fog entry
   if(fin.setEntry("game/mapfog"))
     fog.load(fin);
+  // optional as well: the player's own map pins (T2c)
+  if(fin.setEntry("game/mappins")) {
+    std::string error;
+    if(!pins.load(fin, error))
+      Log::e("mappins: ", error, "; keeping the pins read so far");
+    }
   Gothic::inst().setLoadingProgress(96);
   }
 
@@ -230,6 +236,8 @@ void GameSession::save(Serialize &fout, std::string_view name, const Pixmap& scr
   // extra entry; readers locate entries by name, so upstream OpenGothic ignores it
   fout.setEntry("game/mapfog");
   fog.save(fout);
+  fout.setEntry("game/mappins");
+  pins.save(fout);
   Gothic::inst().setLoadingProgress(80);
   }
 

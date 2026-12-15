@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "game/mappins.h"
 #include "jsondom.h"
 
 using Writer = rapidjson::Writer<rapidjson::StringBuffer>;
@@ -228,6 +229,22 @@ static bool intArg(const rapidjson::Value& obj, std::initializer_list<const char
   return true;
   }
 
+// Absent keeps `out` (the default) unless required.
+static bool numberArg(const rapidjson::Value& obj, const char* key, float& out, double min, double max, bool required,
+                      std::string_view what, std::string& error) {
+  auto v = member(obj, {key});
+  if(v == nullptr && !required)
+    return true;
+  if(v == nullptr || !v->IsNumber() || !std::isfinite(v->GetDouble()) || v->GetDouble() < min ||
+     v->GetDouble() > max) {
+    error = std::string(what) + ": parameter \"" + key + "\" must be a number from " + std::to_string(int64_t(min)) +
+            " to " + std::to_string(int64_t(max));
+    return false;
+    }
+  out = float(v->GetDouble());
+  return true;
+  }
+
 static std::string jsonText(const rapidjson::Value& v) {
   rapidjson::StringBuffer sb;
   Writer                  w(sb);
@@ -347,6 +364,54 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
     return stringArg(doc, {"item"}, out.text, what, error);
   if(id == "dialog_choose")
     return intArg(doc, {"index"}, out.index, 0, 255, true, what, error);
+  if(id == "add_map_pin") {
+    if(unknownKeys(doc, {"x", "z", "type", "label"}, what, error))
+      return false;
+    if(!numberArg(doc, "x", out.x, -1e7, 1e7, true, what, error) ||
+       !numberArg(doc, "z", out.z, -1e7, 1e7, true, what, error))
+      return false;
+    std::string   type;
+    MapPins::Type t = MapPins::Type::Note;
+    if(!stringArg(doc, {"type"}, type, what, error))
+      return false;
+    if(!MapPins::typeFromId(type, t)) {
+      error = what + ": parameter \"type\" must be merchant, teacher, loot, quest, danger or note";
+      return false;
+      }
+    out.type = int(t);
+    if(auto l = member(doc, {"label"})) {
+      if(!l->IsString()) {
+        error = what + ": parameter \"label\" must be a string";
+        return false;
+        }
+      out.label = MapPins::clampLabel(validUtf8(std::string_view(l->GetString(), l->GetStringLength())));
+      }
+    return true;
+    }
+  if(id == "remove_map_pin") {
+    return !unknownKeys(doc, {"index"}, what, error) &&
+           intArg(doc, {"index"}, out.index, 0, int(MapPins::MaxPerWorld) - 1, true, what, error);
+    }
+  if(id == "map_click") {
+    if(unknownKeys(doc, {"u", "v", "button"}, what, error))
+      return false;
+    if(!numberArg(doc, "u", out.u, -1, 2, true, what, error) || !numberArg(doc, "v", out.v, -1, 2, true, what, error))
+      return false;
+    if(auto b = member(doc, {"button"})) {
+      const std::string_view name = b->IsString() ? std::string_view(b->GetString(), b->GetStringLength()) : "";
+      if(name == "none")
+        out.button = 0;
+      else if(name == "left")
+        out.button = 1;
+      else if(name == "right")
+        out.button = 2;
+      else {
+        error = what + ": parameter \"button\" must be left, right or none";
+        return false;
+        }
+      }
+    return true;
+    }
   for(auto i : {"heal", "new_game", "quick_save", "open_inventory", "close_inventory", "open_map", "dialog_skip"})
     if(id == i)
       return true;

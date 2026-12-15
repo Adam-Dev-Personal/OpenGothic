@@ -1,11 +1,12 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry).
 
 | Part | Status |
 | --- | --- |
 | T2a: map key opens the current world's map (no item needed) | done (this page) |
 | T2b: fog of war, visited areas in the save game | done (this page) |
+| T2c: own map pins with icons and labels | done (this page) |
 
 ## Map key flow
 
@@ -53,10 +54,11 @@ The texture and coordinates of the map view are read from the scripts at run tim
 | `Show::mapView` | the document is the map view opened by the map key, not by an item or script |
 | `Show::fog`, `Show::fogRegions` | map view only: cover unexplored cells with fog; world rectangles of partial maps shown despite the fog |
 | `drawFog()`, `updateFog()` | draw the fog texture on one page rectangle; rebuild it when the fog store changed |
-| `drawPlayer()` | draws the hero arrow on one page rectangle from position and rotation; overlays such as fog are drawn per page before it |
+| `drawPlayer()` | draws the hero arrow on one page rectangle from position and rotation; overlays such as fog and pins are drawn per page before it |
+| `pageLayout()` | the page rectangles (and backgrounds) in widget pixels; used by painting and by the mouse handlers, so both agree ([own pins](#own-map-pins-t2c)) |
 | `close()` | for item and script documents ends the hero's map/reading interaction (`setInteraction(nullptr)`); the map view set none and skips it |
 
-Closing: Esc, the Inventory action and the Map action on key press; right mouse button (`mouseDownEvent()`). Other clicks are swallowed while the view is open. This applies to every document, not only the map view.
+Closing: Esc, the Inventory action and the Map action on key press; right mouse button (`mouseDownEvent()`). Other clicks are swallowed while the view is open. This applies to every document, not only the map view. On maps with pins, the pin UI takes some input first: right click on a pin, Esc while the picker or the label editor is open ([own pins](#own-map-pins-t2c)).
 
 `wbounds` keeps the script's orientation: G2 maps pass `top > bottom`, so `wbounds.h` is negative and the arrow math works with it.
 
@@ -123,3 +125,56 @@ Regions come from each item's use function (`Doc_SetLevelCoords` in `GOTHIC.DAT`
 - `updateFog()` builds a small RGBA texture with one texel per cell that intersects `wbounds` (about 124 × 93 for Khorinis), oriented like the page (rows follow `wbounds.h`, which is negative in G2). It only runs when the document was shown again or `MapFog::revision()` changed, so there is no per-pixel work per frame.
 - Explored cells and cells in a partial map region are transparent. Unexplored cells are dark parchment (RGB 41, 31, 20) with alpha up to 0.88; cells next to explored ones get less alpha, and bilinear sampling of the stretched texture blurs the cell edges, so the border fades over about two cells.
 - The texture is drawn as one rectangle over the page with texel coordinates computed from `wbounds`, so the grid is clipped exactly to the page.
+
+## Own map pins (T2c)
+
+### Store (`MapPins`)
+
+`common/game/mappins.{h,cpp}`, owned by `GameSession` (`GameSession::mapPins()`). No Tempest or game code, so the unit tests in `tests/debuginterface` compile it:
+
+- Pins are kept per world name (lower case, as `MapFog`) as an ordered list of `{x, z, type, label}`: world x/z (the hero's `position().x` / `.z`), a type (`merchant`, `teacher`, `loot`, `quest`, `danger`, `note`) and a UTF-8 label of at most 24 characters. The index in the list is the pin's id; removing a pin moves the later ones down.
+- `add()` refuses a world with `MaxPerWorld` = 200 pins and positions that are not finite; `remove()`, `setType()`, `setLabel()` take the index. `revision()` changes with every change, so the view notices changes made elsewhere (debug interface, a load) and drops a stale selection.
+- Label helpers: `appendLabelChar()` (a-z, A-Z, 0-9, space, '.', ä ö ü Ä Ö Ü ß; at most 24 characters), `popLabelChar()`, `clampLabel()` (valid UTF-8, no control characters, cut to 24 characters) and `labelToCp1252()` for the Gothic fonts, which have one glyph per Windows-1252 byte (other characters become '?').
+- `save()` and `load()` are templates over the stream (`Serialize` in the game, a test stream in the unit tests).
+
+### Save entry `game/mappins`
+
+Written at the end of `GameSession::save()`, right after `game/mapfog`, in host byte order with types `Serialize` supports:
+
+| Field | Type |
+| --- | --- |
+| world count | `uint32` |
+| per world: name | `std::string` (`uint32` length, bytes) |
+| per world: pin count | `uint32` |
+| per world, per pin: `x`, `z` | `float`, `float` |
+| per world, per pin: type | `uint8` (0 merchant, 1 teacher, 2 loot, 3 quest, 4 danger, 5 note) |
+| per world, per pin: label | `std::string` (UTF-8) |
+
+On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mappins"))`; a missing entry (saves of older builds) loads with no pins. A truncated entry keeps the pins read so far and logs `mappins: ...`; it never fails the load. Unknown type values become notes, labels are clamped, pins beyond 200 per world are dropped. There is no id field: the index is the id. `Serialize::Version` is unchanged; builds without T2c ignore the entry (checked with the T2b build, see the T2c PR).
+
+### Page to world mapping
+
+`common/ui/mapprojection.h` (header only, no Tempest or game code, unit-tested): `worldToPage()` and `pageToWorld()` map between a page rectangle in pixels and the world rectangle from `Doc_SetLevelCoords` (`Show::wbounds`, negative height in Gothic II), with the same formula as the hero arrow: `px = page.x + (x - wb.x) / wb.w * page.w`, `py = page.y + (z - wb.y) / wb.h * page.h`. `inPage()` and `inWorld()` (either sign of width and height) are the hit tests for placing.
+
+### View (`DocumentMenu`)
+
+| Member | Meaning |
+| --- | --- |
+| `pinWorld` | world name (lower case) of the hero when the document opened; empty unless `showPlayer` is set and `wbounds` is non-empty. Only that world's pins are shown and edited. |
+| `hasPins()` | the open document shows pins (`pinWorld` set and a game session exists) |
+| `hoverPin`, `selectedPin`, `pickerOpen`, `pickerPage`, `pickerHover` | pin under the pointer, pin the picker belongs to, picker shown, page it is anchored to, picker cell under the pointer |
+| `editingLabel`, `editText` | label editor active, text being typed (UTF-8) |
+| `lastType` | icon picked last; new pins start with it |
+| `pinRevision` | store revision the UI state belongs to; `syncPins()` resets the UI when the store changed elsewhere |
+| `pinPress()`, `pinHover()` | left / right click and pointer move, shared by `mouseDownEvent()`, `mouseMoveEvent()` and the debug action `map_click` (`pointerAt()`) |
+| `resetPinUi()` | clears hover, selection, picker and editor; called from `show()`, `close()` and after every completed edit |
+
+Input order:
+
+- Left click: a picker cell (6 types, `Aa` = label, `X` = delete) acts on the selected pin; otherwise an open picker closes (a label being typed is kept) and the click selects a pin within the hit radius (pin radius 7 px plus 4 px, times the UI scale) or, with no picker open before, places a new pin at the clicked world position if the point is inside a page and the world bounds. A full world (200) places nothing.
+- Right click: on a pin deletes it; with the picker open closes the picker; otherwise closes the document as before (T2a).
+- Keys (`keyDownEvent()`): the label editor takes every key (Return commits, Esc cancels, Backspace deletes, whitelisted characters from `KeyEvent::code` are added). With the picker open, Esc closes it, and Return or a label character starts the editor. Delete or Backspace removes the selected pin, else the hovered one. Everything else behaves as before (Esc, Inventory and Map close the document).
+
+### Draw order
+
+Per page in `paintEvent()`: background, text, fog (`drawFog()`, map view only), pins (`drawPins()`, clipped to the page), hero arrow (`drawPlayer()`). After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).

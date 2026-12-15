@@ -2,13 +2,13 @@
 
 ## Status
 
-**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phase 1 (T2a and T2b) is done:
+**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done:
 
 | Phase | Part | Status | Adds |
 | --- | --- | --- | --- |
 | 1 | T2a | done | M opens the map of the current world with your position, even without a map item |
 | 1 | T2b | done | fog of war over unexplored areas |
-| 2 | | planned | own pins |
+| 2 | T2c | done | own pins with icons and labels |
 | 3 | | planned | automatic trader, teacher and point-of-interest markers |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
@@ -29,8 +29,14 @@ Details on this page may change while the feature is built; the page is updated 
 
 ### Phase 2: own pins
 
-- Click on the map to set your own pin; use pins to mark places you want to come back to.
-- Pins are stored in the save game, so each save has its own pins.
+- Click on an empty spot of the map to set your own pin; use pins to mark places you want to come back to. *(T2c, done)*
+- A small icon bar opens next to the new pin. Pick one of six icons: **merchant** (gold coin), **teacher** (blue book), **chest / loot** (brown chest), **quest** (green diamond), **danger** (red triangle) and **note** (sheet of paper). A new pin starts with the icon you picked last (at first: note).
+- **Label:** while the icon bar is open, start typing (or press Return, or click **Aa**) to give the pin a short label of up to 24 characters: letters, digits, space, '.', and the German umlauts and ß. Return keeps the label, Esc discards the change, Backspace deletes the last character. A click elsewhere also keeps it.
+- Point at a pin to see its type and label in a small tooltip.
+- Click on a pin to select it: the icon bar opens again, so you can change the icon or the label, or delete the pin with **X**.
+- Pins are drawn above the fog and below your arrow. They show in the map view (M) and in map items of the same world, for example the Khorinis map from the cartographer, always at the same place in the world.
+- Each world (Khorinis, the Valley of Mines, Jharkendar) has its own pins, up to 200 per world. With 200 pins a click places nothing; delete a pin first.
+- Pins are stored in the save game, so each save has its own pins. Saves made before this feature have none.
 
 ### Phase 3: automatic markers
 
@@ -43,12 +49,19 @@ Details on this page may change while the feature is built; the page is updated 
 | --- | --- | --- |
 | M | open the map of the current world; press again to close it | 1 |
 | Esc, Tab (inventory key) | close the map | 1 |
-| Right click | close the map | 1 |
-| Mouse click on the map | set a pin | 2 |
+| Right click | close the map (on a pin: delete the pin; with the icon bar open: close the bar) | 1, 2 |
+| Left click on an empty spot | set a pin and open the icon bar next to it | 2 |
+| Left click on a pin | select the pin and open the icon bar (change icon, label, delete) | 2 |
+| Left click on an icon in the bar | set the pin's icon and close the bar | 2 |
+| Left click outside the bar | close the bar (keeps a typed label); no new pin | 2 |
+| Pointing at a pin | tooltip with type and label | 2 |
+| Delete or Backspace | delete the selected pin, or the pin under the pointer | 2 |
+| Typing, Return (icon bar open) | write the pin's label; Return keeps it | 2 |
+| Esc | while typing a label: discard the change; with the icon bar open: close the bar; otherwise close the map | 1, 2 |
 
 M is the default of *Map* in *Settings -> Controls* (`keyShowMap`); a different binding works the same way. The map opens when you release the key. It does not open during a dialog or while a menu or the inventory is open. Alt/Option cannot be used for the map ([mouse cursor](mouse-cursor.md#controls)).
 
-Further controls (removing pins, zoom, scrolling) are defined when the phases are built.
+Zoom and scrolling are not planned yet.
 
 ## Settings
 
@@ -61,6 +74,10 @@ None yet.
 - Selling or losing the city map hides the city again unless you explored it yourself.
 - Saves with fog can still be loaded by OpenGothic builds without this feature; those builds ignore the fog, and saving there drops it.
 - With a map item, M may do nothing in situations where the hero cannot use items (for example while swimming), as in the original game.
-- Gothic I: unchanged; M only opens the world map item, as before.
+- Gothic I: unchanged; M only opens the world map item, as before. Pins work only on maps that show your position, so Gothic I and worlds without a map get no pins.
+- Saves with pins can still be loaded by OpenGothic builds without this feature; those builds ignore the pins, and saving there drops them.
+- At most 200 pins per world.
+- Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
+- Holding Backspace does not repeat; press it once per character.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry).

@@ -21,7 +21,7 @@ How the fork is built, run and developed, and why.
 | [decisions.md](tech/decisions.md) | Dated decision log |
 | [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data, commands, screenshots, flows, headless tick |
 | [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
-| [map.md](tech/map.md) | World map: map key flow, map view without an item, per-world map items, document view, fog of war (store, save entry, drawing) |
+| [map.md](tech/map.md) | World map: map key flow, map view without an item, per-world map items, document view, fog of war (store, save entry, drawing), own pins (store, save entry, mapping, UI) |
 
 ## Feature documentation (`features/`)
 

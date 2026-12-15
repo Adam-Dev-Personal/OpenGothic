@@ -66,7 +66,14 @@ class DebugProtocol final {
       int         minute = 0;
       int         day    = -1; // set_time, -1 = keep (next occurrence of hour:minute)
       int         slot   = -1; // load_save (0 = quick save)
-      int         index  = -1; // dialog_choose
+      int         index  = -1; // dialog_choose, remove_map_pin
+      float       x      = 0; // add_map_pin: world x / z
+      float       z      = 0;
+      int         type   = 0; // add_map_pin: MapPins::Type
+      std::string label;      // add_map_pin: valid UTF-8, at most MapPins::MaxLabel characters
+      float       u      = 0; // map_click: fraction of the first page from the left / top
+      float       v      = 0;
+      int         button = 1; // map_click: 0 none (move only), 1 left, 2 right
       };
 
     // Writable subset of the data, -1 = not in the patch.

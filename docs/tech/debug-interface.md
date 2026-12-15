@@ -172,6 +172,9 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | `fog` | object / null | fog of war of the current world ([map.md](map.md#fog-of-war-t2b)); `null` while no world is loaded |
 | `fog.cells` | int | explored 1000 × 1000 cells of the current world (`MapFog::count`) |
 | `fog.wholeMap` | bool | the hero carries a map of the whole current world, so the map shows no fog (`GameScript::ownsWholeMap`) |
+| `mapPins` | object / null | own map pins of the current world ([map.md](map.md#own-map-pins-t2c)); `null` while no world is loaded |
+| `mapPins.count` | int | pins in the current world (at most 200) |
+| `mapPins.pins[]` | `{index, type, label, x, z}` | in list order; `index` is what `remove_map_pin` takes, `type` one of `merchant`, `teacher`, `loot`, `quest`, `danger`, `note`, `x` / `z` world units rounded to int |
 | `questsActive` | int / null | running quests in the quest log |
 | `dialog` | object / null | only while a dialog runs |
 | `dialog.choices[]` | string | choice titles while the choice menu is shown, else empty (`DialogMenu::choiceTitle`) |
@@ -222,8 +225,11 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 | `open_document` | `item` | `in_world` | uses a readable item (map, letter, book); answers when the document is shown |
 | `dialog_skip` | | `dialog`, `video` | skips the spoken line (Esc); in `video` skips the video, e.g. the cutscene Xardas' dialog starts (`{skipped: "video"}`); disabled while the choices are shown |
 | `dialog_choose` | `index` | `dialog` | moves the selection with the Down key and confirms with Return, like the player; `{index, title}`; only while `data.dialog.choices` is not empty |
+| `add_map_pin` | `x`, `z` (numbers, world units as `data.player.position`), `type` (`merchant`, `teacher`, `loot`, `quest`, `danger`, `note`), `label` (optional, valid UTF-8, cut to 24 characters) | `in_world`, `document` | adds an own pin to the current world (T2c); `{count, pin: {index, type, label, x, z}}`; refused when the world has 200 pins |
+| `remove_map_pin` | `index` | `in_world`, `document` | removes the pin at `data.mapPins.pins[index]`; later pins move down; `{count, pin}` with the removed pin |
+| `map_click` | `u`, `v` (fractions of the first page, 0..1 on the page, -1..2 accepted), `button` (`left` default, `right`, `none` = move only) | `document` | a pointer event on the open map through the same code as the mouse (`DocumentMenu::pointerAt()`): left places or selects a pin and opens the picker, or picks a picker cell; right deletes a pin, closes the picker or closes the document; none hovers (tooltip). Only on maps with pins (`showPlayer` and world bounds). `{count, open, hover, selected, picker, editing, cells: [{id, u, v}]}`; `cells` are the picker cells (the six types, `label`, `delete`) in page fractions, so a second `map_click` can pick one. Typing a label needs the keyboard and is not covered |
 
-`disabledActions` follows the same checks: an action is listed when the current state is not in its `availableIn`, while loading, or when its own precondition fails (no hero, dead hero for `quick_save`, choices shown or not for the dialog actions).
+`disabledActions` follows the same checks: an action is listed when the current state is not in its `availableIn`, while loading, or when its own precondition fails (no hero, dead hero for `quick_save`, choices shown or not for the dialog actions, no game session for the pin actions, no map with pins open for `map_click`).
 
 ### setData
 
@@ -280,4 +286,4 @@ cmake --build build --target DebugInterfaceTests
 ctest --test-dir build --output-on-failure
 ```
 
-`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions, the `fog` data and document param), command parsing and validation for `navigate`, every action, `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).
+`tests/debuginterface/main.cpp` uses plain checks (no framework) and covers SHA-1 / base64 test vectors, the RFC 6455 accept-key example, frame encoding (RFC 6455 examples, masking, 7/16/64-bit lengths), decoding (byte-by-byte, fragmentation with interleaved ping, pong, close, protocol errors), `hello` / `state` / `result` JSON (incl. instance and capabilities), the manifest's consistency (actions, availability, flows referring to declared states and actions, the `fog` and `mapPins` data and document param), command parsing and validation for `navigate`, every action (incl. `add_map_pin`, `remove_map_pin`, `map_click`), `setData` and `screenshot`, save slot parsing, image scaling and UTF-8 sanitising. The target also compiles `common/game/mappins.cpp` and includes `common/ui/mapprojection.h`, both free of game and Tempest code: it tests the page to world mapping (Gothic II's negative world height, corners, round trips) and the pin store (limit of 200 per world, save and load through a test stream, truncated entries, label editing and clamping). The game-side behaviour is verified live against the hub (see the T4b PR). CI does not run it yet (needs owner approval).

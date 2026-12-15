@@ -3,8 +3,11 @@
 
 #include "debuginterface/jsondom.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,6 +15,8 @@
 #include "debuginterface/debugmanifest.h"
 #include "debuginterface/debugprotocol.h"
 #include "debuginterface/wscodec.h"
+#include "game/mappins.h"
+#include "ui/mapprojection.h"
 
 static int failures = 0;
 
@@ -357,6 +362,25 @@ static void testActions() {
   CHECK(!ac("dance", "null") && err.find("Unknown action") != std::string::npos);
   CHECK(!ac("heal", "5"));
 
+  // own map pins (T2c)
+  CHECK(ac("add_map_pin", R"({"x":1200.5,"z":-3400,"type":"merchant"})") && act.x == 1200.5f && act.z == -3400.f &&
+        act.type == int(MapPins::Type::Merchant) && act.label.empty());
+  CHECK(ac("add_map_pin", R"({"x":0,"z":0,"type":"note","label":"Händler am Hafen und noch viel mehr Text"})") &&
+        act.label == "H\xC3\xA4ndler am Hafen und noc" && MapPins::labelLength(act.label) == MapPins::MaxLabel);
+  CHECK(!ac("add_map_pin", R"({"x":0,"z":0,"type":"chest"})") && err.find("merchant") != std::string::npos);
+  CHECK(!ac("add_map_pin", R"({"x":0,"type":"note"})") && err.find("\"z\"") != std::string::npos);
+  CHECK(!ac("add_map_pin", R"({"x":"1","z":0,"type":"note"})"));
+  CHECK(!ac("add_map_pin", R"({"x":1e9,"z":0,"type":"note"})"));
+  CHECK(!ac("add_map_pin", R"({"x":0,"z":0,"type":"note","label":5})"));
+  CHECK(!ac("add_map_pin", R"({"x":0,"z":0,"type":"note","colour":"red"})") && err.find("colour") != std::string::npos);
+  CHECK(ac("remove_map_pin", R"({"index":3})") && act.index == 3);
+  CHECK(!ac("remove_map_pin", R"({"index":200})") && !ac("remove_map_pin", "{}"));
+  CHECK(ac("map_click", R"({"u":0.5,"v":0.25})") && act.u == 0.5f && act.v == 0.25f && act.button == 1);
+  CHECK(ac("map_click", R"({"u":0,"v":1,"button":"right"})") && act.button == 2);
+  CHECK(ac("map_click", R"({"u":1.2,"v":-0.1,"button":"none"})") && act.button == 0);
+  CHECK(!ac("map_click", R"({"u":3,"v":0})") && !ac("map_click", R"({"u":0.5})"));
+  CHECK(!ac("map_click", R"({"u":0.5,"v":0.5,"button":"middle"})"));
+
   CHECK(DebugProtocol::saveFile(0) == "save_slot_0.sav");
   CHECK(DebugProtocol::saveFile(7) == "save_slot_7.sav");
   CHECK(DebugProtocol::parseSlot("\"quick\"") == 0);
@@ -443,16 +467,17 @@ static void testManifest() {
     CHECK(states.count(j.GetString()) == 1);
 
   const auto states2 = DebugProtocol::actionStates(json);
-  CHECK(states2.size() == 14);
+  CHECK(states2.size() == 17);
   for(auto& [id, in] : states2)
     if(id == "close_inventory")
       CHECK(in.size() == 1 && in[0] == "inventory");
 
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 14);
+  CHECK(actions.size() == 17);
   std::set<std::string> actionSet(actions.begin(), actions.end());
   for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
-                 "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose"})
+                 "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
+                 "add_map_pin", "remove_map_pin", "map_click"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -495,6 +520,15 @@ static void testManifest() {
   CHECK(headless.IsObject() && isStr(headless["type"], "boolean") && headless["readOnly"].IsTrue());
   CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("cells"));
   CHECK(m["dataSchema"]["properties"]["fog"]["properties"].HasMember("wholeMap"));
+  auto& mapPins = m["dataSchema"]["properties"]["mapPins"];
+  CHECK(mapPins.IsObject() && mapPins["properties"].HasMember("count") && mapPins["properties"].HasMember("pins"));
+  CHECK(mapPins["properties"]["pins"]["items"]["properties"].HasMember("index"));
+  for(auto& [id, states] : states2) {
+    if(id == "add_map_pin" || id == "remove_map_pin")
+      CHECK(states == std::vector<std::string>({"in_world", "document"}));
+    if(id == "map_click")
+      CHECK(states == std::vector<std::string>({"document"}));
+    }
   for(auto& st : m["states"].GetArray())
     if(std::string(st["id"].GetString()) == "document")
       CHECK(st["params"]["properties"].HasMember("fog"));
@@ -511,6 +545,167 @@ static void testUtf8() {
   CHECK(DebugProtocol::validUtf8("\xC3") == "?");
   }
 
+static bool near(float a, float b, float eps = 0.5f) {
+  return std::fabs(a - b) <= eps;
+  }
+
+static void testMapProjection() {
+  using MapProjection::Rect;
+  // Gothic II NewWorld: Doc_SetLevelCoords(-28000, 50500, 95500, -42500) -> h is negative
+  const Rect world{-28000, 50500, 123500, -93000};
+  const Rect page{100, 50, 800, 600};
+  float px = 0, py = 0, wx = 0, wz = 0;
+
+  // corners: top-left of the page is (left, top), bottom-right is (right, bottom)
+  CHECK(MapProjection::worldToPage(page, world, -28000.f, 50500.f, px, py) && near(px, 100) && near(py, 50));
+  CHECK(MapProjection::worldToPage(page, world, 95500.f, -42500.f, px, py) && near(px, 900) && near(py, 650));
+  CHECK(MapProjection::pageToWorld(page, world, 100.f, 50.f, wx, wz) && near(wx, -28000) && near(wz, 50500));
+  CHECK(MapProjection::pageToWorld(page, world, 900.f, 650.f, wx, wz) && near(wx, 95500) && near(wz, -42500));
+  // larger z is further up the page
+  CHECK(MapProjection::worldToPage(page, world, 0.f, 0.f, px, py));
+  float px2 = 0, py2 = 0;
+  CHECK(MapProjection::worldToPage(page, world, 0.f, 1000.f, px2, py2) && py2 < py && near(px2, px));
+
+  // round trips
+  for(float x : {-27000.f, 0.f, 12345.f, 95000.f})
+    for(float z : {-42000.f, -1.f, 4321.f, 50000.f}) {
+      CHECK(MapProjection::worldToPage(page, world, x, z, px, py));
+      CHECK(MapProjection::pageToWorld(page, world, px, py, wx, wz) && near(wx, x, 1.f) && near(wz, z, 1.f));
+      }
+  CHECK(MapProjection::pageToWorld(page, world, 437.f, 211.f, wx, wz));
+  CHECK(MapProjection::worldToPage(page, world, wx, wz, px, py) && near(px, 437, 0.01f) && near(py, 211, 0.01f));
+
+  // positive height (Gothic I style) works the same way
+  const Rect up{0, 0, 1000, 2000};
+  CHECK(MapProjection::worldToPage(page, up, 500.f, 500.f, px, py) && near(px, 500) && near(py, 200));
+
+  // fractions, hit tests, empty bounds
+  MapProjection::fractionToPage(page, 0.5f, 0.25f, px, py);
+  CHECK(near(px, 500) && near(py, 200));
+  CHECK(MapProjection::inPage(page, 100.f, 50.f) && !MapProjection::inPage(page, 900.f, 300.f) &&
+        !MapProjection::inPage(page, 99.f, 300.f));
+  CHECK(MapProjection::inWorld(world, 0.f, 0.f) && MapProjection::inWorld(world, 95500.f, -42500.f));
+  CHECK(!MapProjection::inWorld(world, 0.f, 60000.f) && !MapProjection::inWorld(world, -30000.f, 0.f));
+  CHECK(!MapProjection::worldToPage(page, Rect{0, 0, 100, 0}, 1.f, 1.f, px, py));
+  CHECK(!MapProjection::pageToWorld(Rect{0, 0, 0, 10}, world, 1.f, 1.f, wx, wz));
+  }
+
+// Serialize-like stream: write(...) / read(...) of the types MapPins uses; reads past the end throw.
+struct TestStream {
+  std::string buf;
+  size_t      at = 0;
+
+  void raw(const void* p, size_t n) { buf.append(static_cast<const char*>(p), n); }
+  void get(void* p, size_t n) {
+    if(at + n > buf.size())
+      throw std::runtime_error("unable to read save-game file");
+    std::memcpy(p, buf.data() + at, n);
+    at += n;
+    }
+  void put(uint32_t v) { raw(&v, sizeof(v)); }
+  void put(float v) { raw(&v, sizeof(v)); }
+  void put(uint8_t v) { raw(&v, sizeof(v)); }
+  void put(const std::string& s) {
+    put(uint32_t(s.size()));
+    raw(s.data(), s.size());
+    }
+  void take(uint32_t& v) { get(&v, sizeof(v)); }
+  void take(float& v) { get(&v, sizeof(v)); }
+  void take(uint8_t& v) { get(&v, sizeof(v)); }
+  void take(std::string& s) {
+    uint32_t n = 0;
+    take(n);
+    if(at + n > buf.size())
+      throw std::runtime_error("unable to read save-game file");
+    s.assign(buf.data() + at, n);
+    at += n;
+    }
+  template<class... A>
+  void write(const A&... a) { (put(a), ...); }
+  template<class... A>
+  void read(A&... a) { (take(a), ...); }
+  };
+
+static void testMapPins() {
+  MapPins pins;
+  using T = MapPins::Type;
+
+  CHECK(std::string(MapPins::typeId(T::Merchant)) == "merchant" && std::string(MapPins::typeId(T::Note)) == "note");
+  T t = T::Note;
+  CHECK(MapPins::typeFromId("danger", t) && t == T::Danger);
+  CHECK(MapPins::typeFromId("loot", t) && t == T::Loot);
+  CHECK(!MapPins::typeFromId("chest", t));
+
+  const uint64_t r0 = pins.revision();
+  CHECK(pins.add("NewWorld.ZEN", {1000.f, -2000.f, T::Merchant, "Bosper"}) == 0);
+  CHECK(pins.add("newworld.zen", {5.f, 6.f, T::Quest, ""}) == 1);
+  CHECK(pins.add("oldworld.zen", {7.f, 8.f, T::Danger, "Orks"}) == 0);
+  CHECK(pins.revision() != r0);
+  CHECK(pins.count("NEWWORLD.ZEN") == 2 && pins.count("oldworld.zen") == 1 && pins.count("addonworld.zen") == 0);
+  CHECK(pins.add("", {0.f, 0.f, T::Note, ""}) == -1);
+  CHECK(pins.add("newworld.zen", {NAN, 0.f, T::Note, ""}) == -1);
+  CHECK(pins.setType("newworld.zen", 1, T::Teacher) && pins.pins("newworld.zen")[1].type == T::Teacher);
+  CHECK(pins.setLabel("newworld.zen", 1, "Lehrer") && pins.pins("newworld.zen")[1].label == "Lehrer");
+  CHECK(!pins.setType("newworld.zen", 2, T::Teacher) && !pins.remove("newworld.zen", 5));
+
+  // the limit per world
+  MapPins full;
+  for(size_t i = 0; i < MapPins::MaxPerWorld; ++i)
+    CHECK(full.add("newworld.zen", {float(i), 0.f, T::Note, ""}) == int(i));
+  CHECK(full.isFull("newworld.zen") && full.add("newworld.zen", {1.f, 1.f, T::Note, ""}) == -1);
+  CHECK(full.add("oldworld.zen", {1.f, 1.f, T::Note, ""}) == 0);
+  CHECK(full.remove("newworld.zen", 0) && !full.isFull("newworld.zen") && full.pins("newworld.zen")[0].x == 1.f);
+
+  // save / load round trip
+  TestStream s;
+  pins.save(s);
+  MapPins     loaded;
+  std::string err;
+  CHECK(loaded.load(s, err) && err.empty());
+  CHECK(loaded.count("newworld.zen") == 2 && loaded.count("oldworld.zen") == 1);
+  CHECK(loaded.pins("newworld.zen")[0].x == 1000.f && loaded.pins("newworld.zen")[0].z == -2000.f);
+  CHECK(loaded.pins("newworld.zen")[0].label == "Bosper" && loaded.pins("newworld.zen")[0].type == T::Merchant);
+  CHECK(loaded.pins("newworld.zen")[1].type == T::Teacher && loaded.pins("oldworld.zen")[0].label == "Orks");
+
+  // truncated entry: keeps what was read, reports the error
+  TestStream cut;
+  cut.buf = s.buf.substr(0, s.buf.size() - 3);
+  MapPins partial;
+  CHECK(!partial.load(cut, err) && !err.empty());
+  CHECK(partial.count("newworld.zen") + partial.count("oldworld.zen") == 2);
+
+  // unknown type values become notes
+  TestStream odd;
+  odd.write(uint32_t(1), std::string("newworld.zen"), uint32_t(1), 1.f, 2.f, uint8_t(42), std::string("x"));
+  MapPins oddPins;
+  CHECK(oddPins.load(odd, err) && oddPins.pins("newworld.zen")[0].type == T::Note);
+
+  // removing keeps the order of the others
+  CHECK(pins.remove("newworld.zen", 0) && pins.count("newworld.zen") == 1 && pins.pins("newworld.zen")[0].x == 5.f);
+
+  // label editing
+  std::string label;
+  CHECK(MapPins::appendLabelChar(label, U'H') && MapPins::appendLabelChar(label, 0xE4) &&
+        MapPins::appendLabelChar(label, U'n'));
+  CHECK(label == "H\xC3\xA4n" && MapPins::labelLength(label) == 3);
+  CHECK(MapPins::labelToCp1252(label) == "H\xE4n");
+  CHECK(!MapPins::appendLabelChar(label, U'!') && !MapPins::appendLabelChar(label, U'\n') &&
+        !MapPins::appendLabelChar(label, 0x20AC));
+  MapPins::popLabelChar(label);
+  MapPins::popLabelChar(label);
+  CHECK(label == "H");
+  MapPins::popLabelChar(label);
+  MapPins::popLabelChar(label);
+  CHECK(label.empty());
+  for(int i = 0; i < 30; ++i)
+    MapPins::appendLabelChar(label, U'\xDF');
+  CHECK(MapPins::labelLength(label) == MapPins::MaxLabel);
+  CHECK(MapPins::clampLabel(std::string(40, 'a')) == std::string(MapPins::MaxLabel, 'a'));
+  CHECK(MapPins::clampLabel("a\nb\xFF" "c") == "abc");
+  CHECK(MapPins::clampLabel("\xE2\x82\xAC") == "\xE2\x82\xAC");
+  CHECK(MapPins::labelToCp1252("\xE2\x82\xAC" "1") == "?1");
+  }
+
 int main() {
   testSha1Base64();
   testEncode();
@@ -525,6 +720,8 @@ int main() {
   testImage();
   testManifest();
   testUtf8();
+  testMapProjection();
+  testMapPins();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;
