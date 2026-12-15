@@ -7,7 +7,7 @@ Status: **planned** - decided, not started · **in progress** - being built · *
 | Feature | Status | Summary |
 | --- | --- | --- |
 | [Mouse cursor](mouse-cursor.md) | in progress (T1a and T1b done, custom cursor planned) | Usable mouse cursor in menus and UIs; hold Alt/Option to use it during play |
-| [World map](map.md) | in progress (phase 1 done: map view, fog of war) | Key M opens a map with your position, fog of war, own pins and markers |
+| [World map](map.md) | in progress (phases 1 and 2 done: map view, fog of war, own pins) | Key M opens a map with your position, fog of war, own pins and markers |
 | Custom Gothic-style cursor | planned (later) | Replaces the system arrow cursor; see [mouse-cursor.md](mouse-cursor.md#later) |
 
 Developer-only features (not part of player builds), such as the [debug interface](../tech/debug-interface.md), are documented in `docs/tech/`.

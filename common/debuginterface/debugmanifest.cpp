@@ -197,7 +197,16 @@ R"json("actions": [
  {"id": "dialog_choose", "label": "Choose dialog option", "availableIn": ["dialog"],
   "params": {"type": "object", "required": ["index"], "properties": {"index": {"type": "integer", "minimum": 0, "description": "Index into data.dialog.choices"}}},
   "docs": {"summary": "Selects a dialog choice with the arrow keys and confirms with Return, like the player. Only while the choices are shown. Result: `{index, title}`.",
-   "impactedBy": [{"ref": "data.dialog.choices", "effect": "Valid indices"}]}}
+   "impactedBy": [{"ref": "data.dialog.choices", "effect": "Valid indices"}]}},
+ {"id": "add_map_pin", "label": "Add map pin", "availableIn": ["in_world", "document"],
+  "params": {"type": "object", "required": ["x", "z", "type"], "properties": {"x": {"type": "number", "description": "World x (as data.player.position.x)"}, "z": {"type": "number", "description": "World z (as data.player.position.z)"}, "type": {"type": "string", "enum": ["merchant", "teacher", "loot", "quest", "danger", "note"]}, "label": {"type": "string", "description": "Optional, cut to 24 characters"}}},
+  "docs": {"summary": "Adds an own map pin to the current world (T2c), as a click on the map does. At most 200 pins per world; a full world is refused. Result: `{count, pin: {index, type, label, x, z}}`.", "impacts": [{"ref": "data.mapPins", "effect": "Pin appended"}]}},
+ {"id": "remove_map_pin", "label": "Remove map pin", "availableIn": ["in_world", "document"],
+  "params": {"type": "object", "required": ["index"], "properties": {"index": {"type": "integer", "minimum": 0, "maximum": 199, "description": "Index into data.mapPins.pins"}}},
+  "docs": {"summary": "Removes an own map pin of the current world; the pins after it move down by one. Result: `{count, pin}` with the removed pin.", "impactedBy": [{"ref": "data.mapPins.pins", "effect": "Valid indices"}], "impacts": [{"ref": "data.mapPins", "effect": "Pin removed"}]}},
+ {"id": "map_click", "label": "Click on the map", "availableIn": ["document"],
+  "params": {"type": "object", "required": ["u", "v"], "properties": {"u": {"type": "number", "minimum": -1, "maximum": 2, "description": "Fraction of the first page from the left (0..1 on the page)"}, "v": {"type": "number", "minimum": -1, "maximum": 2, "description": "Fraction of the first page from the top"}, "button": {"type": "string", "enum": ["left", "right", "none"], "default": "left", "description": "none = move the pointer only (hover)"}}},
+  "docs": {"summary": "Sends a pointer event to the open map document through the same code as the mouse: left places a pin or selects one (opens the icon picker), right deletes a pin or closes the picker or the document, none hovers (tooltip). Only on maps of the current world. Result: `{count, open, hover, selected, picker, editing, cells: [{id, u, v}]}`; `cells` are the picker cells (pin types, label, delete) in the same page fractions, so a second map_click can pick one."}}
 ],
 )json"
 R"json("flows": [
@@ -255,6 +264,9 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
  "fog": {"type": ["object", "null"], "readOnly": true, "description": "Fog of war of the current world (T2b)", "properties": {
    "cells": {"type": "integer", "readOnly": true, "description": "Explored 1000x1000 cells of the current world"},
    "wholeMap": {"type": "boolean", "readOnly": true, "description": "The hero carries a map of the whole world, so the map shows no fog"}}},
+ "mapPins": {"type": ["object", "null"], "readOnly": true, "description": "Own map pins of the current world (T2c)", "properties": {
+   "count": {"type": "integer", "readOnly": true, "description": "Pins in the current world (at most 200)"},
+   "pins": {"type": "array", "readOnly": true, "items": {"type": "object", "properties": {"index": {"type": "integer"}, "type": {"type": "string", "enum": ["merchant", "teacher", "loot", "quest", "danger", "note"]}, "label": {"type": "string"}, "x": {"type": "integer", "description": "World x, rounded"}, "z": {"type": "integer", "description": "World z, rounded"}}}}}},
  "questsActive": {"type": ["integer", "null"], "readOnly": true, "description": "Running quests in the quest log"},
  "dialog": {"type": ["object", "null"], "readOnly": true, "description": "Only while a dialog runs",
    "properties": {"choices": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Choice titles while the choice menu is shown, else empty"},

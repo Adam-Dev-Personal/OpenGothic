@@ -147,6 +147,21 @@ static std::string_view symbolName(World& world, size_t cls) {
   return sym == nullptr ? std::string_view() : std::string_view(sym->name());
   }
 
+static void mapPin(Writer& w, size_t index, const MapPins::Pin& p) {
+  w.StartObject();
+  key(w, "index");
+  w.Uint64(index);
+  key(w, "type");
+  str(w, MapPins::typeId(p.type));
+  key(w, "label");
+  str(w, p.label);
+  key(w, "x");
+  w.Int(int(std::lround(p.x)));
+  key(w, "z");
+  w.Int(int(std::lround(p.z)));
+  w.EndObject();
+  }
+
 DebugInterface::DebugInterface(const Ui& ui) : ui(ui) {
   if(!CommandLine::inst().isDebugInterfaceEnabled())
     return;
@@ -315,6 +330,10 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && ui.dialogs.isChoiceMenuShown();
     else if(id == "dialog_skip")
       on = on && !ui.dialogs.isChoiceMenuShown();
+    else if(id == "add_map_pin" || id == "remove_map_pin")
+      on = on && world != nullptr && g.gameSession() != nullptr;
+    else if(id == "map_click")
+      on = on && ui.document.hasPins();
     if(!on)
       ret.push_back(id);
     }
@@ -594,6 +613,84 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
   if(id == "dialog_skip" && ui.video.isActive()) {
     pressEscape(ui.video);
     return success(R"({"skipped":"video"})");
+    }
+
+  if(id == "add_map_pin" || id == "remove_map_pin") {
+    auto game = g.gameSession();
+    if(world == nullptr || game == nullptr)
+      return fail(what + "no game is running");
+    auto&        pins = game->mapPins();
+    const auto   name = world->name();
+    MapPins::Pin pin;
+    size_t       index = 0;
+    if(id == "add_map_pin") {
+      pin.x     = act.x;
+      pin.z     = act.z;
+      pin.type  = MapPins::Type(act.type);
+      pin.label = act.label;
+      if(pins.isFull(name))
+        return fail(what + "the map of " + std::string(name) + " already has " + std::to_string(MapPins::MaxPerWorld) +
+                    " pins (the limit); remove one first");
+      const int i = pins.add(name, pin);
+      if(i < 0)
+        return fail(what + "the pin was refused");
+      index = size_t(i);
+      pin   = pins.pins(name)[index];
+      }
+    else {
+      index = size_t(act.index);
+      if(index >= pins.count(name))
+        return fail(what + "index " + std::to_string(act.index) + " out of range, " + std::to_string(pins.count(name)) +
+                    " pins in " + std::string(name));
+      pin = pins.pins(name)[index];
+      pins.remove(name, index);
+      }
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(pins.count(name));
+    key(w, "pin");
+    mapPin(w, index, pin);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "map_click") {
+    if(!ui.document.hasPins())
+      return fail(what + "no map with pins is open; use open_map or open_document with a map of the current world");
+    const auto button = act.button == 0   ? Tempest::Event::ButtonNone
+                        : act.button == 2 ? Tempest::Event::ButtonRight
+                                          : Tempest::Event::ButtonLeft;
+    ui.document.pointerAt(act.u, act.v, button);
+    const auto st   = ui.document.pinUiState();
+    auto       game = g.gameSession();
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(game != nullptr && world != nullptr ? game->mapPins().count(world->name()) : 0);
+    key(w, "open");
+    w.Bool(ui.document.isActive());
+    key(w, "hover");
+    w.Int(st.hover);
+    key(w, "selected");
+    w.Int(st.selected);
+    key(w, "picker");
+    w.Bool(st.picker);
+    key(w, "editing");
+    w.Bool(st.editing);
+    key(w, "cells");
+    w.StartArray();
+    for(auto& [cid, uv] : st.cells) {
+      w.StartObject();
+      key(w, "id");
+      str(w, cid);
+      key(w, "u");
+      w.Double(double(uv.x));
+      key(w, "v");
+      w.Double(double(uv.y));
+      w.EndObject();
+      }
+    w.EndArray();
+    w.EndObject();
+    return success(sb.GetString());
     }
 
   // everything below needs the hero
@@ -1218,6 +1315,23 @@ auto DebugInterface::buildData() -> std::string {
     w.Uint64(g.gameSession()->mapFog().count(world->name()));
     key(w, "wholeMap");
     w.Bool(player != nullptr && world->script().ownsWholeMap(*player, nullptr));
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "mapPins");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    auto& list = g.gameSession()->mapPins().pins(world->name());
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(list.size());
+    key(w, "pins");
+    w.StartArray();
+    for(size_t i = 0; i < list.size(); ++i)
+      mapPin(w, i, list[i]);
+    w.EndArray();
     w.EndObject();
     }
   else {

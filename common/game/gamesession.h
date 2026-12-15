@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "gametime.h"
 #include "mapfog.h"
+#include "mappins.h"
 
 class World;
 class WorldView;
@@ -73,7 +74,9 @@ class GameSession final {
     bool         isNpcInDialog(const Npc& npc) const;
     bool         isInDialog() const;
 
-    const MapFog& mapFog() const { return fog; }
+    const MapFog&  mapFog() const { return fog; }
+    MapPins&       mapPins() { return pins; }
+    const MapPins& mapPins() const { return pins; }
 
   private:
     struct ChWorld {
@@ -106,6 +109,7 @@ class GameSession final {
 
     std::vector<WorldStateStorage> visitedWorlds;
     MapFog                         fog;
+    MapPins                        pins;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;
