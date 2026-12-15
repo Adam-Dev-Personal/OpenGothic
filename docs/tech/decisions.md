@@ -118,6 +118,8 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - [debug-interface.md](debug-interface.md). The cursor action and setting are added after T1a is merged.
 
+*Amended 2026-12-15 (dev-lead):* the option defaults to OFF for every build type; dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON`. Reason: CI and `linux/debian/rules` build `RelWithDebInfo`, and CI changes need owner approval. See [D-009](#d-009-debug-interface-state-derivation-and-snapshot-rules).
+
 ## D-009 Debug interface state derivation and snapshot rules
 
 - Date: 2026-12-15
@@ -128,4 +130,4 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Decision** - One state per frame by fixed precedence: `loading` > `video` > `chapter` > `console` > `main_menu` > `document` > `inventory` > `dialog` > `paused` > `in_world` > `boot`. The menu family (`main`/`status`/`log`) comes from the open menu's close key, without new accessors in `common/ui`. State changes are sent at once; data at most every 100 ms and only when changed. While loading or saving, the snapshot leaves world and player out. The product sends an explicit empty `capabilities` list until T4b. Strings are sanitised to valid UTF-8.
 
-**Consequences** - [debug-interface.md](debug-interface.md). Script sub-menus (settings, save, load) are reported as `main` until T4b adds a `MenuRoot` accessor. Because CI and `linux/debian/rules` build `RelWithDebInfo`, their artifacts include the interface; fork releases must be configured as `Release` or with `-DOPENGOTHIC_DEBUG_INTERFACE=OFF`.
+**Consequences** - [debug-interface.md](debug-interface.md). Script sub-menus (settings, save, load) are reported as `main` until T4b adds a `MenuRoot` accessor. Because CI and `linux/debian/rules` build `RelWithDebInfo`, the build option defaults to OFF everywhere and dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON` (dev-lead, 2026-12-15), so CI and package artifacts never contain the interface.

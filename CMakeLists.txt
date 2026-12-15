@@ -77,16 +77,11 @@ endif()
 file(GLOB_RECURSE OPENGOTHIC_SOURCES "common/*.h" "common/*.cpp")
 file(GLOB_RECURSE SPACER_SOURCES "spacer/*.h" "spacer/*.cpp")
 
-# debug interface for the Warfish debug-hub: dev builds only, see docs/tech/debug-interface.md
-if(CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
-  set(OPENGOTHIC_DEBUG_INTERFACE_DEFAULT ON)
-else()
-  set(OPENGOTHIC_DEBUG_INTERFACE_DEFAULT OFF)
-endif()
-option(OPENGOTHIC_DEBUG_INTERFACE "Connect dev builds to the Warfish debug-hub" ${OPENGOTHIC_DEBUG_INTERFACE_DEFAULT})
+# debug interface for the Warfish debug-hub: dev builds opt in, see docs/tech/debug-interface.md
+option(OPENGOTHIC_DEBUG_INTERFACE "Connect dev builds to the Warfish debug-hub" OFF)
 option(OPENGOTHIC_DEBUG_INTERFACE_TESTS "Build the debug-interface unit tests" OFF)
 message(STATUS "OpenGothic debug interface: ${OPENGOTHIC_DEBUG_INTERFACE}")
-if(OPENGOTHIC_DEBUG_INTERFACE AND NOT CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
+if(OPENGOTHIC_DEBUG_INTERFACE AND CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
   message(WARNING "OPENGOTHIC_DEBUG_INTERFACE is ON for build type '${CMAKE_BUILD_TYPE}'; release builds must not contain it")
 endif()
 

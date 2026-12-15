@@ -30,9 +30,11 @@ git submodule update --init --recursive
 ## Configure and build
 
 ```sh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENGOTHIC_DEBUG_INTERFACE=ON
 cmake --build build --target Gothic2Notr
 ```
+
+`-DOPENGOTHIC_DEBUG_INTERFACE=ON` compiles in the debug-hub connection for tools and agents ([debug-interface.md](debug-interface.md)). It is OFF by default, so builds without the flag (CI, packaging, releases) do not contain it.
 
 The binary is `build/opengothic/Gothic2Notr`. Do not start it directly; start it with [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh), which uses the dev game data and dev saves:
 

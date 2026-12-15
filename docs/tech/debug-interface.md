@@ -18,21 +18,19 @@ Decisions: [D-006](decisions.md#d-006-debug-interface-for-tools-and-agents), [D-
 
 | Switch | Effect |
 | --- | --- |
-| CMake `OPENGOTHIC_DEBUG_INTERFACE` | Default **ON** for `Debug` and `RelWithDebInfo`, **OFF** for `Release`, `MinSizeRel` and an empty build type (multi-config generators). When OFF, `common/debuginterface/` is not compiled, the define is absent and every hook compiles away. |
+| CMake `OPENGOTHIC_DEBUG_INTERFACE` | Default **OFF** for every build type; dev builds opt in with `-DOPENGOTHIC_DEBUG_INTERFACE=ON`. When OFF, `common/debuginterface/` is not compiled, the define is absent and every hook compiles away. |
 | CMake `OPENGOTHIC_DEBUG_INTERFACE_TESTS` | Default OFF. Builds the `DebugInterfaceTests` executable and registers it with CTest. |
 | `-no-debug-interface` | Command-line flag (only in builds with the option ON): no network thread, no connection attempts. |
 | `WARFISH_DEV_PORT` | Hub port (default 7430). The host is always `127.0.0.1`. |
 
-The option is a CMake cache variable: its default is taken from `CMAKE_BUILD_TYPE` on the first configure of a build directory. Use a separate build directory per build type, or pass `-DOPENGOTHIC_DEBUG_INTERFACE=OFF` explicitly. Configure prints `OpenGothic debug interface: ON|OFF` and warns when the option is ON for a non-dev build type.
-
-> **Note:** upstream's CI workflow and `linux/debian/rules` build `RelWithDebInfo`, so their artifacts would contain the interface. Published fork releases must be built as `Release` or with `-DOPENGOTHIC_DEBUG_INTERFACE=OFF`.
+The default is OFF everywhere because upstream's CI workflow and `linux/debian/rules` build `RelWithDebInfo`: a build-type based default would put the interface into their artifacts. The option is a CMake cache variable, so it stays ON in a build directory once set; pass `-DOPENGOTHIC_DEBUG_INTERFACE=OFF` (or use a fresh directory) to remove it. Configure prints `OpenGothic debug interface: ON|OFF` and warns when the option is ON for a `Release` or `MinSizeRel` build.
 
 To check a build: `nm -C build/opengothic/Gothic2Notr | grep DebugInterface` lists symbols only when the interface is compiled in.
 
 ## How to run with the hub
 
 1. Start the debug-hub (it is part of `warfish-studio-dev-mcp`; a Claude session with the Warfish MCP server usually runs it).
-2. Build with the option ON (any `RelWithDebInfo` build) and start the game through the dev launcher:
+2. Build with the option ON (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENGOTHIC_DEBUG_INTERFACE=ON`, see [building.md](building.md)) and start the game through the dev launcher:
 
    ```sh
    OG_BIN="$PWD/build/opengothic/Gothic2Notr" tools/dev/run-dev.sh -window            # main menu
@@ -179,7 +177,7 @@ Example: start the game with `-nomenu`, then `get_product` shows `currentState: 
 ## Tests
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENGOTHIC_DEBUG_INTERFACE_TESTS=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENGOTHIC_DEBUG_INTERFACE=ON -DOPENGOTHIC_DEBUG_INTERFACE_TESTS=ON
 cmake --build build --target DebugInterfaceTests
 ctest --test-dir build --output-on-failure
 ```
