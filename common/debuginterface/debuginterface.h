@@ -108,6 +108,7 @@ class DebugInterface final {
 
     std::string                      loadingWorld, loadingSave;
     bool                             documentIsMap = false;
+    bool                             documentFog   = false;
 
     std::string                      nearestName;
     Tempest::Vec3                    nearestPos;

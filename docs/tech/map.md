@@ -1,18 +1,18 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry).
 
 | Part | Status |
 | --- | --- |
 | T2a: map key opens the current world's map (no item needed) | done (this page) |
-| T2b: fog of war, visited areas in the save game | planned |
+| T2b: fog of war, visited areas in the save game | done (this page) |
 
 ## Map key flow
 
 `PlayerControl::onKeyReleased()` handles `KeyCodec::Map` (Gothic.ini `keyShowMap`, default M) on key **release**:
 
-1. `GameScript::playerHotKeyScreenMap()` runs the script hotkey `player_hotkey_screen_map` (Gothic I: `playerHotKeyScreenMap_G1`). If it returns a map item (`> 0`) that the hero carries, the engine uses that item as before: the hero plays the map animation and the item's use function shows the map (**item view**). Unchanged.
-2. Otherwise, and only when no dialog is running (`Gothic::isInDialog()`), `GameScript::playerWorldMap()` opens the **map view** of the current world without an item.
+1. `GameScript::playerHotKeyScreenMap()` runs the script hotkey `player_hotkey_screen_map` (Gothic I: `playerHotKeyScreenMap_G1`). If it returns a map item (`> 0`) that the hero carries, the engine uses that item as before: the hero plays the map animation and the item's use function shows the map (**item view**). In a Gothic II world with a map view (table below) the script is only asked when the hero carries a map of the **whole** world (`GameScript::ownsWholeMap()`); otherwise the function returns `-1` without running the script (T2b), so carrying only the city map or maps of other worlds leads to step 2.
+2. Otherwise, and only when no dialog is running (`Gothic::isInDialog()`), `GameScript::playerWorldMap()` opens the **map view** of the current world without an item, with fog of war.
 
 The key only reaches `PlayerControl` when no UI consumed it: menus, inventory and the document view take the key first (`MainWindow::keyDownEvent()` / `keyUpEvent()`), so the map cannot open over them. Dialogs ignore M, hence the explicit dialog check.
 
@@ -26,13 +26,13 @@ Opening on release and closing on press keeps one press from doing both: the pre
 2. Initialises a temporary `zenkit::IItem` from that instance (`vm.init_instance`) to read its use function (`on_state[0]`). `init_instance` binds the instance symbol to the temporary item, so the previous binding is restored right after.
 3. Runs the use function with `self` = hero inside `Gothic::captureDocument()`. While a capture is active, `Gothic::doc_show()` (the `Doc_Show` external) moves the document into the capture instead of emitting `onShowDocument`. Everything else (`Doc_CreateMap`, `Doc_SetPage`, `Doc_SetLevel`, `Doc_SetLevelCoords`) runs as usual, so texture and world coordinates come from the game's own scripts.
 4. Restores the script variable `PlayerMapInstance`: the G2 use functions call `B_SetPlayerMap(<item>)` when `self` is the player, and `player_hotkey_screen_map` prefers that remembered map. Without the restore, opening the map view would change which map item the hotkey picks later, and the value would end up in the save game.
-5. Accepts the result only if `Doc_SetLevel` matched the current world (`showPlayer`) and the coordinates are non-empty; then sets `DocumentMenu::Show::mapView` and emits `Gothic::onShowDocument`, the same signal script documents use.
+5. Accepts the result only if `Doc_SetLevel` matched the current world (`showPlayer`) and the coordinates are non-empty; then sets `DocumentMenu::Show::mapView`, the fog flag and the revealed regions of partial maps ([fog of war](#fog-of-war-t2b)) and emits `Gothic::onShowDocument`, the same signal script documents use.
 
 No item is created in the world or the inventory, nothing is consumed, no animation starts and no interaction is set. If anything does not match (unknown world, missing instance or use function, mod scripts that do not call `Doc_Show`), the key does nothing.
 
 ### Map items per world (Gothic II NotR)
 
-The most complete map of each world, read from `GOTHIC.DAT` (symbol table and use functions):
+The most complete map of each world, read from `GOTHIC.DAT` (symbol table and use functions). It is the first entry per world in the table `worldMapItems` in `gamescript.cpp`:
 
 | World (`World::name()`) | Map item | Texture | `Doc_SetLevelCoords` (left, top, right, bottom) |
 | --- | --- | --- | --- |
@@ -41,9 +41,9 @@ The most complete map of each world, read from `GOTHIC.DAT` (symbol table and us
 | `addonworld.zen` (Jharkendar) | `ItWr_Map_AddonWorld` | `Map_AddonWorld.tga` | -47783, 36300, 43949, -32300 |
 | `dragonisland.zen` (Irdorath) | none | | |
 
-Partial maps not used as background: Khorinis `ItWr_Map_NewWorld_City`, `_Ornaments_Addon`, `_Dexter`, `ItWr_Map_Shrine_MIS`, `ItWr_Map_Caves_MIS`, `ItWr_Map_OrcElite_MIS`, `ItWr_ShatteredGolem_MIS`; Valley of Mines `ItWr_Map_OldWorld_Oremines_MIS`; Jharkendar `ItWr_Addon_TreasureMap`. These are the same per-world lists the scripts' `B_GetBestPlayerMap` and `player_hotkey_screen_map` use; T2b can use them to decide whether the hero owns a map of the current world.
+Other map items of the same worlds are not used as background. They are the same per-world lists the scripts' `B_GetBestPlayerMap` and `player_hotkey_screen_map` use; T2b uses them to decide what the hero's maps reveal (see [map items and the fog](#map-items-and-the-fog)).
 
-The texture and coordinates are listed for reference only; the engine reads them from the scripts at run time, so mods that change a map's use function are followed automatically.
+The texture and coordinates of the map view are read from the scripts at run time, so mods that change a map's use function are followed automatically. The regions of partial maps are a fixed table (below), because running a use function can have side effects (log entries, `_ONETIME` flags).
 
 ## Document view (`DocumentMenu`)
 
@@ -51,6 +51,8 @@ The texture and coordinates are listed for reference only; the engine reads them
 | --- | --- |
 | `Show::showPlayer`, `Show::wbounds` | set by `Doc_SetLevel` / `Doc_SetLevelCoords`; the hero arrow is drawn when `showPlayer` is set |
 | `Show::mapView` | the document is the map view opened by the map key, not by an item or script |
+| `Show::fog`, `Show::fogRegions` | map view only: cover unexplored cells with fog; world rectangles of partial maps shown despite the fog |
+| `drawFog()`, `updateFog()` | draw the fog texture on one page rectangle; rebuild it when the fog store changed |
 | `drawPlayer()` | draws the hero arrow on one page rectangle from position and rotation; overlays such as fog are drawn per page before it |
 | `close()` | for item and script documents ends the hero's map/reading interaction (`setInteraction(nullptr)`); the map view set none and skips it |
 
@@ -60,10 +62,64 @@ Closing: Esc, the Inventory action and the Map action on key press; right mouse 
 
 ## Debug interface
 
-The view is shown through `Gothic::onShowDocument`, so the debug interface reports state `document` with `kind: map` (`DebugProtocol::isMapBounds`: non-zero width and height, which also holds for the negative `wbounds.h` of G2 maps). The `open_map` action follows the map key: the hero's map item if the script picks one, otherwise `GameScript::playerWorldMap()` ([debug-interface.md](debug-interface.md)). T2b adds a `fog` param.
+The view is shown through `Gothic::onShowDocument`, so the debug interface reports state `document` with `kind: map` (`DebugProtocol::isMapBounds`: non-zero width and height, which also holds for the negative `wbounds.h` of G2 maps) and `fog` (true for the map view with fog). The `open_map` action follows the map key: the hero's map item if the script picks one, otherwise `GameScript::playerWorldMap()`. `data.fog` reports the explored cells of the current world and whether the hero carries a map of the whole world ([debug-interface.md](debug-interface.md)).
 
-## For T2b (fog of war)
+## Fog of war (T2b)
 
-- Add a `fog` flag next to `mapView` in `DocumentMenu::Show`; set it in `GameScript::playerWorldMap()` when the hero owns no map of the current world.
-- Draw the fog per page in `DocumentMenu::paintEvent()` before `drawPlayer()`, using `wbounds` to map world to page coordinates.
-- Visited areas need save-game storage; nothing is stored in T2a.
+### Store (`MapFog`)
+
+`common/game/mapfog.{h,cpp}`, owned by `GameSession` (`GameSession::mapFog()`):
+
+- The world is split into square cells of `MapFog::CellSize` = 1000 world units (10 m) on the x/z plane; cell `(cx, cz)` = `floor(x / 1000)`, `floor(z / 1000)`.
+- Explored cells are kept per world name (lower case, e.g. `newworld.zen`) as a sparse set of packed `(cx, cz)` pairs. Entries of all visited worlds are kept, so each world has its own fog.
+- `reveal(world, pos, radius)` adds the cells within a disc of `radius` cells around a position (`dx² + dz² <= r² + r`; for `RevealRadius` = 4 that is 69 cells, about 40 m around the hero). `revision()` changes whenever a cell is added, so the view knows when to rebuild.
+
+### Update rule
+
+`GameSession::tick()` calls `updateMapFog()` with the game-time step. Every `FogUpdatePeriod` = 1000 ms of game time (also right after a new game or a load) it reveals the cells around the hero in the current world. Adding a cell that is already explored is a no-op, so standing still costs a few hash lookups per second. Teleports and level changes are picked up at the next update.
+
+### Save entry `game/mapfog`
+
+Written at the end of `GameSession::save()`, after `game/daedalus`, in host byte order like every other entry (little-endian on all supported platforms), using types `Serialize` already supports:
+
+| Field | Type |
+| --- | --- |
+| world count | `uint32` |
+| per world: name | `std::string` (as `Serialize` writes strings: `uint32` length, bytes) |
+| per world: cell count | `uint32` |
+| per world, per cell: `cx`, `cz` | `int32`, `int32` |
+
+On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mapfog"))`; a missing or empty entry (saves of older builds) leaves the fog empty. A truncated entry keeps the cells read so far and logs `mapfog: ...`; it never fails the load. `Serialize::Version` is unchanged: the reader looks entries up by name, so builds without T2b (upstream OpenGothic included) ignore the entry. Verified with a T2b save loaded by the T2a build (fork commit `d1446dd0`), see the T2b PR.
+
+### Map items and the fog
+
+`GameScript::ownsWholeMap(hero, regions)` walks the table `worldMapItems` (`gamescript.cpp`) for the current world:
+
+- A map item that shows the whole world means no fog: the map key opens the item (item view, as in the original game).
+- A partial map adds its region to `Show::fogRegions`; cells whose centre lies in one of them are drawn as explored. Regions are not written into the store, so selling the map hides the area again unless it was visited.
+- Worlds not in the table (Irdorath, mods) have no map view and no fog; unknown items reveal nothing.
+
+Regions come from each item's use function (`Doc_SetLevelCoords` in `GOTHIC.DAT`). Most mission maps use the full world's coordinates with their own texture (the world map with marks), so they count as maps of the whole world:
+
+| World | Item | Texture | Region (left, top, right, bottom) | Effect |
+| --- | --- | --- | --- | --- |
+| `newworld.zen` | `ItWr_Map_NewWorld` | `Map_NewWorld.tga` | -28000, 50500, 95500, -42500 | whole world |
+| `newworld.zen` | `ItWr_Map_NewWorld_Ornaments_Addon` | `Map_NewWorld_Ornaments.tga` | same | whole world |
+| `newworld.zen` | `ItWr_Map_NewWorld_Dexter` | `Map_NewWorld_Dexter.tga` | same | whole world |
+| `newworld.zen` | `ItWr_Map_Shrine_MIS` | `Map_NewWorld_Shrine.tga` | same | whole world |
+| `newworld.zen` | `ItWr_Map_Caves_MIS` | `Map_NewWorld_Caves.tga` | same | whole world |
+| `newworld.zen` | `ItWr_Map_OrcElite_MIS` | `Map_NewWorld_Orcelite.tga` | same | whole world |
+| `newworld.zen` | `ItWr_ShatteredGolem_MIS` | `Map_NewWorld_ShatteredGolem.tga` | same | whole world |
+| `newworld.zen` | `ItWr_Map_NewWorld_City` | `Map_NewWorld_City.tga` | -6900, 11800, 21600, -9400 | city region only |
+| `oldworld.zen` | `ItWr_Map_OldWorld` | `Map_OldWorld.tga` | -78500, 47500, 54000, -53000 | whole world |
+| `oldworld.zen` | `ItWr_Map_OldWorld_Oremines_MIS` | `Map_OldWorld_Oremines.tga` | same | whole world |
+| `addonworld.zen` | `ItWr_Map_AddonWorld` | `Map_AddonWorld.tga` | -47783, 36300, 43949, -32300 | whole world |
+| `addonworld.zen` | `ItWr_Addon_TreasureMap` | `Map_AddonWorld_Treasures.tga` | same | whole world |
+
+### Drawing
+
+`DocumentMenu::paintEvent()` calls `drawFog()` per page, after the page's background and text and before `drawPlayer()`, when `mapView && fog` is set:
+
+- `updateFog()` builds a small RGBA texture with one texel per cell that intersects `wbounds` (about 124 × 93 for Khorinis), oriented like the page (rows follow `wbounds.h`, which is negative in G2). It only runs when the document was shown again or `MapFog::revision()` changed, so there is no per-pixel work per frame.
+- Explored cells and cells in a partial map region are transparent. Unexplored cells are dark parchment (RGB 41, 31, 20) with alpha up to 0.88; cells next to explored ones get less alpha, and bilinear sampling of the stretched texture blurs the cell edges, so the border fades over about two cells.
+- The texture is drawn as one rectangle over the page with texel coordinates computed from `wbounds`, so the grid is clipped exactly to the page.

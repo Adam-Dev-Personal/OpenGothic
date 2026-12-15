@@ -150,6 +150,8 @@ class GameScript final {
     int  playerHotKeyScreenMap_G1(Npc& pl);
     int  playerHotKeyScreenMap(Npc& pl);
     bool playerWorldMap(Npc& pl);
+    bool hasMapView() const;
+    bool ownsWholeMap(const Npc& pl, std::vector<Tempest::Rect>* regions);
     void playerHotLamePotion(Npc& pl);
     void playerHotLameHeal(Npc& pl);
 

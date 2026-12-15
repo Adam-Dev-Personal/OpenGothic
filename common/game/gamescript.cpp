@@ -1245,6 +1245,11 @@ int GameScript::playerHotKeyScreenMap_G1(Npc& pl) {
   }
 
 int GameScript::playerHotKeyScreenMap(Npc& pl) {
+  // without a map of the whole world the map key opens the map view with fog of war, even when the hero
+  // carries maps of other worlds or the city map (playerWorldMap)
+  if(hasMapView() && !ownsWholeMap(pl, nullptr))
+    return -1;
+
   auto fn   = vm.find_symbol_by_name("player_hotkey_screen_map");
   if(fn==nullptr) {
     if(owner.version().game==1)
@@ -1259,17 +1264,59 @@ int GameScript::playerHotKeyScreenMap(Npc& pl) {
   return map;
   }
 
-bool GameScript::playerWorldMap(Npc& pl) {
-  static const std::pair<std::string_view,std::string_view> maps[] = {
-    {"newworld.zen",   "ItWr_Map_NewWorld"  },
-    {"oldworld.zen",   "ItWr_Map_OldWorld"  },
-    {"addonworld.zen", "ItWr_Map_AddonWorld"},
+// Gothic II map items per world, from their use functions (Doc_SetLevelCoords: left, top, right, bottom).
+// Most mission maps are the whole world with marks; only the city map covers a smaller region.
+// The first entry of each world is the map the map view shows.
+static const struct {
+  std::string_view world, item;
+  bool             whole;
+  int32_t          left, top, right, bottom;
+  } worldMapItems[] = {
+    {"newworld.zen",   "ItWr_Map_NewWorld",                 true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_NewWorld_Ornaments_Addon", true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_NewWorld_Dexter",          true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_Shrine_MIS",               true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_Caves_MIS",                true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_OrcElite_MIS",             true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_ShatteredGolem_MIS",           true,  0, 0, 0, 0},
+    {"newworld.zen",   "ItWr_Map_NewWorld_City",            false, -6900, 11800, 21600, -9400},
+    {"oldworld.zen",   "ItWr_Map_OldWorld",                 true,  0, 0, 0, 0},
+    {"oldworld.zen",   "ItWr_Map_OldWorld_Oremines_MIS",    true,  0, 0, 0, 0},
+    {"addonworld.zen", "ItWr_Map_AddonWorld",               true,  0, 0, 0, 0},
+    {"addonworld.zen", "ItWr_Addon_TreasureMap",            true,  0, 0, 0, 0},
     };
+
+bool GameScript::hasMapView() const {
   if(owner.version().game != 2 || owner.world() == nullptr)
     return false;
+  const auto name = owner.world()->name();
+  return std::any_of(std::begin(worldMapItems),std::end(worldMapItems),[&](auto& m){ return m.world==name; });
+  }
 
-  auto it  = std::find_if(std::begin(maps),std::end(maps),[&](auto& m){ return m.first==owner.world()->name(); });
-  auto sym = it != std::end(maps) ? vm.find_symbol_by_name(it->second) : nullptr;
+bool GameScript::ownsWholeMap(const Npc& pl, std::vector<Tempest::Rect>* regions) {
+  if(owner.version().game != 2 || owner.world() == nullptr)
+    return false;
+  const auto name = owner.world()->name();
+  for(auto& m:worldMapItems) {
+    if(m.world != name)
+      continue;
+    auto sym = vm.find_symbol_by_name(m.item);
+    if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE || pl.itemCount(sym->index()) == 0)
+      continue;
+    if(m.whole)
+      return true;
+    if(regions != nullptr)
+      regions->emplace_back(m.left, m.top, m.right - m.left, m.bottom - m.top);
+    }
+  return false;
+  }
+
+bool GameScript::playerWorldMap(Npc& pl) {
+  if(!hasMapView())
+    return false;
+
+  auto it  = std::find_if(std::begin(worldMapItems),std::end(worldMapItems),[&](auto& m){ return m.world==owner.world()->name(); });
+  auto sym = vm.find_symbol_by_name(it->item);
   if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE)
     return false;
 
@@ -1291,6 +1338,9 @@ bool GameScript::playerWorldMap(Npc& pl) {
   if(!doc || !doc->showPlayer || doc->wbounds.w == 0 || doc->wbounds.h == 0)
     return false;
   doc->mapView = true;
+  doc->fog     = !ownsWholeMap(pl, &doc->fogRegions);
+  if(!doc->fog)
+    doc->fogRegions.clear();
   Gothic::inst().onShowDocument(*doc);
   return true;
   }

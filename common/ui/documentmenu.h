@@ -35,6 +35,8 @@ class DocumentMenu : public Tempest::Widget {
       bool              showPlayer=false;
       Tempest::Rect     wbounds;
       bool              mapView   =false;
+      bool              fog       =false;
+      std::vector<Tempest::Rect> fogRegions; // world x/z rectangles shown despite the fog (partial map items)
       };
 
     void show(const Show& doc);
@@ -51,10 +53,17 @@ class DocumentMenu : public Tempest::Widget {
 
   private:
     void drawPlayer(Tempest::Painter& p, const Tempest::Rect& page);
+    void drawFog   (Tempest::Painter& p, const Tempest::Rect& page);
+    void updateFog ();
 
     DocumentMenu::Show        document;
     const KeyCodec&           keycodec;
     const Tempest::Texture2d* cursor = nullptr;
     bool                      active = false;
+
+    Tempest::Texture2d        fogTex;
+    float                     fogUv[4] = {}; // page edges in texels of fogTex: left, top, right, bottom
+    uint64_t                  fogRevision = 0;
+    bool                      fogValid    = false;
   };
 

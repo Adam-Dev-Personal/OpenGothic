@@ -1,8 +1,14 @@
 #include "documentmenu.h"
 #include "safearea.h"
 
+#include <Tempest/Brush>
+#include <Tempest/Pixmap>
+
+#include "game/gamesession.h"
+#include "game/mapfog.h"
 #include "world/objects/interactive.h"
 #include "world/objects/npc.h"
+#include "world/world.h"
 #include "utils/gthfont.h"
 #include "utils/keycodec.h"
 #include "gothic.h"
@@ -18,6 +24,7 @@ DocumentMenu::DocumentMenu(const KeyCodec& key)
 void DocumentMenu::show(const DocumentMenu::Show &doc) {
   document = doc;
   active   = true;
+  fogValid = false;
   update();
   }
 
@@ -110,6 +117,8 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
                   h - mgr.yMargin(),
                   i.text, Tempest::AlignLeft);
 
+    if(document.mapView && document.fog)
+      drawFog(p, Rect(x, y, w, h));
     drawPlayer(p, Rect(x, y, w, h));
     x+=w;
     }
@@ -133,4 +142,83 @@ void DocumentMenu::drawPlayer(Painter& p, const Rect& page) {
   p.rotate(-pl->rotation() - 90);
   p.drawRect(-cursor->w() / 2, -cursor->h() / 2, cursor->w(), cursor->h());
   p.popState();
+  }
+
+void DocumentMenu::updateFog() {
+  auto game  = Gothic::inst().gameSession();
+  auto world = Gothic::inst().world();
+  if(game == nullptr || world == nullptr)
+    return;
+  auto& fog = game->mapFog();
+  if(fogValid && fogRevision == fog.revision())
+    return;
+
+  // one texel per fog cell, oriented like the page; bilinear sampling softens the edges
+  const auto&   wb = document.wbounds;
+  const int32_t x0 = MapFog::cellOf(float(std::min(wb.x, wb.x + wb.w)));
+  const int32_t x1 = MapFog::cellOf(float(std::max(wb.x, wb.x + wb.w)));
+  const int32_t z0 = MapFog::cellOf(float(std::min(wb.y, wb.y + wb.h)));
+  const int32_t z1 = MapFog::cellOf(float(std::max(wb.y, wb.y + wb.h)));
+  const int32_t nx = x1 - x0 + 1;
+  const int32_t nz = z1 - z0 + 1;
+  if(nx <= 0 || nz <= 0 || nx > 4096 || nz > 4096)
+    return;
+
+  auto cellX = [&](int32_t i) { return wb.w > 0 ? x0 + i : x1 - i; };
+  auto cellZ = [&](int32_t j) { return wb.h > 0 ? z0 + j : z1 - j; };
+
+  const auto name = world->name();
+
+  std::vector<uint8_t> open(size_t(nx * nz));
+  for(int32_t j = 0; j < nz; ++j)
+    for(int32_t i = 0; i < nx; ++i) {
+      const int32_t cx = cellX(i), cz = cellZ(j);
+      bool          o  = fog.isRevealed(name, cx, cz);
+      const float   wx = (float(cx) + 0.5f) * float(MapFog::CellSize);
+      const float   wz = (float(cz) + 0.5f) * float(MapFog::CellSize);
+      for(auto& r : document.fogRegions)
+        o |= wx >= float(std::min(r.x, r.x + r.w)) && wx <= float(std::max(r.x, r.x + r.w)) &&
+             wz >= float(std::min(r.y, r.y + r.h)) && wz <= float(std::max(r.y, r.y + r.h));
+      open[size_t(j * nx + i)] = o ? 1 : 0;
+      }
+
+  // dark parchment; fog next to explored cells is lighter, so the border fades over about two cells
+  Pixmap pm(uint32_t(nx), uint32_t(nz), TextureFormat::RGBA8);
+  auto   px = reinterpret_cast<uint8_t*>(pm.data());
+  for(int32_t j = 0; j < nz; ++j)
+    for(int32_t i = 0; i < nx; ++i) {
+      int closed = 0;
+      for(int32_t dj = -1; dj <= 1; ++dj)
+        for(int32_t di = -1; di <= 1; ++di) {
+          const int32_t ii = i + di, jj = j + dj;
+          if(ii < 0 || jj < 0 || ii >= nx || jj >= nz || open[size_t(jj * nx + ii)] == 0)
+            ++closed;
+          }
+      const float a = open[size_t(j * nx + i)] ? 0.f : 0.88f * (0.35f + 0.65f * float(closed - 1) / 8.f);
+      auto        p = px + 4 * size_t(j * nx + i);
+      p[0]          = 41;
+      p[1]          = 31;
+      p[2]          = 20;
+      p[3]          = uint8_t(a * 255.f);
+      }
+  fogTex = Resources::loadTexturePm(pm);
+
+  auto texel = [](float v, int32_t c0, int32_t c1, bool up) {
+    return up ? (v - float(c0) * float(MapFog::CellSize)) / float(MapFog::CellSize)
+              : (float(c1 + 1) * float(MapFog::CellSize) - v) / float(MapFog::CellSize);
+    };
+  fogUv[0]    = texel(float(wb.x), x0, x1, wb.w > 0);
+  fogUv[1]    = texel(float(wb.y), z0, z1, wb.h > 0);
+  fogUv[2]    = texel(float(wb.x + wb.w), x0, x1, wb.w > 0);
+  fogUv[3]    = texel(float(wb.y + wb.h), z0, z1, wb.h > 0);
+  fogRevision = fog.revision();
+  fogValid    = true;
+  }
+
+void DocumentMenu::drawFog(Painter& p, const Rect& page) {
+  updateFog();
+  if(!fogValid)
+    return;
+  p.setBrush(Brush(fogTex, PaintDevice::Alpha, ClampMode::ClampToEdge));
+  p.drawRect(page.x, page.y, page.w, page.h, fogUv[0], fogUv[1], fogUv[2], fogUv[3]);
   }

@@ -7,6 +7,7 @@
 #include "game/gamescript.h"
 #include "camera.h"
 #include "gametime.h"
+#include "mapfog.h"
 
 class World;
 class WorldView;
@@ -72,6 +73,8 @@ class GameSession final {
     bool         isNpcInDialog(const Npc& npc) const;
     bool         isInDialog() const;
 
+    const MapFog& mapFog() const { return fog; }
+
   private:
     struct ChWorld {
       std::string zen, wp;
@@ -86,6 +89,7 @@ class GameSession final {
 
     bool         isWorldKnown(std::string_view name) const;
     void         initPerceptions();
+    void         updateMapFog(uint64_t dt);
     void         initScripts(bool firstTime);
     auto         implChangeWorld(std::unique_ptr<GameSession> &&game, std::string_view world, std::string_view wayPoint) -> std::unique_ptr<GameSession>;
     auto         findStorage(std::string_view name) -> const WorldStateStorage&;
@@ -101,10 +105,13 @@ class GameSession final {
     gtime                          wrldTime;
 
     std::vector<WorldStateStorage> visitedWorlds;
+    MapFog                         fog;
+    uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;
     bool                           exitSessionFlg=false;
 
     static const uint64_t          multTime;
     static const uint64_t          divTime;
+    static const uint64_t          FogUpdatePeriod = 1000;
   };
