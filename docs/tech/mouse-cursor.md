@@ -54,3 +54,17 @@ The shape is written to the window and to `rootMenu`, `inventory`, `dialogs` and
 | wheel | `KeyCodec::Forward` / `Back` (unchanged) |
 
 Hit-testing is the former touch-only code: `GameMenu::selectAt()` walks the items in reverse draw order with `touchHitTest()` / `itemRect()` and selects the hit item. Selection side effects (`setSelection`, `updateSavThumb`) run only when the selection changes.
+
+## Inventory, dialog choices, quest log
+
+Each UI has one layout helper that both painting and hit-testing use, so the clickable areas always match what is drawn. Hover selects like the keyboard; there is no browse sound, as the keyboard plays none there. A widget ignores mouse moves while it is inactive, so they still reach `MainWindow`.
+
+| UI | Layout helper | Hit-test | Events |
+| --- | --- | --- | --- |
+| `InventoryMenu` | `layout()`: header position and the two item grids (`grid[0]` chest/trader/ransack page, `grid[1]` player page; empty when not shown); `drawAll()` draws from it | `slotAt()` maps a point to grid and item index (honours `PageLocal::scroll`, empty slots miss); `selectAt()` sets `page` and `PageLocal::sel`, then `adjustScroll()` | move: `selectAt()`; left press: `selectAt()` + `onItemAction(NSLOT)` on a hit only; right press: `close()`; wheel unchanged |
+| `DialogMenu` | `layoutChoices()`: background box (returned) and one text rect per choice (`choiceRows`); `paintChoice()` draws from it | `choiceAt()`: only while `isChoiceMenuActive()` and the open animation is done | move: set `dlgSel`; left press: set `dlgSel` + `onSelect()` on a hit only; right press: `skipPhrase()`; wheel unchanged |
+| `GameMenu` quest list | `questListRect()` (list item rect minus frame) and `layoutQuestList()`: visible rows (`questRows`) and the end of the visible range; `drawQuestList()` draws from it | `questAt()`: quest index under a point in `GameMenu` coordinates | `ListViewDialog` (modal overlay) maps its points with `mapToRoot()`; move: set `list.value`; left press: set `list.value` + `showQuest()` on a hit only; right press: close; wheel unchanged |
+
+`InventoryMenu::mouseDragEvent()` accepts the drag while the inventory is open. Tempest then skips the move event, so holding the button on an item (the take timer started by `onItemAction()`) keeps taking that item even if the pointer moves.
+
+`ListContentDialog` (quest text) keeps wheel scrolling and right click to close. `DocumentMenu` has no pages or scrolling and no mouse handling; clicks there fall through to `MainWindow`, which drops them while `uiCursor()`.

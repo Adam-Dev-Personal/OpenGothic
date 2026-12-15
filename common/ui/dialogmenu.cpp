@@ -493,31 +493,17 @@ void DialogMenu::paintChoice(PaintEvent &e) {
   if(choice.size()==0)
     return;
 
-  const float scale    = Gothic::interfaceScale(this);
-  const auto  area     = clientRect();
-  const int   padd     = int(20*scale);
-  const int   dw       = std::min(area.w,int(600*scale));
-  const bool  isActive = isChoiceMenuActive();
-
-  int  dh = padd*2;
-  for(size_t i=0;i<choice.size();++i){
-    auto fnt = Resources::dialogFont(scale);
-    Size choiceTextSize = fnt.textSize(dw-padd, choice[i].title);
-    dh += choiceTextSize.h;
-    }
-
-  const int  x        = SafeArea::center(w(),dw,margins().left,margins().right);
-  const int  y        = h()-dh-std::max(int(20*scale),margins().bottom);
+  const bool isActive = isChoiceMenuActive();
+  const Rect box      = layoutChoices();
 
   if(tex!=nullptr && (choiceAnimTime>0 || isActive)) {
     float k    = dlgAnimation ? (float(choiceAnimTime)/float(ANIM_TIME)) : 1.f;
-    int   dlgW = int(float(dw)*k);
-    int   dlgH = int(float(dh)*k);
+    int   dlgW = int(float(box.w) * k);
+    int   dlgH = int(float(box.h) * k);
 
     Painter p(e);
     p.setBrush(*tex);
-    p.drawRect(x+(dw-dlgW)/2,y+(dh-dlgH)/2,dlgW,dlgH,
-               0,0,tex->w(),tex->h());
+    p.drawRect(box.x + (box.w - dlgW) / 2, box.y + (box.h - dlgH) / 2, dlgW, dlgH, 0, 0, tex->w(), tex->h());
     }
 
   if(choiceAnimTime<ANIM_TIME && dlgAnimation)
@@ -526,18 +512,57 @@ void DialogMenu::paintChoice(PaintEvent &e) {
   if(!isChoiceMenuActive())
     return;
 
-  int textHeightOffset = padd;
   Painter p(e);
   for(size_t i=0;i<choice.size();++i){
-    GthFont fnt;
-    if(i==dlgSel)
-      fnt = Resources::font(Resources::FontType::Hi, scale); else
-      fnt = Resources::dialogFont(scale);
-
-    Size choiceTextSize = fnt.textSize(dw-padd, choice[i].title);
-    fnt.drawText(p,x+padd,y+padd+textHeightOffset,dw-padd,0,choice[i].title,AlignLeft);
-    textHeightOffset += choiceTextSize.h;
+    const auto& fnt = choiceFont(i);
+    const Rect& r   = choiceRows[i];
+    fnt.drawText(p, r.x, r.y + fnt.pixelSize(), r.w, 0, choice[i].title, AlignLeft);
     }
+  }
+
+const GthFont& DialogMenu::choiceFont(size_t id) const {
+  const float scale = Gothic::interfaceScale(this);
+  if(id == dlgSel)
+    return Resources::font(Resources::FontType::Hi, scale);
+  return Resources::dialogFont(scale);
+  }
+
+Rect DialogMenu::layoutChoices() {
+  const float scale = Gothic::interfaceScale(this);
+  const auto  area  = clientRect();
+  const int   padd  = int(20 * scale);
+  const int   dw    = std::min(area.w, int(600 * scale));
+
+  int dh = padd * 2;
+  for(size_t i=0;i<choice.size();++i){
+    auto fnt            = Resources::dialogFont(scale);
+    Size choiceTextSize = fnt.textSize(dw-padd, choice[i].title);
+    dh += choiceTextSize.h;
+    }
+
+  const int x = SafeArea::center(w(), dw, margins().left, margins().right);
+  const int y = h() - dh - std::max(int(20 * scale), margins().bottom);
+
+  // text rect of each choice; the text baseline is one pixelSize below the top
+  int textHeightOffset = padd;
+  choiceRows.resize(choice.size());
+  for(size_t i=0;i<choice.size();++i){
+    const auto& fnt = choiceFont(i);
+    const Size  sz  = fnt.textSize(dw - padd, choice[i].title);
+    choiceRows[i]   = Rect(x + padd, y + padd + textHeightOffset - fnt.pixelSize(), dw - padd, sz.h);
+    textHeightOffset += sz.h;
+    }
+  return Rect(x, y, dw, dh);
+  }
+
+size_t DialogMenu::choiceAt(Point pos) {
+  if(!isChoiceMenuActive() || (choiceAnimTime < ANIM_TIME && dlgAnimation))
+    return size_t(-1);
+  layoutChoices();
+  for(size_t i = 0; i < choiceRows.size(); ++i)
+    if(choiceRows[i].contains(pos))
+      return i;
+  return size_t(-1);
   }
 
 bool DialogMenu::isChoiceMenuActive() const {
@@ -562,10 +587,27 @@ void DialogMenu::mouseDownEvent(MouseEvent &event) {
     }
 
   if(event.button==MouseEvent::ButtonLeft) {
-    onSelect();
+    const size_t id = choiceAt(event.pos());
+    if(id < choice.size()) {
+      dlgSel = id;
+      onSelect();
+      }
     }
   if(event.button==MouseEvent::ButtonRight) {
     skipPhrase();
+    }
+  }
+
+void DialogMenu::mouseMoveEvent(MouseEvent &event) {
+  if(state==State::Idle || trade.isOpen()!=InventoryMenu::State::Closed){
+    event.ignore();
+    return;
+    }
+
+  const size_t id = choiceAt(event.pos());
+  if(id < choice.size() && id != dlgSel) {
+    dlgSel = id;
+    update();
     }
   }
 

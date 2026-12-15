@@ -367,17 +367,36 @@ void InventoryMenu::mouseDownEvent(MouseEvent &e) {
   if(state==State::LockPicking)
     return;
 
-  if (e.button==MouseEvent::ButtonLeft)
-    onItemAction(Item::NSLOT);
-  else if (e.button==MouseEvent::ButtonRight)
+  if(e.button==MouseEvent::ButtonLeft) {
+    if(selectAt(e.pos()))
+      onItemAction(Item::NSLOT);
+    }
+  else if(e.button==MouseEvent::ButtonRight) {
     close();
+    }
 
   adjustScroll();
+  update();
   }
 
 void InventoryMenu::mouseUpEvent(MouseEvent&) {
   takeTimer.stop();
   takeCount=0;
+  }
+
+void InventoryMenu::mouseMoveEvent(MouseEvent& e) {
+  if(player == nullptr || state == State::Closed) {
+    e.ignore();
+    return;
+    }
+  if(state != State::LockPicking)
+    selectAt(e.pos());
+  }
+
+void InventoryMenu::mouseDragEvent(MouseEvent& e) {
+  // accepted drag suppresses hover, so a held button keeps taking the pressed item
+  if(state == State::Closed)
+    e.ignore();
   }
 
 void InventoryMenu::mouseWheelEvent(MouseEvent &e) {
@@ -460,7 +479,64 @@ InventoryMenu::PageLocal &InventoryMenu::activePageSel() {
     return (page==0 ? pageLocal[0] : pageLocal[1]);
   return pageLocal[1];
   }
-  
+
+InventoryMenu::Layout InventoryMenu::layout() const {
+  const int  padd = 43;
+  const Size sz   = slotSize();
+  const int  gw   = sz.w * int(columsCount);
+  const int  gh   = sz.h * int(rowsCount());
+
+  Layout lay;
+  lay.top   = std::max(headerTop, margins().top);
+  lay.left  = std::max(padd, margins().left);
+  lay.right = w() - std::max(padd, margins().right);
+
+  const int iy = lay.top + headerHeight() + headerSpacing;
+  if(chest != nullptr || trader != nullptr)
+    lay.grid[0] = Rect(lay.left, iy, gw, gh);
+  if(state != State::Ransack)
+    lay.grid[1] = Rect(lay.right - gw, iy, gw, gh);
+  return lay;
+  }
+
+bool InventoryMenu::slotAt(Point pos, uint8_t& grid, size_t& id) const {
+  if(state == State::Closed || state == State::LockPicking)
+    return false;
+
+  const auto lay = layout();
+  const Size sz  = slotSize();
+  for(uint8_t i = 0; i < 2; ++i) {
+    const Rect& r  = lay.grid[i];
+    const Page* pg = (i == 0 ? pageOth : pagePl).get();
+    if(pg == nullptr || r.isEmpty() || !r.contains(pos))
+      continue;
+    const size_t col = size_t((pos.x - r.x) / sz.w);
+    const size_t row = size_t((pos.y - r.y) / sz.h);
+    grid             = i;
+    id               = (pageLocal[i].scroll + row) * columsCount + col;
+    return id < pg->size();
+    }
+  return false;
+  }
+
+bool InventoryMenu::selectAt(Point pos) {
+  uint8_t grid = 0;
+  size_t  id   = 0;
+  if(!slotAt(pos, grid, id))
+    return false;
+
+  const uint8_t prevPage = page;
+  const size_t  prevSel  = activePageSel().sel;
+  // without a second page `page` stays 0 and the player page is selected
+  if(pageOth != nullptr)
+    page = grid;
+  activePageSel().sel = id;
+  adjustScroll();
+  if(page != prevPage || id != prevSel)
+    update();
+  return true;
+  }
+
 void InventoryMenu::onItemAction(uint8_t slotHint) {
   auto& page = activePage();
   auto& sel  = activePageSel();
@@ -560,35 +636,29 @@ void InventoryMenu::adjustScroll() {
   }
 
 void InventoryMenu::drawAll(Painter &p, Npc &player, DrawPass pass) {
-  const int padd = 43;
-
-  const int top   = std::max(headerTop,margins().top);
-  const int left  = std::max(padd,margins().left);
-  const int right = w() - std::max(padd,margins().right);
-  const int iy    = top + headerHeight() + headerSpacing;
-
   if(state==State::LockPicking)
     return;
 
-  const int wcount = int(columsCount);
-  const int hcount = int(rowsCount());
+  const auto lay    = layout();
+  const int  wcount = int(columsCount);
+  const int  hcount = int(rowsCount());
 
   if(chest!=nullptr){
     if(pass==DrawPass::Back)
-      drawHeader(p,chest->displayName(),left,top);
-    drawItems(p,pass,*pageOth,pageLocal[0],left,iy,wcount,hcount);
+      drawHeader(p, chest->displayName(), lay.left, lay.top);
+    drawItems(p, pass, *pageOth, pageLocal[0], lay.grid[0].x, lay.grid[0].y, wcount, hcount);
     }
 
   if(trader!=nullptr) {
     if(pass==DrawPass::Back)
-      drawHeader(p,trader->displayName(),left,top);
-    drawItems(p,pass,*pageOth,pageLocal[0],left,iy,wcount,hcount);
+      drawHeader(p, trader->displayName(), lay.left, lay.top);
+    drawItems(p, pass, *pageOth, pageLocal[0], lay.grid[0].x, lay.grid[0].y, wcount, hcount);
     }
 
   if(state!=State::Ransack) {
     if(pass==DrawPass::Back)
-      drawGold (p,player,right-2*slotSize().w,top);
-    drawItems(p,pass,*pagePl,pageLocal[1],right-wcount*slotSize().w,iy,wcount,hcount);
+      drawGold(p, player, lay.right - 2 * slotSize().w, lay.top);
+    drawItems(p, pass, *pagePl, pageLocal[1], lay.grid[1].x, lay.grid[1].y, wcount, hcount);
     }
 
   if(pass==DrawPass::Back)

@@ -53,6 +53,12 @@ class GameMenu : public Tempest::Widget {
     struct ListViewDialog;
     struct KeyEditDialog;
     struct SavNameDialog;
+    struct QuestRow {
+      const QuestLog::Quest* quest = nullptr;
+      const GthFont*         fnt   = nullptr;
+      int32_t                id    = 0;
+      Tempest::Rect          rect;
+      };
     struct Item {
       std::string                         name;
       std::shared_ptr<zenkit::IMenuItem>  handle={};
@@ -76,6 +82,7 @@ class GameMenu : public Tempest::Widget {
     const Tempest::Texture2d*             slider=nullptr;
     Tempest::Texture2d                    savThumb;
     std::vector<char>                     textBuf;
+    std::vector<QuestRow>                 questRows;
 
     Item                                  hItems[zenkit::IMenu::item_count];
     Item*                                 ctrlInput = nullptr;
@@ -89,8 +96,10 @@ class GameMenu : public Tempest::Widget {
 
     void                                  drawItem(Tempest::Painter& p, Item& it);
     void                                  drawSlider(Tempest::Painter& p, Item& it, int x, int y, int w, int h);
-    void                                  drawQuestList(Tempest::Painter& p, Item& it, int x, int y, int w, int h,
-                                                        const QuestLog& log, QuestStat st);
+    void                                  drawQuestList(Tempest::Painter& p, Item& it, const QuestLog& log, QuestStat st);
+    Tempest::Rect                         questListRect(const Item& it) const;
+    int32_t                               layoutQuestList(Item& it, const QuestLog& log, QuestStat st);
+    int32_t                               questAt(Item& it, Tempest::Point pos);
 
     Item*                                 selectedItem();
     Tempest::Rect                         itemRect(const Item& item) const;
