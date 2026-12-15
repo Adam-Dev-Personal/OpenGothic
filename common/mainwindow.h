@@ -53,6 +53,10 @@ class MainWindow : public Tempest::Window {
 
     float uiScale() const;
     bool  uiCursor() const;
+#ifdef OPENGOTHIC_DEBUG_INTERFACE
+    // Renders the last frame (world and UI) again into an offscreen image and reads it back. Game thread only.
+    Tempest::Pixmap debugCapture();
+#endif
 
   private:
     void paintEvent     (Tempest::PaintEvent& event) override;

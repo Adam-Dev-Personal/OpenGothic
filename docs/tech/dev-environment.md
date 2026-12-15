@@ -6,10 +6,10 @@
 
 | | Stable (the playable install) | Dev |
 | --- | --- | --- |
-| Binary | `/Applications/OpenGothic.app` (currently the Mac Source Ports build 0.99) | `build/opengothic/Gothic2Notr` of a checkout or worktree |
+| Binary | `/Applications/OpenGothic.app` (currently the Mac Source Ports build 0.99) | `build/opengothic/Gothic2Notr` of a checkout or worktree, optionally wrapped as `~/Dev/OpenGothic-dev/OpenGothic Dev.app` ([dev app bundle](#dev-app-bundle-opengothic-devapp)) |
 | Game data | `~/Library/Application Support/OpenGothic` | `~/Dev/OpenGothic-dev/gamedata/` (APFS clone of the stable data) |
 | Saves, `Gothic.ini`, `log.txt` | `~/Library/Application Support/OpenGothic` | `~/Dev/OpenGothic-dev/run/` |
-| Started by | the user, from the app | [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh) |
+| Started by | the user, from the app | [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh), or `open` on the dev app bundle (which runs a copy of it) |
 | Replaced | only by a published release of the fork ([release policy](workflow.md#release-policy)) | at any time |
 
 Never write to `/Applications/OpenGothic.app` or `~/Library/Application Support/OpenGothic` during development: no builds, no copied files, no test saves.
@@ -18,8 +18,9 @@ Never write to `/Applications/OpenGothic.app` or `~/Library/Application Support/
 
 ```
 ~/Dev/OpenGothic-dev/
-  gamedata/   game data (Data/, _work/, system/, ...) without save games and Gothic.ini
-  run/        working dir: dev save games, Gothic.ini, log.txt
+  gamedata/            game data (Data/, _work/, system/, ...) without save games and Gothic.ini
+  run/                 working dir: dev save games, Gothic.ini, log.txt
+  OpenGothic Dev.app   optional: dev build as app bundle (tools/dev/make-dev-app.sh)
 ```
 
 `gamedata/` is an APFS clone (`cp -c`): it shares disk blocks with the stable data until one side changes, so it costs almost no space. Changes in one copy never affect the other.
@@ -55,6 +56,51 @@ All arguments except `-g` are passed through; see upstream's [command-line argum
 | `OG_STABLE_DIR` | `~/Library/Application Support/OpenGothic` | stable data dir the launcher refuses to use |
 
 The log of the last dev run is `~/Dev/OpenGothic-dev/run/log.txt`.
+
+## Dev app bundle (`OpenGothic Dev.app`)
+
+A bare binary is not a macOS app: it has no bundle id, so agent tools that work per app (computer use) cannot be granted access to it. [`tools/dev/make-dev-app.sh`](../../tools/dev/make-dev-app.sh) wraps a dev build into its own app bundle, clearly apart from the stable install:
+
+| | Stable app | Dev app |
+| --- | --- | --- |
+| Bundle | `/Applications/OpenGothic.app` | `~/Dev/OpenGothic-dev/OpenGothic Dev.app` |
+| Bundle id | `com.macsourceports.OpenGothic` | `io.github.adam-dev-personal.opengothic.dev` |
+| Name in Dock, app lists, permission dialogs | OpenGothic | OpenGothic Dev |
+| Icon | colour | grayscale |
+
+```sh
+tools/dev/make-dev-app.sh                              # bundle build/opengothic/Gothic2Notr of this checkout
+                                                       # (configured with -DOPENGOTHIC_DEBUG_INTERFACE=ON; warns otherwise)
+tools/dev/make-dev-app.sh -b <path>/Gothic2Notr        # bundle another build (e.g. a worktree's)
+tools/dev/make-dev-app.sh -n                           # dry run: checks and plan only
+open -n ~/Dev/OpenGothic-dev/"OpenGothic Dev.app" --args -window
+```
+
+Inside the bundle:
+
+- `Contents/MacOS/Gothic2Notr` - a copy of the given binary. The bundle does not follow rebuilds: run the script again after building. It updates the bundle in place (same path, same bundle id), so granted permissions stay valid.
+- `Contents/MacOS/opengothic-dev` - the bundle's executable, a small launcher. It runs the bundled copy of `run-dev.sh` with `OG_BIN` set to the bundled binary, so a start through `open`, Finder or the Dock keeps the dev guarantees: `-g <dev>/gamedata` is always passed, the working dir (saves, `Gothic.ini`, `log.txt`) is always `<dev>/run`, an extra `-g` and stable paths are refused. Each step `exec`s, so the game process keeps the launcher's process id and is the app's process.
+- `Contents/Resources/run-dev.sh` - copy of [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh); `Contents/Resources/dev-env` - the `OG_DEV_DIR` and `OG_STABLE_DIR` baked in at bundle time (environment variables still override them).
+- `Info.plist` with the dev bundle id and name, version `0.0.<commit count>`, the git revision in `CFBundleGetInfoString`; a grayscale icon made from the repo's `icon.ico`, so the Dock tile is easy to tell from the stable app's.
+- An ad-hoc signature (`codesign -s -`), so macOS accepts the bundle and its identity stays stable. It is not notarized: `spctl` rejects it, which does not matter for a locally built bundle that never carries a quarantine flag.
+
+The script refuses to write into `/Applications/OpenGothic.app`, into the stable data dir, to a bundle named `OpenGothic.app`, or over an existing bundle with another bundle id; it refuses to bundle the stable app's binary.
+
+Both ways of starting the bundled build register with macOS as *OpenGothic Dev* (`lsappinfo` shows the dev bundle id for the game process):
+
+```sh
+open -n ~/Dev/OpenGothic-dev/"OpenGothic Dev.app" --args -window                               # preferred
+OG_BIN=~/Dev/OpenGothic-dev/"OpenGothic Dev.app"/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
+```
+
+`open` detaches the game from the shell; find its process id with `pgrep -f "OpenGothic Dev.app/Contents/MacOS/Gothic2Notr"` and stop it with `kill <pid>`.
+
+### Screenshots and input for agents
+
+- **Screenshots without computer use:** [`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh) `[-p <pid>] [-w <max px>] out.png` finds the running dev build's window (via CoreGraphics) and captures it with `screencapture -x -o -l <window id>`, even when it is covered, at full Retina resolution (`-w 1600` scales it down for PRs). It needs only the Screen Recording permission of the calling app, no computer-use grant, and never matches the stable app. Window captures do not include the mouse cursor.
+- **Computer use:** request access to `io.github.adam-dev-personal.opengothic.dev` ("OpenGothic Dev"); the user approves it once per session. Then the `app_*` tools capture and drive the game window by that bundle id.
+- **Limitation, a hands-off window is needed:** background computer-use input (`app_click`, `app_key`, `app_batch`) is aborted with "user interrupt" while the user is active on the Mac (keyboard or trackpad events, also in other apps); `app_screenshot` still works. Automated UI checks therefore need a window in which the user leaves the Mac alone. Otherwise the user runs the checks by hand.
+- **Dock:** the dev app appears as its own grayscale tile in the Dock, next to a pinned stable *OpenGothic* tile. The new tile shifts the Dock, so watch for a mis-click on the stable tile, which starts the stable app with the stable saves.
 
 ## Creating the dev dir
 
