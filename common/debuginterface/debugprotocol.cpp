@@ -412,7 +412,19 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
       }
     return true;
     }
-  for(auto i : {"heal", "new_game", "quick_save", "open_inventory", "close_inventory", "open_map", "dialog_skip"})
+  if(id == "new_game") {
+    if(unknownKeys(doc, {"intro"}, what, error))
+      return false;
+    if(auto v = member(doc, {"intro"})) {
+      if(!v->IsBool()) {
+        error = what + ": parameter \"intro\" must be a boolean";
+        return false;
+        }
+      out.intro = v->GetBool();
+      }
+    return true;
+    }
+  for(auto i : {"heal", "quick_save", "open_inventory", "close_inventory", "open_map", "dialog_skip"})
     if(id == i)
       return true;
   error = "Unknown action \"" + id + "\"";

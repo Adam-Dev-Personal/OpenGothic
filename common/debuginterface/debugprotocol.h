@@ -74,6 +74,7 @@ class DebugProtocol final {
       float       u      = 0; // map_click: fraction of the first page from the left / top
       float       v      = 0;
       int         button = 1; // map_click: 0 none (move only), 1 left, 2 right
+      bool        intro  = false; // new_game: play the intro video instead of skipping it
       };
 
     // Writable subset of the data, -1 = not in the patch.

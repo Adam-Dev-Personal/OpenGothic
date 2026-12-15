@@ -562,9 +562,16 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     else
       g.onStartGame(g.defaultWorld());
     ui.menu.closeAll();
+    // a new game skips the intro video like navigate in_world {newGame: true} does, unless asked to play it
+    if(id == "new_game")
+      skipUntil = act.intro ? 0 : Application::tickCount() + SkipIntroMs;
     w.StartObject();
     key(w, id == "load_save" ? "save" : "world");
     str(w, id == "load_save" ? file : std::string(g.defaultWorld()));
+    if(id == "new_game") {
+      key(w, "intro");
+      w.Bool(act.intro);
+      }
     w.EndObject();
     startPending(c, Wait::Loaded, true, CommandTimeout, sb.GetString());
     return DebugProtocol::Reply{};
@@ -959,6 +966,8 @@ void DebugInterface::finishPending(std::string_view state, Replies& out) {
   const auto ls   = g.checkLoading();
   const bool idle = ls == Gothic::LoadState::Idle;
   const auto now  = Application::tickCount();
+  // new_game without the intro answers once the intro video is skipped
+  const bool skipping = skipUntil != 0 && ui.video.isActive();
 
   for(size_t i = 0; i < pending.size();) {
     auto& p = pending[i];
@@ -977,7 +986,7 @@ void DebugInterface::finishPending(std::string_view state, Replies& out) {
           r    = fail(p.cmd.kind + ": loading failed");
           done = true;
           }
-        else if(p.wait == Wait::Loaded ? idle : state == "in_world") {
+        else if(p.wait == Wait::Loaded ? idle && !skipping : state == "in_world") {
           r    = success(p.result);
           done = true;
           }
