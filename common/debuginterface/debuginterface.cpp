@@ -44,6 +44,8 @@
 #include "mainwindow.h"
 #include "wscodec.h"
 
+#include "og_git_version.h" // generated in the build dir on every build, see cmake/og-git-version.cmake
+
 #ifndef OPENGOTHIC_GIT_VERSION
 #define OPENGOTHIC_GIT_VERSION "unknown"
 #endif
