@@ -1,5 +1,13 @@
 #include "debugmanifest.h"
 
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
+#include <charconv>
+#include <string>
+
+#include "jsondom.h"
+
 // Split into several literals: MSVC limits a single string literal to 16 KiB.
 static const char manifest[] = R"json({
 "initialState": "boot",
@@ -236,7 +244,98 @@ R"json("flows": [
    {"do": "setData", "patch": {"player": {"gold": 0}}, "expect": [{"path": "data.player.gold", "op": "eq", "value": 0}]},
    {"do": "action", "action": "load_save", "params": {"slot": "q"},
     "expect": [{"path": "data.world", "op": "exists"}, {"path": "data.player.gold", "op": "eq", "value": 1234}]},
-   {"do": "wait", "untilState": "in_world", "timeoutMs": 10000}]}
+   {"do": "wait", "untilState": "in_world", "timeoutMs": 10000}]},
+)json"
+// D-017: scenarios for the debug hub's Review tab. Hubs before 2.1 get the "clip" steps as screenshots
+// (DebugManifest::compatJson); the label is the scenario's title there.
+R"json( {"id": "release-review", "name": "Release review: one scenario per player-visible feature", "product": "opengothic", "tags": ["release", "review"],
+  "description": "Captures the review scenarios of a release candidate for the debug hub's Review tab (docs/tech/release-checklist.md): menus, the world, the inventory, the map with fog of war and own pins, a letter and Xardas' dialog. Starts from dev save slot 20 and ends in a new game. Needs hub 2.1 for the review catalog and clips; older hubs run it with screenshots only.",
+  "steps": [
+   {"do": "navigate", "state": "in_world", "params": {"save": 20}, "expect": [{"path": "state", "op": "eq", "value": "in_world"}, {"path": "data.world", "op": "eq", "value": "newworld.zen"}]},
+   {"do": "navigate", "state": "main_menu", "params": {"menu": "main"}, "expect": [{"path": "state", "op": "eq", "value": "main_menu"}]},
+   {"do": "screenshot", "scenario": "menu/main", "label": "Main menu (in game)", "maxWidth": 1280,
+    "description": "The in-game main menu (Esc), opened over the dev save.",
+    "checks": ["All menu entries are readable and none is cut off", "Exactly one entry is highlighted", "The version at the bottom right is the build under review (OpenGothic fork <version>+<commit>)"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "screenshot", "scenario": "world/start-xardas", "label": "Start in Xardas' tower", "maxWidth": 1280,
+    "description": "The hero right after loading the dev save at the start of the game.",
+    "checks": ["The hero stands in Xardas' tower, lit by the torch and candles", "No missing textures, black patches or flickering shadows", "The health bar shows at the bottom left"]},
+   {"do": "navigate", "state": "main_menu", "params": {"menu": "status"}, "expect": [{"path": "params.menu", "op": "eq", "value": "status"}]},
+   {"do": "screenshot", "scenario": "menu/status", "label": "Character sheet", "maxWidth": 1280,
+    "description": "The status screen (B) of the start hero.",
+    "checks": ["Name, guild, level and experience are filled in", "Attribute and skill columns are aligned", "All text stays inside the parchment"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "action", "action": "give_item", "params": {"item": "ItMi_Gold", "count": 100}},
+   {"do": "action", "action": "give_item", "params": {"item": "ItFo_Apple", "count": 3}},
+   {"do": "action", "action": "give_item", "params": {"item": "ItPo_Health_01", "count": 2}},
+   {"do": "action", "action": "open_inventory", "expect": [{"path": "state", "op": "eq", "value": "inventory"}, {"path": "params.mode", "op": "eq", "value": "player"}]},
+   {"do": "screenshot", "scenario": "inventory/player", "label": "Own inventory", "maxWidth": 1280,
+    "description": "The own inventory (Tab) with gold, apples and health potions.",
+    "checks": ["Gold, apples and health potions show with their icons and counts", "The selected item shows its name and description", "No empty or black item cells"]},
+   {"do": "action", "action": "close_inventory", "expect": [{"path": "state", "op": "eq", "value": "in_world"}]},
+   {"do": "action", "action": "open_map", "expect": [{"path": "state", "op": "eq", "value": "document"}, {"path": "params.fog", "op": "eq", "value": true}]},
+   {"do": "screenshot", "scenario": "map/fog-start", "label": "Map at the start (fog of war)", "maxWidth": 1280,
+    "description": "M without a map item at the start of the game: the map view with fog of war.",
+    "checks": ["The hero arrow sits at Xardas' tower", "Only the area around the tower is uncovered", "Unexplored areas are dark parchment, explored ones clear", "The edge of the uncovered area is soft, not blocky"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "action", "action": "teleport_waypoint", "params": {"waypoint": "NW_FARM1_OUT_01"}},
+   {"do": "wait", "ms": 1000},
+   {"do": "action", "action": "teleport_waypoint", "params": {"waypoint": "NW_TAVERNE_IN_01"}},
+   {"do": "wait", "ms": 1000},
+   {"do": "action", "action": "teleport_waypoint", "params": {"waypoint": "NW_BIGFARM_LAKE_01"}},
+   {"do": "wait", "ms": 1000},
+   {"do": "action", "action": "teleport_waypoint", "params": {"waypoint": "NW_CITY_MERCHANT_PATH_36"}},
+   {"do": "wait", "ms": 1000},
+   {"do": "action", "action": "set_time", "params": {"hour": 12}},
+   {"do": "clip", "scenario": "world/khorinis-market", "label": "Khorinis market at noon", "durationMs": 5000, "fps": 6, "maxWidth": 640,
+    "description": "A few seconds at a market stall in Khorinis at noon.",
+    "checks": ["NPCs at the stall move without jerks or freezes", "No flickering shadows or textures", "Sky and light look like noon"]},
+   {"do": "action", "action": "open_map", "expect": [{"path": "state", "op": "eq", "value": "document"}, {"path": "data.fog.cells", "op": "gt", "value": 100}]},
+   {"do": "screenshot", "scenario": "map/fog-explored", "label": "Map after exploring", "maxWidth": 1280,
+    "description": "The fog after teleports to Lobart's farm, the tavern, the lake by Onar's farm and the market.",
+    "checks": ["Clear spots at Xardas' tower, Lobart's farm, the tavern, the lake by Onar's farm and the market", "Everything else stays dark parchment", "The hero arrow is in the Khorinis market"]},
+   {"do": "action", "action": "add_map_pin", "params": {"x": 8765, "z": 5025, "type": "merchant", "label": "H\u00e4ndler"}},
+   {"do": "action", "action": "add_map_pin", "params": {"x": 14233, "z": -15275, "type": "loot", "label": "R\u00fcbenfeld"}},
+   {"do": "action", "action": "add_map_pin", "params": {"x": 37731, "z": -2344, "type": "note", "label": "Gr\u00fc\u00dfe an Orlan"}},
+   {"do": "action", "action": "add_map_pin", "params": {"x": 52813, "z": -8570, "type": "quest", "label": "S\u00f6ldner bei Onar"},
+    "expect": [{"path": "data.mapPins.count", "op": "eq", "value": 4}]},
+   {"do": "action", "action": "map_click", "params": {"u": 0.297, "v": 0.489, "button": "none"}, "expect": [{"path": "data.mapPins.count", "op": "eq", "value": 4}]},
+   {"do": "screenshot", "scenario": "map/pins", "label": "Own pins with labels", "maxWidth": 1280,
+    "description": "Four own pins with umlaut labels on the map view (merchant 'H\u00e4ndler' at the market, loot 'R\u00fcbenfeld' at Lobart's farm, note 'Gr\u00fc\u00dfe an Orlan' at the tavern, quest 'S\u00f6ldner bei Onar' at the lake by Onar's farm); the pointer rests on the market pin.",
+    "checks": ["Pin 'H\u00e4ndler' sits exactly at the hero arrow in the market", "Its tooltip reads 'H\u00e4ndler: H\u00e4ndler' with the umlaut rendered", "Each pin shows its own icon (merchant, loot, note, quest)", "Pins sit on the uncovered spots, not shifted"]},
+   {"do": "action", "action": "map_click", "params": {"u": 0.3, "v": 0.75, "button": "left"}, "expect": [{"path": "data.mapPins.count", "op": "eq", "value": 5}]},
+   {"do": "screenshot", "scenario": "map/pin-picker", "label": "Pin icon picker", "maxWidth": 1280,
+    "description": "A left click on an empty spot of the map: a new pin and its icon picker.",
+    "checks": ["A new pin appears where the click was", "The icon bar with the six pin types, the label field and delete opens next to it", "The picker stays inside the map page"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "action", "action": "give_item", "params": {"item": "ItWr_Passierschein"}},
+   {"do": "action", "action": "open_document", "params": {"item": "ItWr_Passierschein"}, "expect": [{"path": "params.kind", "op": "eq", "value": "document"}]},
+   {"do": "screenshot", "scenario": "document/letter", "label": "Letter: pass to Khorinis", "maxWidth": 1280,
+    "description": "A letter (the pass to the upper quarter) opened from the inventory.",
+    "checks": ["The letter shows centred on its parchment", "The text is complete and readable, no missing characters", "The world behind it is not darkened or distorted"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "wait", "ms": 3000},
+   {"do": "action", "action": "give_item", "params": {"item": "ItWr_Map_NewWorld"}},
+   {"do": "action", "action": "open_map", "expect": [{"path": "state", "op": "eq", "value": "document"}, {"path": "data.fog.wholeMap", "op": "eq", "value": true}]},
+   {"do": "action", "action": "map_click", "params": {"u": 0.655, "v": 0.636, "button": "none"}},
+   {"do": "screenshot", "scenario": "map/real-map-pins", "label": "Pins on the Khorinis map item", "maxWidth": 1280,
+    "description": "The cartographer's map of Khorinis (a real map item) with the own pins of map/pins and map/pin-picker; the pointer rests on the quest pin by Onar's farm.",
+    "checks": ["The whole Khorinis map shows, without fog", "The five pins sit at the same places as on the map view", "The tooltip of the Onar pin reads 'S\u00f6ldner bei Onar' with the umlaut rendered"]},
+   {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "navigate", "state": "in_world", "params": {"newGame": true}},
+   {"do": "wait", "untilState": "dialog", "timeoutMs": 10000},
+)json"
+R"json(   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
+   {"do": "wait", "ms": 500},
+   {"do": "assert", "expect": [{"path": "data.dialog.selected", "op": "exists"}], "continueOnFailure": true},
+   {"do": "screenshot", "scenario": "dialog/xardas-choices", "label": "Xardas' dialog choices", "maxWidth": 1280,
+    "description": "A new game: Xardas' first dialog, after skipping his lines, with the first choices.",
+    "checks": ["Two choices are shown at the bottom, fully readable", "The highlighted choice stands out", "Xardas and the hero face each other in the tower"]}]}
 ],
 )json"
 R"json("dataSchema": {"type": "object", "description": "Writable with setData: time.hour, time.minute, player.hp, player.mana, player.gold; everything else is read-only", "properties": {
@@ -279,4 +378,48 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
 
 std::string_view DebugManifest::json() {
   return std::string_view(manifest, sizeof(manifest) - 1);
+  }
+
+static std::string makeCompatJson() {
+  rapidjson::Document doc;
+  doc.Parse(manifest, sizeof(manifest) - 1);
+  if(doc.HasParseError() || !doc.IsObject())
+    return std::string(DebugManifest::json());
+  if(auto flows = doc.FindMember("flows"); flows != doc.MemberEnd() && flows->value.IsArray()) {
+    for(auto& f : flows->value.GetArray()) {
+      auto steps = f.FindMember("steps");
+      if(!f.IsObject() || steps == f.MemberEnd() || !steps->value.IsArray())
+        continue;
+      for(auto& st : steps->value.GetArray()) {
+        auto kind = st.FindMember("do");
+        if(kind == st.MemberEnd() || !kind->value.IsString() || std::string_view(kind->value.GetString()) != "clip")
+          continue;
+        kind->value.SetString("screenshot");
+        st.RemoveMember("durationMs");
+        st.RemoveMember("fps");
+        }
+      }
+    }
+  rapidjson::StringBuffer                    sb;
+  rapidjson::Writer<rapidjson::StringBuffer> w(sb);
+  doc.Accept(w);
+  return sb.GetString();
+  }
+
+std::string_view DebugManifest::compatJson() {
+  static const std::string compat = makeCompatJson();
+  return compat;
+  }
+
+bool DebugManifest::hubSupportsClips(std::string_view hubVersion) {
+  int  part[2] = {};
+  auto at  = hubVersion.data();
+  auto end = hubVersion.data() + hubVersion.size();
+  for(int i = 0; i < 2; ++i) {
+    auto r = std::from_chars(at, end, part[i]);
+    if(r.ec != std::errc() || (i == 0 && (r.ptr == end || *r.ptr != '.')))
+      return false;
+    at = r.ptr + 1;
+    }
+  return part[0] > 2 || (part[0] == 2 && part[1] >= 1);
   }

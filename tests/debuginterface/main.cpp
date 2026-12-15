@@ -517,7 +517,7 @@ static void testManifest() {
         CHECK(states.count(st["state"].GetString()) == 1);
       }
     }
-  for(auto id : {"smoke", "teleport-screenshot", "save-load-roundtrip"})
+  for(auto id : {"smoke", "teleport-screenshot", "save-load-roundtrip", "release-review"})
     CHECK(flows.count(id) == 1);
 
   for(auto& a : m["actions"].GetArray())
@@ -544,6 +544,111 @@ static void testManifest() {
   for(auto& st : m["states"].GetArray())
     if(std::string(st["id"].GetString()) == "document")
       CHECK(st["params"]["properties"].HasMember("fog"));
+  }
+
+// Steps of the flow `id` in a manifest; null if it is missing.
+static const rapidjson::Value* flowSteps(const rapidjson::Document& m, std::string_view id) {
+  for(auto& f : m["flows"].GetArray())
+    if(std::string_view(f["id"].GetString()) == id)
+      return &f["steps"];
+  return nullptr;
+  }
+
+// D-017: the release-review flow, its review fields, and the manifest for hubs before 2.1.
+static void testReleaseReview() {
+  rapidjson::Document m;
+  const auto          json = DebugManifest::json();
+  m.Parse(json.data(), json.size());
+  CHECK(!m.HasParseError());
+  if(m.HasParseError())
+    return;
+  auto steps = flowSteps(m, "release-review");
+  CHECK(steps != nullptr && steps->IsArray());
+  if(steps == nullptr)
+    return;
+
+  std::set<std::string> scenarios;
+  int                   clips = 0;
+  for(auto& st : steps->GetArray()) {
+    const std::string kind = st["do"].GetString();
+    const bool        known = kind == "navigate" || kind == "action" || kind == "screenshot" || kind == "clip" ||
+                       kind == "wait" || kind == "assert";
+    CHECK(known);
+    if(kind != "screenshot" && kind != "clip")
+      continue;
+    // hub 2.1 rules: scenario id, label as the title, a description and 2-5 short checks
+    CHECK(st.HasMember("scenario") && st["scenario"].IsString());
+    const std::string id = st["scenario"].GetString();
+    const bool        validId = id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-/") == std::string::npos;
+    CHECK(!id.empty() && id.size() <= 128 && validId);
+    CHECK(scenarios.insert(id).second);
+    CHECK(st.HasMember("label") && st["label"].IsString());
+    CHECK(st.HasMember("description") && st["description"].IsString() && st["description"].GetStringLength() <= 2000);
+    CHECK(st.HasMember("checks") && st["checks"].IsArray());
+    CHECK(st["checks"].Size() >= 2 && st["checks"].Size() <= 5);
+    for(auto& c : st["checks"].GetArray())
+      CHECK(c.IsString() && c.GetStringLength() > 0 && c.GetStringLength() <= 200);
+    if(kind == "clip") {
+      ++clips;
+      CHECK(st["durationMs"].GetInt() <= 6000 && st["fps"].GetInt() <= 12);
+      }
+    }
+  static const char* expected[] = {"menu/main",        "menu/status",      "world/start-xardas", "world/khorinis-market",
+                              "inventory/player", "map/fog-start",     "map/fog-explored",   "map/pins",
+                              "map/pin-picker",   "map/real-map-pins", "document/letter",    "dialog/xardas-choices"};
+  for(auto id : expected)
+    CHECK(scenarios.count(id) == 1);
+  CHECK(clips >= 1);
+
+  // The hello carries the flow with every clip as a screenshot, the rest unchanged.
+  rapidjson::Document c;
+  const auto          compat = DebugManifest::compatJson();
+  c.Parse(compat.data(), compat.size());
+  CHECK(!c.HasParseError());
+  if(c.HasParseError())
+    return;
+  CHECK(c["flows"].Size() == m["flows"].Size());
+  CHECK(c["actions"].Size() == m["actions"].Size());
+  auto compatSteps = flowSteps(c, "release-review");
+  CHECK(compatSteps != nullptr && compatSteps->Size() == steps->Size());
+  if(compatSteps == nullptr || compatSteps->Size() != steps->Size())
+    return;
+  for(rapidjson::SizeType i = 0; i < steps->Size(); ++i) {
+    auto& full = (*steps)[i];
+    auto& st   = (*compatSteps)[i];
+    CHECK(std::string_view(st["do"].GetString()) != "clip");
+    if(std::string_view(full["do"].GetString()) == "clip") {
+      CHECK(isStr(st["do"], "screenshot"));
+      CHECK(!st.HasMember("durationMs") && !st.HasMember("fps"));
+      CHECK(st["scenario"] == full["scenario"] && st["checks"] == full["checks"]);
+      }
+    else {
+      CHECK(st == full);
+      }
+    }
+
+  CHECK(!DebugManifest::hubSupportsClips(""));
+  CHECK(!DebugManifest::hubSupportsClips("2"));
+  CHECK(!DebugManifest::hubSupportsClips("2.0.0"));
+  CHECK(!DebugManifest::hubSupportsClips("1.9.9"));
+  CHECK(!DebugManifest::hubSupportsClips("x.1"));
+  CHECK(DebugManifest::hubSupportsClips("2.1.0"));
+  CHECK(DebugManifest::hubSupportsClips("2.10.3"));
+  CHECK(DebugManifest::hubSupportsClips("3.0.0"));
+
+  std::string version = "old";
+  CHECK(DebugProtocol::parseWelcome(R"({"t":"welcome","hub":{"version":"2.1.0","interface":"2"}})", version));
+  CHECK(version == "2.1.0");
+  CHECK(DebugProtocol::parseWelcome(R"({"t":"welcome"})", version) && version.empty());
+  CHECK(!DebugProtocol::parseWelcome(R"({"t":"command","kind":"ping"})", version));
+  CHECK(!DebugProtocol::parseWelcome("not json", version));
+  DebugProtocol::Command cmd;
+  CHECK(!DebugProtocol::parseCommand(R"({"t":"welcome","hub":{"version":"2.1.0"}})", cmd));
+
+  rapidjson::Document msg;
+  const auto          text = DebugProtocol::manifest(json);
+  msg.Parse(text.data(), text.size());
+  CHECK(!msg.HasParseError() && isStr(msg["t"], "manifest") && msg["manifest"] == m);
   }
 
 static void testUtf8() {
@@ -731,6 +836,7 @@ int main() {
   testDataPatch();
   testImage();
   testManifest();
+  testReleaseReview();
   testUtf8();
   testMapProjection();
   testMapPins();

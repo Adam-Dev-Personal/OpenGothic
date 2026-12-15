@@ -46,6 +46,8 @@ class DebugProtocol final {
     static std::string hello(const Product& p, const std::vector<std::string>& capabilities, std::string_view manifest,
                              const Snapshot& s, const std::vector<std::string>& disabledActions);
     static std::string state(const Snapshot& s, const std::vector<std::string>& disabledActions);
+    // {"t":"manifest"}: replaces the manifest sent in the hello (used to send the clip flows to hubs that know them).
+    static std::string manifest(std::string_view manifest);
     static std::string result(const Command& c, const Reply& r, const Snapshot& s,
                               const std::vector<std::string>& disabledActions);
 
@@ -87,6 +89,8 @@ class DebugProtocol final {
       };
 
     static bool  parseCommand(std::string_view text, Command& out);
+    // The hub's answer to the hello: {"t":"welcome","hub":{"version":"2.1.0",...}}. hubVersion is empty if missing.
+    static bool  parseWelcome(std::string_view text, std::string& hubVersion);
     // Answers ping and unknown kinds; navigate, action, setData and screenshot are handled by the game.
     static Reply execute(const Command& c);
 

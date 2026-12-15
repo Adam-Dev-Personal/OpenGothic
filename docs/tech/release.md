@@ -1,18 +1,22 @@
 # Releases (macOS)
 
-How the fork builds, tests, publishes and installs a release of `OpenGothic.app`. Decision: [D-016](decisions.md#d-016-release-process-for-macos).
+How the fork builds, tests, publishes and installs a release of `OpenGothic.app`. Decisions: [D-016](decisions.md#d-016-release-process-for-macos), refined by [D-017](decisions.md#d-017-hub-reviewed-release-candidates-final-without-debug-features) (hub-reviewed RCs, final without debug features).
 
-> **Never open a release candidate by double click.** A release build has no dev launcher inside: started from Finder, Dock or `open`, it finds `~/Library/Application Support/OpenGothic` on its own and plays with the **stable saves and settings**. Test release candidates only through the dev launcher (see [Test a release candidate](#test-a-release-candidate)).
+> **Never open a release candidate by double click.** A release build has no dev launcher inside: started from Finder, Dock or `open`, it finds `~/Library/Application Support/OpenGothic` on its own and plays with the **stable saves and settings**. Test release candidates only through the dev launcher (see [Test a release candidate](#test-a-release-candidate)). RCs also contain the debug interface: they are for the review, never for players.
 
 ## Overview
 
 ```
-make-release.sh -v 1.0.0-rc.N   ->  RC in ~/Dev/OpenGothic-dev/releases/1.0.0-rc.N/   (agent or user)
-run-dev.sh with OG_BIN=<RC>     ->  release checklist on dev data and dev saves      (user)
-make-release.sh -v 1.0.0        ->  final build from the RC's commit                 (user or agent)
-gh release create fork-v1.0.0   ->  published GitHub release on the fork            (user only)
-install-release.sh fork-v1.0.0  ->  backup, then replace /Applications/OpenGothic.app (user only)
+make-release.sh -v 1.0.0-rc.N   ->  RC with debug interface in ~/Dev/OpenGothic-dev/releases/1.0.0-rc.N/  (agent or user)
+run-dev.sh with OG_BIN=<RC>     ->  release-review flow, approval in the hub's Review tab,
+                                    short manual list                                         (agent runs, user approves)
+make-release.sh -v 1.0.0        ->  final without debug interface from the RC's commit,
+                                    review summary from the hub, smoke start                  (user, or agent on the user's go)
+gh release create fork-v1.0.0   ->  published GitHub release on the fork                     (user only)
+install-release.sh fork-v1.0.0  ->  backup, then replace /Applications/OpenGothic.app          (user only)
 ```
+
+The RC and the final are built from the same commit with the same build type (`Release`); they differ only by the debug interface (`common/debuginterface/` and the hooks that compile away without it). The final is started once automatically, because the reviewed binary is not the shipped one.
 
 Agents build and test release candidates. They never tag, never create or edit GitHub releases, and never run `install-release.sh` against the real paths ([CLAUDE.md](../../CLAUDE.md), hard rule 2).
 
@@ -38,38 +42,48 @@ The version string needs the `game/build.h` change from T7; a build of an older 
 | Executable | `Gothic2Notr` itself | launcher running `run-dev.sh` | `Gothic2Notr` |
 | Data and saves when opened | auto-detected `~/Library/Application Support/OpenGothic` | always the dev dir | auto-detected `~/Library/Application Support/OpenGothic` |
 | Icon | colour, from `icon.ico` | grayscale | colour |
-| Debug interface | never | yes | no |
+| Debug interface | RCs: yes (for the hub review); finals: never | yes | no |
 
 Inside: `Contents/MacOS/Gothic2Notr`, `Contents/Info.plist`, `Contents/PkgInfo`, `Contents/Resources/opengothic.icns`. `Gothic2Notr` links only system libraries, so nothing else is needed. The bundle is signed ad hoc (`codesign -s -`) and **not notarized**; notarization needs a paid Apple developer account (the owner's decision, open). The architecture is arm64 (Apple Silicon) only.
 
 ## Build a release: `make-release.sh`
 
 ```sh
-tools/release/make-release.sh -v 1.0.0-rc.1                 # RC of origin/master (fetched first)
-tools/release/make-release.sh -v 1.0.0 -c <commit>          # final release of the tested RC's commit
-tools/release/make-release.sh -v 1.0.0-rc.2 -n              # dry run: checks and plan only
+tools/release/make-release.sh -v 1.0.0-rc.1                 # RC of origin/master (fetched first), debug interface ON
+tools/release/make-release.sh -v 1.0.0 -n                   # dry run of the final: picks the newest RC's commit, review summary
+tools/release/make-release.sh -v 1.0.0                      # final from the newest RC's commit, debug interface OFF, smoke start
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `-v <version>` | required; `X.Y.Z` or `X.Y.Z-rc.N` |
-| `-c <commit>` | commit or ref to build, default `origin/master` |
-| `-o <dir>` | releases root, default `$OG_DEV_DIR/releases` (`~/Dev/OpenGothic-dev/releases`) |
-| `-k` | keep the scratch dir (clone, build dir, `configure.log`, `build.log`) |
+| `-c <commit>` | commit or ref to build. RCs: default `origin/master`. Finals: default the commit of the newest RC of `X.Y.Z`; another commit needs `--no-rc` |
+| `-o <dir>` | releases root, default `$OG_DEV_DIR/releases` (`~/Dev/OpenGothic-dev/releases`); finals look for their RC here |
+| `-k` | keep the scratch dir (clone, build dir, `configure.log`, `build.log`, smoke log) |
 | `--no-fetch` | skip `git fetch origin` |
-| `-n` | dry run |
+| `--no-rc` | finals only: build without a matching RC, from `-c` or `origin/master` (no review summary) |
+| `--ignore-review` | finals only: build even if the hub reports open or rejected items of the RC |
+| `--no-smoke` | finals only: skip the smoke start |
+| `-n` | dry run: checks, review summary and plan, nothing written |
+
+| Environment | |
+| --- | --- |
+| `WARFISH_DEV_PORT` | debug hub for the review summary of finals, default 7430 |
 
 What it does:
 
 1. Refuses when the output is inside `/Applications` or the stable data dir, or `<releases>/<version>` already exists (releases are never overwritten; use the next `-rc.N`).
-2. Clones the commit into a scratch dir `<releases>/.work/<version>.XXXXXX/src` (`git clone --shared`, detached checkout), never builds in a working tree. Submodules come from the local checkout's module repos (`.git/modules`, offline) and fall back to their remotes.
-3. Checks that the clone is clean (`git status --porcelain --ignore-submodules=none` empty, submodules at their pinned commits) before and after the build.
-4. Configures and builds `Gothic2Notr` with `CMAKE_BUILD_TYPE=Release`, `OPENGOTHIC_DEBUG_INTERFACE=OFF` and `-DOPENGOTHIC_FORK_VERSION="<version>+<short commit>"` (via `CMAKE_CXX_FLAGS`), checks `CMakeCache.txt`.
-5. Verifies the binary: `nm -C | grep -i debuginterface` is empty, links only `/System` and `/usr/lib` libraries.
-6. Writes the bundle, signs it, checks `codesign --verify --deep --strict`.
-7. Zips it with `ditto -c -k --keepParent`, writes the `.sha256`, unzips the zip again and checks the copy's signature and contents.
-8. Writes `RELEASE_NOTES.md` from [`tools/release/RELEASE_NOTES.template.md`](../../tools/release/RELEASE_NOTES.template.md): the feature list (linking `docs/features/` at the built commit), install hint, `git log` since the last `fork-v*` tag before the commit (or since the fork base `3b571ef8`), and the checksum.
-9. Removes the scratch dir (unless `-k`, or a step failed).
+2. Finals: finds the newest `<releases>/X.Y.Z-rc.N/app.noindex/OpenGothic.app` and builds its `OpenGothicForkCommit`. No RC, or a `-c` that is not the RC's commit: refused unless `--no-rc`.
+3. Finals with an RC: review summary. It calls `POST http://127.0.0.1:$WARFISH_DEV_PORT/api/tool/list_review_items {productId: "opengothic", status: "all"}` and counts the items whose latest capture comes from the RC's build (`product.version` ends with `<rc version>+<short commit>`): approved, open (new or changed), rejected, and lists the ones not approved. If any are open or rejected, or none was captured with the RC, it asks `y/N` in a terminal and refuses without one unless `--ignore-review`. No hub, or a hub before 2.1 without the review tools: a note, and it goes on. The dry run prints the summary but never asks.
+4. Clones the commit into a scratch dir `<releases>/.work/<version>.XXXXXX/src` (`git clone --shared`, detached checkout), never builds in a working tree. Submodules come from the local checkout's module repos (`.git/modules`, offline) and fall back to their remotes.
+5. Checks that the clone is clean (`git status --porcelain --ignore-submodules=none` empty, submodules at their pinned commits) before and after the build.
+6. Configures and builds `Gothic2Notr` with `CMAKE_BUILD_TYPE=Release`, `OPENGOTHIC_DEBUG_INTERFACE=ON` for RCs and `OFF` for finals (a final with ON is refused) and `-DOPENGOTHIC_FORK_VERSION="<version>+<short commit>"` (via `CMAKE_CXX_FLAGS`), checks `CMakeCache.txt`. For RCs CMake warns that the debug interface is ON in a Release build; that is expected and the script says so.
+7. Verifies the binary: `nm -C | grep -i debuginterface` finds symbols for RCs and none for finals; it links only `/System` and `/usr/lib` libraries.
+8. Writes the bundle, signs it, checks `codesign --verify --deep --strict`. RCs get "release candidate with debug interface, not for players" in `CFBundleGetInfoString`.
+9. Finals: smoke start. `tools/dev/run-dev.sh -window` with `OG_DEV_DIR=<scratch>/smoke` (a symlink to `$OG_DEV_DIR/gamedata` and an empty `run/`: no saves, no `Gothic.ini`) and `OG_BIN` = the bundle's binary. It waits up to 30 s for stdout to show `DmPerformance: Playing segment`: the main menu's music, started once the menu scripts (MENU.DAT) are loaded and the main menu exists (about 1 s on an M4 Max). Then it checks that the first line is `OpenGothic fork <version>+<short commit>` and that no `debug-interface` line appears, and stops the game by its pid. On failure it removes `<releases>/<version>` and keeps the scratch dir with `smoke/stdout.log`. The window shows for about a second.
+10. Zips it with `ditto -c -k --keepParent`, writes the `.sha256`, unzips the zip again and checks the copy's signature and contents.
+11. Writes `RELEASE_NOTES.md` from [`tools/release/RELEASE_NOTES.template.md`](../../tools/release/RELEASE_NOTES.template.md): the feature list (linking `docs/features/` at the built commit), install hint, `git log` since the last `fork-v*` tag before the commit (or since the fork base `3b571ef8`), and the checksum. RC notes start with "Release candidate with debug interface - not for players".
+12. Removes the scratch dir (unless `-k`, or a step failed).
 
 Output in `~/Dev/OpenGothic-dev/releases/<version>/`:
 
@@ -80,17 +94,18 @@ OpenGothic-<version>-macos-arm64.zip.sha256      release asset (shasum -a 256 fo
 RELEASE_NOTES.md                                 notes for gh release create
 ```
 
-A clean build takes about a minute on an M4 Max.
+A clean build takes about a minute on an M4 Max (45 s measured for an RC).
 
 ## Test a release candidate
 
-Only through the dev launcher, so it uses the dev game data and the dev saves:
+Only through the dev launcher, so it uses the dev game data and the dev saves. RCs have the debug interface, so they connect to the debug hub like dev builds:
 
 ```sh
-OG_BIN=~/Dev/OpenGothic-dev/releases/1.0.0-rc.2/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr tools/dev/run-dev.sh -window
+OG_BIN=~/Dev/OpenGothic-dev/releases/1.0.0-rc.3/app.noindex/OpenGothic.app/Contents/MacOS/Gothic2Notr \
+  tools/dev/run-dev.sh -window -headless-tick -save 20
 ```
 
-Then run the [release checklist](release-checklist.md). Release builds have no debug interface: no debug hub, no `-headless-tick`; agents check them through `log.txt`, the process working dir (`lsof -a -p <pid> -d cwd`) and window captures ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh) `-p <pid>`).
+Then follow the [release checklist](release-checklist.md): the `release-review` flow fills the hub's Review tab, the user approves each item there, and a short manual list covers the rest. Agents that run an RC next to other games use `OG_INSTANCE=<id>` and their own `OG_DEV_DIR` (a scratch dir with a `gamedata` symlink and a `run/` with `save_slot_20.sav` and `Gothic.ini` copied in), so they do not touch the shared run dir. Finals have no debug interface: agents check them through `log.txt`, the process working dir (`lsof -a -p <pid> -d cwd`) and window captures ([`tools/dev/capture-dev-window.sh`](../../tools/dev/capture-dev-window.sh) `-p <pid>`).
 
 To test with a real save, copy it from the stable data dir into the dev run dir under a free slot (reading the stable dir is fine, never write there):
 
@@ -103,15 +118,15 @@ A failed check means a fix PR and a new RC (`-rc.N+1`); RCs are never patched in
 
 ## Publish (user only)
 
-When the checklist passes:
+When every item of the RC is approved in the Review tab and the manual list passes:
 
-1. Build the final version from the RC's commit (the full hash is the `OpenGothicForkCommit` key in the RC's `Info.plist`: `plutil -extract OpenGothicForkCommit raw <RC>/app.noindex/OpenGothic.app/Contents/Info.plist`):
+1. Build the final version. Without `-c` it takes the commit of the newest RC of the version (the `OpenGothicForkCommit` key in the RC's `Info.plist`), prints the review summary and starts the result once:
 
    ```sh
-   tools/release/make-release.sh -v 1.0.0 -c <rc commit>
+   tools/release/make-release.sh -v 1.0.0 -n     # check: RC, commit, review summary
+   tools/release/make-release.sh -v 1.0.0
    ```
 
-   Start it once through the dev launcher (smoke: main menu, load a save).
 2. Publish it on the fork (this also creates the tag `fork-v1.0.0` on that commit):
 
    ```sh
