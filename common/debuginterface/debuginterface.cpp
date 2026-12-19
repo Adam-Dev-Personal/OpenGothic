@@ -346,6 +346,8 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && world != nullptr && g.gameSession() != nullptr;
     else if(id == "map_click")
       on = on && ui.document.hasPins();
+    else if(id == "map_zoom")
+      on = on && ui.document.isMap();
     if(!on)
       ret.push_back(id);
     }
@@ -708,6 +710,21 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
       w.EndObject();
       }
     w.EndArray();
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "map_zoom") {
+    if(!ui.document.setMapZoom(act.level, act.u, act.v))
+      return fail(what + "no map is open; use open_map or open_document with a map item");
+    const auto& view = ui.document.zoomState();
+    w.StartObject();
+    key(w, "zoom");
+    w.Double(double(view.zoom));
+    key(w, "centerU");
+    w.Double(double(view.cu));
+    key(w, "centerV");
+    w.Double(double(view.cv));
     w.EndObject();
     return success(sb.GetString());
     }

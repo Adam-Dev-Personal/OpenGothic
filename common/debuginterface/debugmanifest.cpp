@@ -214,7 +214,10 @@ R"json("actions": [
   "docs": {"summary": "Removes an own map pin of the current world; the pins after it move down by one. Result: `{count, pin}` with the removed pin.", "impactedBy": [{"ref": "data.mapPins.pins", "effect": "Valid indices"}], "impacts": [{"ref": "data.mapPins", "effect": "Pin removed"}]}},
  {"id": "map_click", "label": "Click on the map", "availableIn": ["document"],
   "params": {"type": "object", "required": ["u", "v"], "properties": {"u": {"type": "number", "minimum": -1, "maximum": 2, "description": "Fraction of the first page from the left (0..1 on the page)"}, "v": {"type": "number", "minimum": -1, "maximum": 2, "description": "Fraction of the first page from the top"}, "button": {"type": "string", "enum": ["left", "right", "none"], "default": "left", "description": "none = move the pointer only (hover)"}}},
-  "docs": {"summary": "Sends a pointer event to the open map document through the same code as the mouse: left places a pin or selects one (opens the icon picker), right deletes a pin or closes the picker or the document, none hovers (tooltip). Only on maps of the current world. Result: `{count, open, hover, selected, picker, editing, cells: [{id, u, v}]}`; `cells` are the picker cells (pin types, label, delete) in the same page fractions, so a second map_click can pick one."}}
+  "docs": {"summary": "Sends a pointer event to the open map document through the same code as the mouse: left places a pin or selects one (opens the icon picker), right deletes a pin or closes the picker or the document, none hovers (tooltip). Only on maps of the current world. Result: `{count, open, hover, selected, picker, editing, cells: [{id, u, v}]}`; `cells` are the picker cells (pin types, label, delete) in the same page fractions, so a second map_click can pick one. With the map zoomed in (map_zoom), u and v are fractions of the visible map area, which is the first page at zoom 1."}},
+ {"id": "map_zoom", "label": "Zoom the map", "availableIn": ["document"],
+  "params": {"type": "object", "required": ["level"], "properties": {"level": {"type": "number", "minimum": 1, "maximum": 4, "description": "Zoom level, 1 = the whole map"}, "centerU": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "description": "Map point shown in the middle, fraction of the map from the left"}, "centerV": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "description": "Fraction of the map from the top"}}},
+  "docs": {"summary": "Zooms the open map document (map view or map item) as the mouse wheel does, so a screenshot can show a zoomed view (T14). The centre is clamped so the map fills the view; the zoom is not saved and resets when a document opens. Result: `{zoom, centerU, centerV}` after clamping."}}
 ],
 )json"
 R"json("flows": [
@@ -276,7 +279,7 @@ R"json( {"id": "release-review", "name": "Release review: one scenario per playe
    {"do": "action", "action": "open_map", "expect": [{"path": "state", "op": "eq", "value": "document"}, {"path": "params.fog", "op": "eq", "value": true}]},
    {"do": "screenshot", "scenario": "map/fog-start", "label": "Map at the start (fog of war)", "maxWidth": 1280,
     "description": "M without a map item at the start of the game: the map view with fog of war.",
-    "checks": ["The hero arrow sits at Xardas' tower", "Only the area around the tower is uncovered", "Unexplored areas are dark parchment, explored ones clear", "The edge of the uncovered area is soft, not blocky"]},
+    "checks": ["The hero arrow sits at Xardas' tower", "Only the area around the tower is uncovered", "Unexplored areas are dark parchment, explored ones clear", "The edge of the uncovered area is soft, not blocky", "The fog stays on the parchment: its torn edges and the world behind are not darkened"]},
    {"do": "navigate", "state": "in_world", "params": {}},
    {"do": "action", "action": "teleport_waypoint", "params": {"waypoint": "NW_FARM1_OUT_01"}},
    {"do": "wait", "ms": 1000},
@@ -307,6 +310,10 @@ R"json( {"id": "release-review", "name": "Release review: one scenario per playe
    {"do": "screenshot", "scenario": "map/pin-picker", "label": "Pin icon picker", "maxWidth": 1280,
     "description": "A left click on an empty spot of the map: a new pin and its icon picker.",
     "checks": ["A new pin appears where the click was", "The icon bar with the six pin types, the label field and delete opens next to it", "The picker stays inside the map page"]},
+   {"do": "action", "action": "map_zoom", "params": {"level": 3, "centerU": 0.32, "centerV": 0.62}, "expect": [{"path": "data.mapPins.count", "op": "eq", "value": 5}]},
+   {"do": "screenshot", "scenario": "map/zoomed", "label": "Map zoomed in (3x)", "maxWidth": 1280,
+    "description": "The map view zoomed to 3x around the market and Lobart's farm (map_zoom, as the mouse wheel does), with the pins of map/pins and map/pin-picker.",
+    "checks": ["The zoomed map fills the parchment area, no empty space at the edges", "Pins are larger than on the whole map but still small next to the map details", "Pins, fog and hero arrow line up with the map as on the whole map", "Nothing is drawn outside the map area"]},
    {"do": "navigate", "state": "in_world", "params": {}},
    {"do": "action", "action": "give_item", "params": {"item": "ItWr_Passierschein"}},
    {"do": "action", "action": "open_document", "params": {"item": "ItWr_Passierschein"}, "expect": [{"path": "params.kind", "op": "eq", "value": "document"}]},

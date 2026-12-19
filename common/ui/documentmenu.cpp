@@ -1,8 +1,15 @@
 #include "documentmenu.h"
 #include "safearea.h"
 
+#include <Tempest/Application>
 #include <Tempest/Brush>
 #include <Tempest/Pixmap>
+
+#include <algorithm>
+#include <cstring>
+
+#include <zenkit/Texture.hh>
+#include <zenkit/Vfs.hh>
 
 #include "game/gamesession.h"
 #include "game/mapfog.h"
@@ -10,6 +17,7 @@
 #include "world/objects/interactive.h"
 #include "world/objects/npc.h"
 #include "world/world.h"
+#include "utils/fileext.h"
 #include "utils/gthfont.h"
 #include "utils/keycodec.h"
 #include "gothic.h"
@@ -26,10 +34,23 @@ static MapProjection::Rect projRect(const Rect& r) {
   return MapProjection::Rect{r.x, r.y, r.w, r.h};
   }
 
+static MapView::RectF rectF(const Rect& r) {
+  return MapView::RectF{float(r.x), float(r.y), float(r.w), float(r.h)};
+  }
+
+static bool inRectF(const MapView::RectF& r, float x, float y) {
+  return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+  }
+
 void DocumentMenu::show(const DocumentMenu::Show &doc) {
   document = doc;
   active   = true;
   fogValid = false;
+  // zoom and pan are not saved: every document opens showing the whole map
+  view.reset();
+  leftDown  = false;
+  dragging  = false;
+  lastClick = LastClick();
   // pins belong to the world of the hero when the document opened
   pinWorld.clear();
   auto world = Gothic::inst().world();
@@ -43,6 +64,8 @@ void DocumentMenu::close() {
   if(!active)
     return;
   active=false;
+  leftDown = false;
+  dragging = false;
   resetPinUi();
 
   if(document.mapView)
@@ -85,6 +108,26 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
     update();
     return;
     }
+  // zoom (T14): Home shows the whole map again, +/- zoom around the middle of the map
+  if(isMap()) {
+    const auto     viewR  = viewRect(pageLayout());
+    const Point    centre = Point(int(viewR.x + viewR.w * 0.5f), int(viewR.y + viewR.h * 0.5f));
+    const char32_t ch     = char32_t(e.code);
+    if(e.key == Event::K_Home) {
+      view.reset();
+      pinHover(mousePos);
+      update();
+      return;
+      }
+    if(ch == U'+' || ch == U'=') {
+      zoomBy(MapView::Step, centre);
+      return;
+      }
+    if(ch == U'-') {
+      zoomBy(1.f / MapView::Step, centre);
+      return;
+      }
+    }
 
   const auto act = keycodec.tr(e);
   if(e.key!=Event::K_ESCAPE && act!=KeyCodec::Inventory && act!=KeyCodec::Map){
@@ -102,10 +145,51 @@ void DocumentMenu::mouseDownEvent(MouseEvent& e) {
     e.ignore();
     return;
     }
+  if(e.button == Event::ButtonLeft && isMap()) {
+    // on maps the left button acts on release, so dragging can pan the map instead (T14)
+    leftDown = true;
+    dragging = false;
+    pressPos = e.pos();
+    dragPos  = e.pos();
+    return;
+    }
   if(pinPress(e.pos(), e.button))
     return;
   if(e.button == Event::ButtonRight)
     close();
+  }
+
+void DocumentMenu::mouseUpEvent(MouseEvent& e) {
+  if(!active || e.button != Event::ButtonLeft || !leftDown)
+    return;
+  const bool wasDrag = dragging;
+  leftDown           = false;
+  dragging           = false;
+  if(!wasDrag)
+    leftClick(e.pos());
+  update();
+  }
+
+void DocumentMenu::mouseDragEvent(MouseEvent& e) {
+  if(!active || !leftDown) {
+    e.ignore();
+    return;
+    }
+  const Point d = e.pos() - pressPos;
+  if(!dragging && d.x * d.x + d.y * d.y > DragThreshold * DragThreshold && pickerCellAt(pressPos) < 0) {
+    // past the threshold the press is a pan, not a click; pins under the pointer are not hovered meanwhile
+    dragging    = true;
+    hoverPin    = -1;
+    pickerHover = -1;
+    }
+  if(!dragging) {
+    e.ignore(); // below the threshold: hover as usual (mouseMoveEvent)
+    return;
+    }
+  view.panBy(viewRect(pageLayout()), float(e.x - dragPos.x), float(e.y - dragPos.y));
+  dragPos  = e.pos();
+  mousePos = e.pos();
+  update();
   }
 
 void DocumentMenu::mouseMoveEvent(MouseEvent& e) {
@@ -114,6 +198,76 @@ void DocumentMenu::mouseMoveEvent(MouseEvent& e) {
     return;
     }
   pinHover(e.pos());
+  }
+
+void DocumentMenu::mouseWheelEvent(MouseEvent& e) {
+  if(!active || !isMap()) {
+    e.ignore();
+    return;
+    }
+  mousePos = e.pos();
+  zoomBy(MapView::wheelFactor(e.delta), e.pos());
+  }
+
+bool DocumentMenu::isMap() const {
+  return active && (document.mapView || MapProjection::isMapBounds(projRect(document.wbounds)));
+  }
+
+auto DocumentMenu::viewRect(const std::vector<PageRect>& pgs) -> MapView::RectF {
+  if(pgs.empty())
+    return MapView::RectF();
+  int x0 = pgs[0].rect.x, y0 = pgs[0].rect.y, x1 = x0 + pgs[0].rect.w, y1 = y0 + pgs[0].rect.h;
+  for(auto& pg : pgs) {
+    x0 = std::min(x0, pg.rect.x);
+    y0 = std::min(y0, pg.rect.y);
+    x1 = std::max(x1, pg.rect.x + pg.rect.w);
+    y1 = std::max(y1, pg.rect.y + pg.rect.h);
+    }
+  return MapView::RectF{float(x0), float(y0), float(x1 - x0), float(y1 - y0)};
+  }
+
+void DocumentMenu::zoomBy(float factor, const Point& at) {
+  view.zoomAt(viewRect(pageLayout()), float(at.x), float(at.y), view.zoom * factor);
+  pinHover(mousePos);
+  update();
+  }
+
+bool DocumentMenu::setMapZoom(float level, float u, float v) {
+  if(!isMap())
+    return false;
+  view.setCenter(level, u, v);
+  pinHover(mousePos);
+  update();
+  return true;
+  }
+
+void DocumentMenu::leftClick(const Point& pos) {
+  syncPins();
+  auto           store = pinStore();
+  const uint64_t now   = Application::tickCount();
+  const Point    d     = pos - lastClick.pos;
+  const int      slack = 2 * DragThreshold;
+  if(lastClick.empty && now - lastClick.time <= DoubleClickMs && d.x * d.x + d.y * d.y <= slack * slack) {
+    // double click on an empty spot: show the whole map again; the pin the first click placed is removed
+    if(store != nullptr && lastClick.placed >= 0 && store->revision() == lastClick.revision)
+      removePin(lastClick.placed);
+    view.reset();
+    lastClick = LastClick();
+    pinHover(pos);
+    return;
+    }
+
+  LastClick click;
+  click.time  = now;
+  click.pos   = pos;
+  click.empty = inRectF(viewRect(pageLayout()), float(pos.x), float(pos.y)) && pickerCellAt(pos) < 0 && pinAt(pos) < 0;
+  const size_t count = hasPins() ? store->count(pinWorld) : 0;
+  pinPress(pos, Event::ButtonLeft);
+  if(click.empty && hasPins() && pickerOpen && store->count(pinWorld) == count + 1 && selectedPin == int(count)) {
+    click.placed   = selectedPin;
+    click.revision = store->revision();
+    }
+  lastClick = click;
   }
 
 auto DocumentMenu::pageLayout() const -> std::vector<PageRect> {
@@ -152,8 +306,16 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
   syncPins();
   const float scale = Gothic::interfaceScale(this);
 
-  Painter p(e);
-  for(auto& pg:pageLayout()) {
+  Painter    p(e);
+  const auto pgs   = pageLayout();
+  const auto viewR = viewRect(pgs);
+  // zoomed in, the pages are larger than the view: clip them to it (T14)
+  const bool clip = view.isZoomed();
+  if(clip) {
+    p.pushState();
+    p.setScissor(int(viewR.x), int(viewR.y), int(viewR.w), int(viewR.h));
+    }
+  for(auto& pg:pgs) {
     auto& i = *pg.page;
     const GthFont* fnt = nullptr;
     if(i.flg&F_Font)
@@ -169,14 +331,14 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     mgr.top    = int(float(mgr.top)   *scale);
     mgr.bottom = int(float(mgr.bottom)*scale);
 
-    const int x = pg.rect.x;
-    const int y = pg.rect.y;
-    const int w = pg.rect.w;
-    const int h = pg.rect.h;
+    const auto sr = view.toScreen(viewR, rectF(pg.rect));
+    const int  x  = int(sr.x);
+    const int  y  = int(sr.y);
+    const int  w  = int(sr.w);
+    const int  h  = int(sr.h);
 
     p.setBrush(*back);
-    p.drawRect(x,y,w,h,
-               0,0,back->w(),back->h());
+    p.drawRect(sr.x, sr.y, sr.w, sr.h, 0.f, 0.f, float(back->w()), float(back->h()));
 
     p.setBrush(Color(0.04f,0.04f,0.04f,1));
 
@@ -188,15 +350,17 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
 
     // overlays per page: fog, own pins, hero arrow
     if(document.mapView && document.fog)
-      drawFog(p, pg.rect);
-    drawPins(p, pg.rect);
-    drawPlayer(p, pg.rect);
+      drawFog(p, sr);
+    drawPins(p, viewR, pg.rect);
+    drawPlayer(p, viewR, pg.rect);
     }
+  if(clip)
+    p.popState();
   drawPicker(p);
   drawTooltip(p);
   }
 
-void DocumentMenu::drawPlayer(Painter& p, const Rect& page) {
+void DocumentMenu::drawPlayer(Painter& p, const MapView::RectF& viewR, const Rect& page) {
   auto pl = Gothic::inst().player();
   if(!document.showPlayer || cursor == nullptr || pl == nullptr)
     return;
@@ -206,14 +370,64 @@ void DocumentMenu::drawPlayer(Painter& p, const Rect& page) {
   float wy  = (pos.z - float(document.wbounds.y)) / float(document.wbounds.h);
 
   p.setBrush(*cursor);
-  int cx = page.x + int(wx * float(page.w));
-  int cy = page.y + int(wy * float(page.h));
+  float sx = 0, sy = 0;
+  view.toScreen(viewR, float(page.x) + wx * float(page.w), float(page.y) + wy * float(page.h), sx, sy);
+  const int cx = int(sx);
+  const int cy = int(sy);
 
   p.pushState();
   p.translate(cx, cy);
   p.rotate(-pl->rotation() - 90);
   p.drawRect(-cursor->w() / 2, -cursor->h() / 2, cursor->w(), cursor->h());
   p.popState();
+  }
+
+void DocumentMenu::loadFogMask() {
+  // alpha of the page texture: the fog covers only the parchment, not its transparent torn border (D-019)
+  std::string name;
+  if(!document.pages.empty())
+    name = (document.pages[0].flg & F_Backgr) ? document.pages[0].img : document.img;
+  if(name == maskName)
+    return;
+  maskName = name;
+  maskAlpha.clear();
+  maskW = 0;
+  maskH = 0;
+  // compiled textures only (as Resources loads them: NAME.TGA -> NAME-C.TEX); otherwise no mask
+  if(!FileExt::hasExt(name, "TGA"))
+    return;
+  std::string tex = name;
+  tex.resize(tex.size() + 2);
+  std::memcpy(&tex[0] + tex.size() - 6, "-C.TEX", 6);
+  const auto* entry = Resources::vdfsIndex().find(tex);
+  if(entry == nullptr)
+    return;
+  try {
+    constexpr uint32_t MaxSize = 1024;
+    zenkit::Texture    zt;
+    auto               rd = entry->open_read();
+    zt.load(rd.get());
+    uint32_t level = 0;
+    while(level + 1 < zt.mipmaps() && std::max(zt.mipmap_width(level), zt.mipmap_height(level)) > MaxSize)
+      ++level;
+    const auto     rgba = zt.as_rgba8(level);
+    const uint32_t w    = zt.mipmap_width(level);
+    const uint32_t h    = zt.mipmap_height(level);
+    if(w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4)
+      return;
+    const uint32_t step = std::max({1u, (w + MaxSize - 1) / MaxSize, (h + MaxSize - 1) / MaxSize});
+    maskW = w / step;
+    maskH = h / step;
+    maskAlpha.resize(size_t(maskW) * size_t(maskH));
+    for(uint32_t j = 0; j < maskH; ++j)
+      for(uint32_t i = 0; i < maskW; ++i)
+        maskAlpha[size_t(j) * maskW + i] = rgba[(size_t(j * step) * w + size_t(i * step)) * 4 + 3];
+    }
+  catch(...) {
+    maskAlpha.clear();
+    maskW = 0;
+    maskH = 0;
+    }
   }
 
 void DocumentMenu::updateFog() {
@@ -224,8 +438,9 @@ void DocumentMenu::updateFog() {
   auto& fog = game->mapFog();
   if(fogValid && fogRevision == fog.revision())
     return;
+  loadFogMask();
 
-  // one texel per fog cell, oriented like the page; bilinear sampling softens the edges
+  // the fog cells that intersect the world bounds, in world order
   const auto&   wb = document.wbounds;
   const int32_t x0 = MapFog::cellOf(float(std::min(wb.x, wb.x + wb.w)));
   const int32_t x1 = MapFog::cellOf(float(std::max(wb.x, wb.x + wb.w)));
@@ -233,18 +448,15 @@ void DocumentMenu::updateFog() {
   const int32_t z1 = MapFog::cellOf(float(std::max(wb.y, wb.y + wb.h)));
   const int32_t nx = x1 - x0 + 1;
   const int32_t nz = z1 - z0 + 1;
-  if(nx <= 0 || nz <= 0 || nx > 4096 || nz > 4096)
+  if(!MapProjection::isMapBounds(projRect(wb)) || nx <= 0 || nz <= 0 || nx > 4096 || nz > 4096)
     return;
-
-  auto cellX = [&](int32_t i) { return wb.w > 0 ? x0 + i : x1 - i; };
-  auto cellZ = [&](int32_t j) { return wb.h > 0 ? z0 + j : z1 - j; };
 
   const auto name = world->name();
 
   std::vector<uint8_t> open(size_t(nx * nz));
   for(int32_t j = 0; j < nz; ++j)
     for(int32_t i = 0; i < nx; ++i) {
-      const int32_t cx = cellX(i), cz = cellZ(j);
+      const int32_t cx = x0 + i, cz = z0 + j;
       bool          o  = fog.isRevealed(name, cx, cz);
       const float   wx = (float(cx) + 0.5f) * float(MapFog::CellSize);
       const float   wz = (float(cz) + 0.5f) * float(MapFog::CellSize);
@@ -254,9 +466,8 @@ void DocumentMenu::updateFog() {
       open[size_t(j * nx + i)] = o ? 1 : 0;
       }
 
-  // dark parchment; fog next to explored cells is lighter, so the border fades over about two cells
-  Pixmap pm(uint32_t(nx), uint32_t(nz), TextureFormat::RGBA8);
-  auto   px = reinterpret_cast<uint8_t*>(pm.data());
+  // fog per cell: dark parchment; fog next to explored cells is lighter, so the border fades over about two cells
+  std::vector<float> cell(size_t(nx * nz));
   for(int32_t j = 0; j < nz; ++j)
     for(int32_t i = 0; i < nx; ++i) {
       int closed = 0;
@@ -266,33 +477,64 @@ void DocumentMenu::updateFog() {
           if(ii < 0 || jj < 0 || ii >= nx || jj >= nz || open[size_t(jj * nx + ii)] == 0)
             ++closed;
           }
-      const float a = open[size_t(j * nx + i)] ? 0.f : 0.88f * (0.35f + 0.65f * float(closed - 1) / 8.f);
-      auto        p = px + 4 * size_t(j * nx + i);
-      p[0]          = 41;
-      p[1]          = 31;
-      p[2]          = 20;
-      p[3]          = uint8_t(a * 255.f);
+      cell[size_t(j * nx + i)] = open[size_t(j * nx + i)] ? 0.f : 0.88f * (0.35f + 0.65f * float(closed - 1) / 8.f);
       }
-  fogTex = Resources::loadTexturePm(pm);
 
-  auto texel = [](float v, int32_t c0, int32_t c1, bool up) {
-    return up ? (v - float(c0) * float(MapFog::CellSize)) / float(MapFog::CellSize)
-              : (float(c1 + 1) * float(MapFog::CellSize) - v) / float(MapFog::CellSize);
+  // texture over the page (rows follow wbounds.h, negative in G2): one texel per mask texel, fog interpolated
+  // between cell centres, times the alpha of the page texture; without a mask four texels per cell
+  const bool     hasMask = !maskAlpha.empty();
+  const uint32_t tw      = hasMask ? maskW : uint32_t(std::min(nx * 4, 1024));
+  const uint32_t th      = hasMask ? maskH : uint32_t(std::min(nz * 4, 1024));
+  struct Sample {
+    int32_t i0 = 0, i1 = 0;
+    float   t = 0;
     };
-  fogUv[0]    = texel(float(wb.x), x0, x1, wb.w > 0);
-  fogUv[1]    = texel(float(wb.y), z0, z1, wb.h > 0);
-  fogUv[2]    = texel(float(wb.x + wb.w), x0, x1, wb.w > 0);
-  fogUv[3]    = texel(float(wb.y + wb.h), z0, z1, wb.h > 0);
+  auto sample = [](float wc, int32_t c0, int32_t n) {
+    // world coordinate -> the two neighbouring cell centres and the weight of the second
+    const float f  = wc / float(MapFog::CellSize) - 0.5f - float(c0);
+    const float fl = std::floor(f);
+    Sample      s;
+    s.t  = f - fl;
+    s.i0 = std::clamp(int32_t(fl), 0, n - 1);
+    s.i1 = std::clamp(int32_t(fl) + 1, 0, n - 1);
+    return s;
+  };
+  std::vector<Sample> colX(tw);
+  for(uint32_t i = 0; i < tw; ++i)
+    colX[i] = sample(float(wb.x) + (float(i) + 0.5f) / float(tw) * float(wb.w), x0, nx);
+
+  Pixmap pm(tw, th, TextureFormat::RGBA8);
+  auto   px = reinterpret_cast<uint8_t*>(pm.data());
+  for(uint32_t j = 0; j < th; ++j) {
+    const Sample sz = sample(float(wb.y) + (float(j) + 0.5f) / float(th) * float(wb.h), z0, nz);
+    const float* r0 = &cell[size_t(sz.i0 * nx)];
+    const float* r1 = &cell[size_t(sz.i1 * nx)];
+    for(uint32_t i = 0; i < tw; ++i) {
+      const Sample& sx = colX[i];
+      const float   a0 = r0[sx.i0] + (r0[sx.i1] - r0[sx.i0]) * sx.t;
+      const float   a1 = r1[sx.i0] + (r1[sx.i1] - r1[sx.i0]) * sx.t;
+      float         a  = a0 + (a1 - a0) * sz.t;
+      if(hasMask)
+        a *= float(maskAlpha[size_t(j) * tw + i]) / 255.f;
+      auto p = px + 4 * (size_t(j) * tw + i);
+      p[0]   = 41;
+      p[1]   = 31;
+      p[2]   = 20;
+      p[3]   = uint8_t(std::clamp(a, 0.f, 1.f) * 255.f + 0.5f);
+      }
+    }
+  fogTex      = Resources::loadTexturePm(pm);
   fogRevision = fog.revision();
   fogValid    = true;
   }
 
-void DocumentMenu::drawFog(Painter& p, const Rect& page) {
+void DocumentMenu::drawFog(Painter& p, const MapView::RectF& page) {
   updateFog();
   if(!fogValid)
     return;
+  // the texture covers exactly the page, which is the world rectangle of Doc_SetLevelCoords
   p.setBrush(Brush(fogTex, PaintDevice::Alpha, ClampMode::ClampToEdge));
-  p.drawRect(page.x, page.y, page.w, page.h, fogUv[0], fogUv[1], fogUv[2], fogUv[3]);
+  p.drawRect(page.x, page.y, page.w, page.h, 0.f, 0.f, float(fogTex.w()), float(fogTex.h()));
   }
 
 // --- own map pins (T2c) ---
@@ -341,11 +583,22 @@ bool DocumentMenu::hasPins() const {
   }
 
 float DocumentMenu::pinRadius() const {
-  return 7.f * Gothic::interfaceScale(this);
+  // T14: 60 % of the T2c size at zoom 1, growing with the square root of the zoom (D-019)
+  return 7.f * Gothic::interfaceScale(this) * MapView::pinScale(view.zoom);
   }
 
 bool DocumentMenu::pinPos(const Rect& page, const MapPins::Pin& pin, PointF& out) const {
   return MapProjection::worldToPage(projRect(page), projRect(document.wbounds), pin.x, pin.z, out.x, out.y);
+  }
+
+bool DocumentMenu::pinScreenPos(const MapView::RectF& viewR, const Rect& page, const MapPins::Pin& pin,
+                                PointF& out) const {
+  // layout position on the page, then through the zoom; only pins on the page and in the view are shown
+  PointF l;
+  if(!pinPos(page, pin, l) || !MapProjection::inPage(projRect(page), l.x, l.y))
+    return false;
+  view.toScreen(viewR, l.x, l.y, out.x, out.y);
+  return inRectF(viewR, out.x, out.y);
   }
 
 int DocumentMenu::pinAt(const Point& pos, int* page) const {
@@ -356,12 +609,13 @@ int DocumentMenu::pinAt(const Point& pos, int* page) const {
   const float hit  = pinRadius() + 4.f * Gothic::interfaceScale(this);
   float       best = hit * hit;
   int         ret  = -1;
-  auto&       list = store->pins(pinWorld);
-  auto        pgs  = pageLayout();
+  auto&       list  = store->pins(pinWorld);
+  auto        pgs   = pageLayout();
+  const auto  viewR = viewRect(pgs);
   for(size_t pg = 0; pg < pgs.size(); ++pg)
     for(size_t i = 0; i < list.size(); ++i) {
       PointF c;
-      if(!pinPos(pgs[pg].rect, list[i], c) || !MapProjection::inPage(projRect(pgs[pg].rect), c.x, c.y))
+      if(!pinScreenPos(viewR, pgs[pg].rect, list[i], c))
         continue;
       const float dx = c.x - float(pos.x), dy = c.y - float(pos.y);
       if(dx * dx + dy * dy <= best) {
@@ -385,6 +639,7 @@ bool DocumentMenu::pickerLayout(Rect& panel, int& cell) const {
   PointF      c;
   if(!pinPos(page, store->pins(pinWorld)[size_t(selectedPin)], c))
     return false;
+  view.toScreen(viewRect(pgs), c.x, c.y, c.x, c.y);
 
   const float scale = Gothic::interfaceScale(this);
   const auto& fnt   = Resources::font(scale);
@@ -539,13 +794,16 @@ bool DocumentMenu::pinPress(const Point& pos, Event::MouseButton button) {
       update();
       return true;
       }
-    // an empty spot of a page inside the world bounds: a new pin
-    auto pgs = pageLayout();
-    for(size_t pg = 0; pg < pgs.size(); ++pg) {
+    // an empty spot of a page inside the world bounds and the view: a new pin
+    auto       pgs   = pageLayout();
+    const auto viewR = viewRect(pgs);
+    float      lx = 0, ly = 0;
+    view.toLayout(viewR, float(pos.x), float(pos.y), lx, ly);
+    for(size_t pg = 0; pg < pgs.size() && inRectF(viewR, float(pos.x), float(pos.y)); ++pg) {
       const auto pr = projRect(pgs[pg].rect);
       float      wx = 0, wz = 0;
-      if(!MapProjection::inPage(pr, float(pos.x), float(pos.y)) ||
-         !MapProjection::pageToWorld(pr, projRect(document.wbounds), float(pos.x), float(pos.y), wx, wz) ||
+      if(!MapProjection::inPage(pr, lx, ly) ||
+         !MapProjection::pageToWorld(pr, projRect(document.wbounds), lx, ly, wx, wz) ||
          !MapProjection::inWorld(projRect(document.wbounds), wx, wz))
         continue;
       MapPins::Pin p;
@@ -699,18 +957,21 @@ void DocumentMenu::drawPinIcon(Painter& p, float cx, float cy, float r, MapPins:
     }
   }
 
-void DocumentMenu::drawPins(Painter& p, const Rect& page) {
+void DocumentMenu::drawPins(Painter& p, const MapView::RectF& viewR, const Rect& page) {
   auto store = pinStore();
   if(!hasPins() || store == nullptr)
     return;
   const float r    = pinRadius();
   auto&       list = store->pins(pinWorld);
-  const auto  pr   = projRect(page);
+  // clipped to the page on the screen, inside the view
+  const auto  sp = view.toScreen(viewR, rectF(page));
+  const float x0 = std::max(sp.x, viewR.x), y0 = std::max(sp.y, viewR.y);
+  const float x1 = std::min(sp.x + sp.w, viewR.x + viewR.w), y1 = std::min(sp.y + sp.h, viewR.y + viewR.h);
   p.pushState();
-  p.setScissor(page);
+  p.setScissor(int(x0), int(y0), int(x1 - x0), int(y1 - y0));
   for(size_t i = 0; i < list.size(); ++i) {
     PointF c;
-    if(!pinPos(page, list[i], c) || !MapProjection::inPage(pr, c.x, c.y))
+    if(!pinScreenPos(viewR, page, list[i], c))
       continue;
     const bool hl = int(i) == hoverPin || (pickerOpen && int(i) == selectedPin);
     drawPinIcon(p, c.x, c.y, r, list[i].type, hl);

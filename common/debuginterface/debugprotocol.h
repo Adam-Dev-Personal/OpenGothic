@@ -73,9 +73,10 @@ class DebugProtocol final {
       float       z      = 0;
       int         type   = 0; // add_map_pin: MapPins::Type
       std::string label;      // add_map_pin: valid UTF-8, at most MapPins::MaxLabel characters
-      float       u      = 0; // map_click: fraction of the first page from the left / top
+      float       u      = 0; // map_click: fraction of the first page from the left / top; map_zoom: centre
       float       v      = 0;
       int         button = 1; // map_click: 0 none (move only), 1 left, 2 right
+      float       level  = 1; // map_zoom: zoom level, 1 = whole map
       bool        intro  = false; // new_game: play the intro video instead of skipping it
       };
 
