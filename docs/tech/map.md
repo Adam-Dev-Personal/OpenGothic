@@ -222,4 +222,3 @@ Hit tests use the screen positions: `pinScreenPos()` (layout position on the pag
 ### Debug interface
 
 `map_zoom {level, centerU, centerV}` (`setMapZoom()`) sets the zoom and centre directly, so a screenshot can show a zoomed map; result `{zoom, centerU, centerV}` after clamping. `map_click` keeps taking fractions of the first layout page, which is the visible map area, so zoomed in they address what is on screen ([debug-interface.md](debug-interface.md)).
-
