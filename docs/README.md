@@ -34,6 +34,7 @@ What the fork adds for players: behaviour, controls and settings.
 | [features/README.md](features/README.md) | Feature list with status |
 | [mouse-cursor.md](features/mouse-cursor.md) | In progress |
 | [map.md](features/map.md) | In progress |
+| [console-commands.md](features/console-commands.md) | In progress |
 
 ## Extending these docs
 

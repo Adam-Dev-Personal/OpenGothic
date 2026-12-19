@@ -48,6 +48,43 @@ static bool fromString(std::string_view str, float& t) {
   return true;
   }
 
+static std::string_view nthWord(std::string_view str, size_t n) {
+  for(size_t i=0; i<n; ++i) {
+    const size_t sp = str.find(' ');
+    if(sp == std::string_view::npos)
+      return "";
+    str = str.substr(sp + 1);
+    }
+  return str.substr(0, str.find(' '));
+  }
+
+static const struct {
+  std::string_view name;
+  Attribute        atr;
+  } respecAttributes[] = {
+  {"str",     ATR_STRENGTH},
+  {"dex",     ATR_DEXTERITY},
+  {"hp",      ATR_HITPOINTS},
+  {"hpmax",   ATR_HITPOINTSMAX},
+  {"mana",    ATR_MANA},
+  {"manamax", ATR_MANAMAX},
+  };
+
+static const struct {
+  std::string_view name;
+  Talent           talent;
+  } respecTalents[] = {
+  {"1h",       TALENT_1H},
+  {"2h",       TALENT_2H},
+  {"bow",      TALENT_BOW},
+  {"crossbow", TALENT_CROSSBOW},
+  };
+
+// G2 keeps the fight-talent percentage in C_NPC.HitChance, G1 in the talent value
+static int32_t fightChance(const Npc& pl, Talent t) {
+  return Gothic::inst().version().game == 2 ? pl.hitChance(t) : pl.talentValue(t);
+  }
+
 Marvin::Marvin() {
   /* Legend:
    %c - instance variable from script
@@ -110,6 +147,19 @@ Marvin::Marvin() {
     {"save game",                  C_Invalid},
     {"save zen",                   C_Invalid},
     {"set time %d %d",             C_SetTime},
+    {"set attribute str %d",       C_SetAttribute},
+    {"set attribute dex %d",       C_SetAttribute},
+    {"set attribute hp %d",        C_SetAttribute},
+    {"set attribute hpmax %d",     C_SetAttribute},
+    {"set attribute mana %d",      C_SetAttribute},
+    {"set attribute manamax %d",   C_SetAttribute},
+    {"set talent 1h %d %d",        C_SetTalent},
+    {"set talent 2h %d %d",        C_SetTalent},
+    {"set talent bow %d %d",       C_SetTalent},
+    {"set talent crossbow %d %d",  C_SetTalent},
+    {"set lp %d",                  C_SetLp},
+    {"edit abilities",             C_ShowAbilities},
+    {"show abilities",             C_ShowAbilities},
     {"spawnmass %d",               C_Invalid},
     {"spawnmass giga %d",          C_Invalid},
     {"toggle desktop",             C_ToggleDesktop},
@@ -442,6 +492,25 @@ bool Marvin::exec(std::string_view v) {
         return false;
       return setTime(*world, ret.argv[0], ret.argv[1]);
       }
+    case C_SetAttribute: {
+      Npc* pl = respecHero("set attribute");
+      return pl != nullptr && setAttribute(*pl, nthWord(ret.cmd.cmd, 2), ret.argv[0]);
+      }
+    case C_SetTalent: {
+      Npc* pl = respecHero("set talent");
+      return pl != nullptr && setTalent(*pl, nthWord(ret.cmd.cmd, 2), ret.argv[0], ret.argv[1]);
+      }
+    case C_SetLp: {
+      Npc* pl = respecHero("set lp");
+      return pl != nullptr && setLearningPoints(*pl, ret.argv[0]);
+      }
+    case C_ShowAbilities: {
+      Npc* pl = respecHero(ret.cmd.cmd);
+      if(pl == nullptr)
+        return false;
+      printAbilities(*pl);
+      return true;
+      }
     case C_PrintVar: {
       World* world  = Gothic::inst().world();
       if(world==nullptr)
@@ -607,6 +676,83 @@ bool Marvin::goToVob(World& world, Npc& player, Camera& c, std::string_view name
   player.updateTransform();
   c.reset();
   return true;
+  }
+
+Npc* Marvin::respecHero(std::string_view what) {
+  auto& g = Gothic::inst();
+  if(!g.isMarvinEnabled()) {
+    print(string_frm(what, ": only available in Marvin mode"));
+    return nullptr;
+    }
+  if(g.world()==nullptr || g.player()==nullptr) {
+    print(string_frm(what, ": no world is loaded"));
+    return nullptr;
+    }
+  return g.player();
+  }
+
+bool Marvin::setAttribute(Npc& pl, std::string_view name, std::string_view value) {
+  int32_t v = 0;
+  if(!fromString(value, v) || v<0) {
+    print(string_frm("set attribute ", name, ": value must be a number of 0 or more"));
+    return false;
+    }
+  for(auto& i:respecAttributes) {
+    if(i.name != name)
+      continue;
+    if(v<1 && (i.atr==ATR_HITPOINTS || i.atr==ATR_HITPOINTSMAX)) {
+      print(string_frm("set attribute ", name, ": value must be at least 1"));
+      return false;
+      }
+    pl.setAttribute(i.atr, v);
+    printAbilities(pl);
+    return true;
+    }
+  return false;
+  }
+
+bool Marvin::setTalent(Npc& pl, std::string_view name, std::string_view lvl, std::string_view chance) {
+  int32_t l = 0, c = 0;
+  if(!fromString(lvl, l) || l<0 || l>2) {
+    print(string_frm("set talent ", name, ": level must be 0, 1 or 2"));
+    return false;
+    }
+  if(!chance.empty() && (!fromString(chance, c) || c<0 || c>100)) {
+    print(string_frm("set talent ", name, ": hit chance must be 0 to 100"));
+    return false;
+    }
+  for(auto& i:respecTalents) {
+    if(i.name != name)
+      continue;
+    pl.setTalentSkill(i.talent, l);
+    if(!chance.empty() && Gothic::inst().version().game == 2)
+      pl.setHitChance(i.talent, c);
+    else if(!chance.empty())
+      pl.setTalentValue(i.talent, c);
+    printAbilities(pl);
+    return true;
+    }
+  return false;
+  }
+
+bool Marvin::setLearningPoints(Npc& pl, std::string_view value) {
+  int32_t v = 0;
+  if(!fromString(value, v) || v<0) {
+    print("set lp: value must be a number of 0 or more");
+    return false;
+    }
+  pl.handle().lp = v;
+  printAbilities(pl);
+  return true;
+  }
+
+void Marvin::printAbilities(const Npc& pl) {
+  print(string_frm("str ", pl.attribute(ATR_STRENGTH), "  dex ", pl.attribute(ATR_DEXTERITY), "  hp ",
+                   pl.attribute(ATR_HITPOINTS), "/", pl.attribute(ATR_HITPOINTSMAX), "  mana ", pl.attribute(ATR_MANA),
+                   "/", pl.attribute(ATR_MANAMAX), "  lp ", pl.learningPoints()));
+  for(auto& i : respecTalents)
+    print(string_frm("talent ", i.name, ": level ", pl.talentSkill(i.talent), ", hit chance ",
+                     fightChance(pl, i.talent), "%"));
   }
 
 std::string_view Marvin::completeInstanceName(std::string_view inp, bool& fullword) const {

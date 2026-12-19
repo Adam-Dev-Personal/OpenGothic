@@ -215,7 +215,7 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 
 | Action | Params | Available in | Result / notes |
 | --- | --- | --- | --- |
-| `marvin` | `command` | `in_world`, `console` | `{output}` with the console output; unknown commands fail |
+| `marvin` | `command` | `in_world`, `console` | `{output}` with the console output; unknown commands fail. The respec commands (`set attribute`, `set talent`, `set lp`, `show abilities`, see [console commands](../features/console-commands.md)) also need Marvin mode: start the game with `-devmode` |
 | `teleport_waypoint` | `waypoint` | `in_world` | the waypoint must exist in the current world (also tried in upper case); uses Marvin's `goto waypoint` |
 | `give_item` | `item` (alias `instance`), `count` (alias `amount`, 1–10000) | `in_world`, `inventory` | the item must be a C_ITEM instance |
 | `set_time` | `hour` (0–23), `minute` (0–59, default 0), `day` (optional) | `in_world` | without `day`, moves forward to the next hour:minute (Marvin's `set time`) |

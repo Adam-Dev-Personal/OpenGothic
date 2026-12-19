@@ -207,6 +207,7 @@ class Npc final {
     void       setTalentValue(Talent t,int32_t lvl);
     int32_t    talentValue(Talent t) const;
     int32_t    hitChance(Talent t) const;
+    void       setHitChance(Talent t, int32_t v);
 
     void       setRefuseTalk(uint64_t milis);
     bool       isRefuseTalk() const;
@@ -215,6 +216,7 @@ class Npc final {
     bool       canSneak() const;
     int32_t    attribute (Attribute a) const;
     bool       changeAttribute(Attribute a, int32_t val);
+    void       setAttribute(Attribute a, int32_t val);
     void       changeHitpoints(int32_t val, bool allowUnconscious = false);
     int32_t    protection(Protection p) const;
     void       changeProtection(Protection p, int32_t val);

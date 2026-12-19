@@ -1207,6 +1207,11 @@ int32_t Npc::hitChance(Talent t) const {
   return 0;
   }
 
+void Npc::setHitChance(Talent t, int32_t v) {
+  if(t < zenkit::INpc::hitchance_count)
+    hnpc->hitchance[t] = v;
+  }
+
 bool Npc::isRefuseTalk() const {
   return refuseTalkMilis>=owner.tickCount();
   }
@@ -1254,6 +1259,17 @@ bool Npc::changeAttribute(Attribute a, int32_t val) {
   if(val<0)
     invent.invalidateCond(*this);
   return true;
+  }
+
+void Npc::setAttribute(Attribute a, int32_t val) {
+  if(a >= ATR_MAX)
+    return;
+  const int32_t prev             = hnpc->attribute[a];
+  hnpc->attribute[a]             = std::max(val, 0);
+  hnpc->attribute[ATR_HITPOINTS] = std::min(hnpc->attribute[ATR_HITPOINTS], hnpc->attribute[ATR_HITPOINTSMAX]);
+  hnpc->attribute[ATR_MANA]      = std::min(hnpc->attribute[ATR_MANA], hnpc->attribute[ATR_MANAMAX]);
+  if(hnpc->attribute[a] < prev)
+    invent.invalidateCond(*this);
   }
 
 void Npc::changeHitpoints(int32_t val, bool allowUnconscious) {
