@@ -6,15 +6,20 @@ waypoint groups and notable places below (ZONES) are the reviewable source. Edit
 script again, never the generated file.
 
 How an outline is made (docs/tech/map.md#zone-data):
-  1. Every waypoint is given to the first zone whose patterns match its name (exclude patterns win).
-     Music-zone boxes of the world (oCZoneMusic, e.g. LOBARTSHOF_LOB) are hints: their grid points
-     count where they lie near the zone's own waypoints.
+  1. Every waypoint is given to the first zone whose patterns match its name (exclude patterns win)
+     and that lies in the zone's `area`, if it has one. Music-zone boxes of the world (oCZoneMusic,
+     e.g. LOBARTSHOF_LOB) are hints: their grid points count where they lie near the zone's own
+     waypoints (and in its area).
   2. Each point covers a disc of the zone's padding on a grid of CELL world units; a cell belongs to
-     the zone of its nearest point, so zones do not overlap. Gaps up to `close` are filled
-     (morphological closing into unowned cells only).
-  3. The outer contour of the largest connected part is traced (holes are dropped), simplified
-     (Douglas-Peucker) to at most MAX_POINTS points, keeping the polygon simple, and clipped to the
-     map's world rectangle.
+     the zone of its nearest point. Gaps up to `close` are filled (morphological closing into unowned
+     cells only). Cells off the parchment are dropped: the map texture's alpha (MAP_<WORLD>.pam, the
+     same mask as the fog) must be at least ALPHA_MIN, MASK_MARGIN cells away from its torn edge.
+  3. Smoothing on the grid: closing then opening with OPEN_CELLS (fills notches, removes spikes and
+     thin bridges; may overlap a neighbour by a few cells), again only on the parchment. The outer
+     contour of the largest connected part is traced (holes are dropped), clipped to the map's world
+     rectangle, rounded with CHAIKIN corner-cutting passes and simplified (Douglas-Peucker) to at most
+     MAX_POINTS points, keeping the polygon simple and every shortcut on the parchment; corners sharper
+     than 55 degrees are dropped afterwards.
   4. Zones with a hand-drawn `outline` (the city quarters, whose waypoints are too dense and mixed
      for step 2) skip steps 2-3; their cells are reserved first, so generated zones stay out of them.
      The script reports the share of their waypoints that lie inside.
@@ -49,6 +54,10 @@ CELL = 200          # grid cell in world units
 MAX_POINTS = 30     # outline points per zone
 MIN_POINTS = 6
 MUSIC_STEP = 500    # sample spacing inside music-zone boxes
+ALPHA_MIN = 160     # map texture alpha from which a texel counts as parchment (the fog uses the same alpha)
+MASK_MARGIN = 3     # cells kept free along the parchment's edge
+OPEN_CELLS = 3      # closing and opening radius in cells: fills notches, removes spikes and thin bridges
+CHAIKIN = 2         # corner-cutting iterations on the traced contour before simplifying
 
 # World rectangles of the map items (Doc_SetLevelCoords: left, top, right, bottom), docs/tech/map.md.
 WORLDS = {
@@ -58,12 +67,15 @@ WORLDS = {
 }
 
 
-def Z(world, zid, de, en, wp, exclude=(), music=(), pad=1200, close=None, places=(), label=None, outline=None):
+def Z(world, zid, de, en, wp, exclude=(), music=(), pad=1200, close=None, places=(), label=None, outline=None,
+      area=None):
     """A zone. pad: radius around each source point; close: gap size that is filled (default: pad);
-    outline: hand-drawn polygon (world x/z) instead of a generated one; label: fixed label point."""
+    outline: hand-drawn polygon (world x/z) instead of a generated one; label: fixed label point;
+    area: (xmin, zmin, xmax, zmax) or a list of such rectangles; only waypoints and music points inside count
+    (other waypoints fall through to later zones)."""
     return dict(world=world, id=zid, de=de, en=en, wp=list(wp), exclude=list(exclude), music=list(music),
                 pad=pad, close=pad if close is None else close, places=list(places), label=label,
-                outline=outline)
+                outline=outline, area=area)
 
 
 def P(de, en, at):
@@ -159,13 +171,20 @@ ZONES = [
     Z(NW, 'troll_canyon', 'Trollschlucht', 'Troll Canyon',
       [r'NW_TROLLAREA_BRIGDE.*', r'NW_TROLLAREA_TROLLROCKCAVE.*', r'TROLL', r'TROLLROCKCAVE'],
       music=[('TROLLSCHLUCHT_TRO', None)], pad=1200),
+    # The highlands east of the troll canyon have few, scattered waypoints (NW_TROLLAREA_PATH runs through
+    # all of them); split by position into the cave in the north, the plateau and the river in the south.
+    Z(NW, 'mage_cave', 'Magierhöhle', "Mages' Cave",
+      [r'NW_MAGECAVE.*', r'MAGECAVE', r'NW_TROLLAREA_PATH.*'], area=(55000, 40000, 80000, 50000), pad=1300),
+    Z(NW, 'riverside', 'Flussufer', 'Riverside',
+      [r'NW_TROLLAREA_(RIVERSIDE|GOBBO|NOVCHASE|RATS|PATH|PLANE).*', r'RIVERSIDECAVE', r'NW_LL.*',
+       r'NW_KRONKELLARES.*', r'WP_KRONKELLARES.*'], area=(50000, 9000, 80000, 19000), pad=1300, close=1600),
     Z(NW, 'highlands', 'Hochland', 'Highlands',
-      [r'NW_TROLLAREA_(PATH|PLANE|TROLLLAKECAVE|RIVERSIDE|GOBBO|NOVCHASE|RATS).*', r'NW_LL.*',
-       r'NW_KRONKELLARES.*', r'WP_KRONKELLARES.*', r'NW_MAGECAVE.*', r'MAGECAVE', r'TROLLLAKECAVE',
-       r'RIVERSIDECAVE'], pad=1600, close=2400),
+      [r'NW_TROLLAREA_(PATH|PLANE|TROLLLAKECAVE).*', r'TROLLLAKECAVE'], pad=1300, close=1600),
     Z(NW, 'excavation', 'Ausgrabungsstätte', 'Excavation Site',
       [r'NW_TROLLAREA_(RUINS|PORTAL|PORTALTEMPEL).*', r'PORTAL', r'MAYA', r'AMBOSS'],
       music=[('MAYATEMPEL_MAY', None), ('NWPORTAL_NWP', None)], pad=1200,
+      # the temple reaches under the parchment's torn east edge; stay below the tear at z ~ 30000
+      area=[(60000, 12000, 80000, 42000), (60000, 12000, 90000, 28500)],
       places=[P('Portal', 'Portal', 'PORTAL')]),
     Z(NW, 'sekob', 'Sekobs Hof', "Sekob's Farm",
       [r'NW_FARM4_(?!WOOD).*', r'FARM4', r'NW_FLEEDMT.*'], pad=1000),
@@ -302,7 +321,8 @@ def clip_rect(poly, xmin, zmin, xmax, zmax):
     return poly
 
 
-def dp(points, eps):
+def dp(points, eps, seg_ok=None):
+    """Douglas-Peucker; seg_ok(a, b) can refuse a shortcut (e.g. one that leaves the parchment)."""
     if len(points) < 3:
         return points
     a, b = points[0], points[-1]
@@ -311,13 +331,51 @@ def dp(points, eps):
         d = seg_dist(points[i][0], points[i][1], a, b)
         if d > best:
             best, idx = d, i
-    if best <= eps:
+    if best <= eps and (seg_ok is None or seg_ok(a, b)):
         return [a, b]
-    left = dp(points[:idx + 1], eps)
-    return left[:-1] + dp(points[idx:], eps)
+    left = dp(points[:idx + 1], eps, seg_ok)
+    return left[:-1] + dp(points[idx:], eps, seg_ok)
 
 
-def simplify_ring(ring, max_points):
+def chaikin(ring, iterations):
+    """Corner cutting of a closed ring: every edge is replaced by its 1/4 and 3/4 points."""
+    for _ in range(iterations):
+        out = []
+        n = len(ring)
+        for k in range(n):
+            a, b = ring[k], ring[(k + 1) % n]
+            out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+            out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+        ring = out
+    return ring
+
+
+def despike(poly, seg_ok=None, min_angle=55):
+    """Drops corners sharper than min_angle degrees (spikes and slits the simplification left), as long as
+    the polygon stays simple, keeps MIN_POINTS and the new edge passes seg_ok."""
+    changed = True
+    while changed and len(poly) > MIN_POINTS:
+        changed = False
+        n = len(poly)
+        for k in range(n):
+            a, b, c = poly[k - 1], poly[k], poly[(k + 1) % n]
+            u, v = (a[0] - b[0], a[1] - b[1]), (c[0] - b[0], c[1] - b[1])
+            lu, lv = math.hypot(*u), math.hypot(*v)
+            if lu == 0 or lv == 0:
+                cand = poly[:k] + poly[k + 1:]
+            else:
+                cosang = max(-1.0, min(1.0, (u[0] * v[0] + u[1] * v[1]) / (lu * lv)))
+                if math.degrees(math.acos(cosang)) >= min_angle:
+                    continue
+                cand = poly[:k] + poly[k + 1:]
+            if is_simple(cand) and (seg_ok is None or seg_ok(a, c)):
+                poly = cand
+                changed = True
+                break
+    return poly
+
+
+def simplify_ring(ring, max_points, seg_ok=None):
     # split the ring at the two points farthest apart, simplify both halves
     n = len(ring)
     far = max(range(n), key=lambda i: (ring[i][0] - ring[0][0]) ** 2 + (ring[i][1] - ring[0][1]) ** 2)
@@ -326,9 +384,9 @@ def simplify_ring(ring, max_points):
     eps = CELL * 0.75
     best = None
     while eps < 100000:
-        out = dp(first, eps)[:-1] + dp(second, eps)[:-1]
+        out = dp(first, eps, seg_ok)[:-1] + dp(second, eps, seg_ok)[:-1]
         if MIN_POINTS <= len(out) <= max_points and is_simple(out):
-            return out
+            return despike(out, seg_ok)
         if len(out) < MIN_POINTS:
             break
         if len(out) <= max_points and best is None:
@@ -339,12 +397,22 @@ def simplify_ring(ring, max_points):
 
 # ---------------------------------------------------------------------------------------------- zones
 
+def in_area(area, x, z):
+    """area: None, one (xmin, zmin, xmax, zmax) rectangle or a list of them."""
+    if not area:
+        return True
+    rects = [area] if isinstance(area[0], (int, float)) else area
+    return any(r[0] <= x <= r[2] and r[1] <= z <= r[3] for r in rects)
+
+
 def zone_points(world, wps, music):
     zones = [z for z in ZONES if z['world'] == world]
     owner = {}
     for name in sorted(wps):
         for zi, z in enumerate(zones):
             if any(re.fullmatch(e, name) for e in z['exclude']):
+                continue
+            if not in_area(z['area'], *wps[name]):
                 continue
             if any(re.fullmatch(p, name) for p in z['wp']):
                 owner[name] = zi
@@ -368,6 +436,8 @@ def zone_points(world, wps, music):
                 for i in range(nx + 1):
                     for j in range(nz + 1):
                         x, zz = x0 + (x1 - x0) * i / nx, z0 + (z1 - z0) * j / nz
+                        if not in_area(z['area'], x, zz):
+                            continue
                         if any(math.hypot(x - p[0], zz - p[1]) <= near for p in own_wps):
                             pts[zi].append((x, zz))
     return zones, pts, owner
@@ -398,7 +468,48 @@ def close_mask(own, nx, nz, zi, r):
                 own[k] = zi
 
 
-def build_world(world, wps, music, warn):
+def parchment(pam, world):
+    """inside(x, z): the map texture is opaque there (alpha >= ALPHA_MIN), i.e. on the parchment."""
+    tw, th, tex = read_pam(pam)
+    _, (left, top, right, bottom) = WORLDS[world]
+
+    def inside(x, z):
+        u, v = (x - left) / (right - left), (z - top) / (bottom - top)
+        if not (0 <= u < 1 and 0 <= v < 1):
+            return False
+        return tex[(int(v * th) * tw + int(u * tw)) * 4 + 3] >= ALPHA_MIN
+    return inside
+
+
+def morph(cells, nx, nz, r, op):
+    """Square dilation (op=any) or erosion (op=all) of a cell set with radius r; cells outside the grid
+    count as empty."""
+    if r <= 0 or not cells:
+        return set(cells)
+    i0 = max(0, min(k % nx for k in cells) - r - 1)
+    i1 = min(nx - 1, max(k % nx for k in cells) + r + 1)
+    j0 = max(0, min(k // nx for k in cells) - r - 1)
+    j1 = min(nz - 1, max(k // nx for k in cells) + r + 1)
+    w, h = i1 - i0 + 1, j1 - j0 + 1
+    m = [[(j0 + j) * nx + i0 + i in cells for i in range(w)] for j in range(h)]
+
+    def win(seq, i, n):
+        lo, hi = i - r, i + r + 1
+        part = list(seq[max(0, lo):min(n, hi)])
+        if lo < 0 or hi > n:
+            part.append(False)
+        return op(part)
+    rows = [[win(row, i, w) for i in range(w)] for row in m]
+    out = set()
+    for j in range(h):
+        for i in range(w):
+            if win([rows[jj][i] for jj in range(h)], j, h):
+                out.add((j0 + j) * nx + i0 + i)
+    return out
+
+
+def build_world(world, wps, music, warn, inside=None):
+    """inside: parchment test from parchment(); outlines are kept on the parchment (the fog's mask)."""
     zones, pts, owner = zone_points(world, wps, music)
     _, (left, top, right, bottom) = WORLDS[world]
     x0, z0 = min(left, right) - 4000, min(top, bottom) - 4000
@@ -432,6 +543,22 @@ def build_world(world, wps, music, warn):
         if not z['outline']:
             close_mask(own, nx, nz, zi, int(round(z['close'] / CELL)))
 
+    # only cells on the parchment, a margin away from its torn edge (the texture's alpha, as the fog)
+    paper = None
+    if inside is not None:
+        paper = {k for k in range(nx * nz) if inside(x0 + (k % nx + 0.5) * CELL, z0 + (k // nx + 0.5) * CELL)}
+        paper = morph(paper, nx, nz, MASK_MARGIN, all)
+        for k in range(nx * nz):
+            if k not in paper and own[k] != -1 and not zones[own[k]]['outline']:
+                own[k] = -1
+
+    def seg_ok(a, b):
+        # a shortcut of the simplification must stay on the parchment
+        if inside is None:
+            return True
+        n = int(math.hypot(b[0] - a[0], b[1] - a[1]) / (CELL / 2)) + 1
+        return all(inside(a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n) for t in range(n + 1))
+
     result = []
     for zi, z in enumerate(zones):
         if z['outline']:
@@ -439,16 +566,30 @@ def build_world(world, wps, music, warn):
             if poly_area(poly) < 0:
                 poly.reverse()
             if not (MIN_POINTS <= len(poly) <= MAX_POINTS) or not is_simple(poly):
-                warn(f'{world} {z["id"]}: the hand-drawn outline needs {MIN_POINTS}-{MAX_POINTS} points and no crossings')
-            inside = sum(1 for (x, zz) in pts[zi] if point_in_poly(poly, x, zz))
-            if pts[zi] and inside < 0.8 * len(pts[zi]):
-                warn(f'{world} {z["id"]}: only {inside} of {len(pts[zi])} waypoints lie inside the outline')
+                warn(f'{world} {z["id"]}: the hand-drawn outline needs {MIN_POINTS}-{MAX_POINTS} points '
+                     'and no crossings')
+            n_in = sum(1 for (x, zz) in pts[zi] if point_in_poly(poly, x, zz))
+            if pts[zi] and n_in < 0.8 * len(pts[zi]):
+                warn(f'{world} {z["id"]}: only {n_in} of {len(pts[zi])} waypoints lie inside the outline')
+            if not all(seg_ok(poly[i], poly[(i + 1) % len(poly)]) for i in range(len(poly))):
+                warn(f'{world} {z["id"]}: the hand-drawn outline leaves the parchment')
             result.append(dict(zone=z, poly=poly, npts=len(pts[zi]), pts=pts[zi]))
             continue
         if not pts[zi]:
             warn(f'{world} {z["id"]}: no points')
             continue
-        comps = components(own, nx, nz, zi)
+        # smoothing on the grid: closing (grow, then shrink) fills notches between gaps of the way net, also
+        # into a neighbour's cells (small overlaps along shared borders are fine); opening (shrink, then grow)
+        # removes spikes and thin bridges. Then back onto the parchment.
+        cells = {k for k in range(nx * nz) if own[k] == zi}
+        cells = morph(morph(cells, nx, nz, OPEN_CELLS, any), nx, nz, OPEN_CELLS, all)
+        cells = morph(morph(cells, nx, nz, OPEN_CELLS, all), nx, nz, OPEN_CELLS, any)
+        if paper is not None:
+            cells &= paper
+        if not cells:
+            warn(f'{world} {z["id"]}: nothing left on the parchment')
+            continue
+        comps = components(cells, nx, nz)
         comps.sort(key=len, reverse=True)
         main = set(comps[0])
         dropped = sum(len(c) for c in comps[1:])
@@ -458,7 +599,8 @@ def build_world(world, wps, music, warn):
         ring = trace(main, nx)
         ring = [(x0 + i * CELL, z0 + j * CELL) for (i, j) in ring]
         ring = clip_rect(ring, min(left, right), min(top, bottom), max(left, right), max(top, bottom))
-        poly = simplify_ring(ring, MAX_POINTS) if len(ring) >= 3 else None
+        ring = chaikin(ring, CHAIKIN) if len(ring) >= 3 else ring
+        poly = simplify_ring(ring, MAX_POINTS, seg_ok) if len(ring) >= 3 else None
         if poly is None:
             warn(f'{world} {z["id"]}: could not simplify the outline')
             continue
@@ -513,11 +655,11 @@ def build_world(world, wps, music, warn):
     return result
 
 
-def components(own, nx, nz, zi):
+def components(cells, nx, nz):
     seen = set()
     comps = []
-    for start in range(nx * nz):
-        if own[start] != zi or start in seen:
+    for start in sorted(cells):
+        if start in seen:
             continue
         comp, q = [], deque([start])
         seen.add(start)
@@ -528,7 +670,7 @@ def components(own, nx, nz, zi):
             for ni, nj in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
                 if 0 <= ni < nx and 0 <= nj < nz:
                     k = nj * nx + ni
-                    if own[k] == zi and k not in seen:
+                    if k in cells and k not in seen:
                         seen.add(k)
                         q.append(k)
         comps.append(comp)
@@ -804,7 +946,10 @@ def main():
             continue
         path = os.path.join(args.dumps, dump + '.tsv')
         wps, music = read_dump(path)
-        worlds[world] = build_world(world, wps, music, warn)
+        pam = os.path.join(args.dumps, 'MAP_' + dump + '.pam')
+        if not os.path.exists(pam):
+            warn(f'{world}: no {pam}, outlines are not clipped to the parchment')
+        worlds[world] = build_world(world, wps, music, warn, parchment(pam, world) if os.path.exists(pam) else None)
         print(f'== {world}')
         for n, r in enumerate(worlds[world]):
             z = r['zone']
@@ -812,7 +957,6 @@ def main():
                   f'{abs(poly_area(r["poly"])) / 1e8:6.1f} ha  {z["de"]} / {z["en"]}'
                   + (f'  places: {", ".join(p[0] for p in r["places"])}' if r['places'] else ''))
         if args.preview:
-            pam = os.path.join(args.dumps, 'MAP_' + dump + '.pam')
             crop = None
             if args.crop:
                 c = args.crop.split(',')
