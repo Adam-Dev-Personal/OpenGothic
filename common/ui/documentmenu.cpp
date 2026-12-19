@@ -1085,7 +1085,8 @@ static void drawSegment(Painter& p, const PointF& a, const PointF& b, float widt
   if(len <= 0.f)
     return;
   const PointF n(-dy / len * width * 0.5f, dx / len * width * 0.5f);
-  const PointF q[4] = {a + n, b + n, b - n, a - n};
+  // same winding as fillCircle(): the painter drops triangles of the other winding
+  const PointF q[4] = {a - n, b - n, b + n, a + n};
   fillPolygon(p, q, 4, cl);
   }
 
@@ -1239,6 +1240,14 @@ void DocumentMenu::drawZoneShade(Painter& p, const MapView::RectF& viewR, const 
       // texel coordinates, as the page background is drawn with the whole texture over the page
       tu[k] = (lx - float(page.x)) / float(std::max(page.w, 1)) * float(back.w());
       tv[k] = (ly - float(page.y)) / float(std::max(page.h, 1)) * float(back.h());
+      }
+    // world z points up on the page, so the outline's winding is flipped on the screen; the painter drops
+    // triangles of the other winding than fillCircle()
+    if((sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]) < 0) {
+      std::swap(sx[1], sx[2]);
+      std::swap(sy[1], sy[2]);
+      std::swap(tu[1], tu[2]);
+      std::swap(tv[1], tv[2]);
       }
     p.drawTriangle(sx[0], sy[0], tu[0], tv[0], sx[1], sy[1], tu[1], tv[1], sx[2], sy[2], tu[2], tv[2]);
     }
