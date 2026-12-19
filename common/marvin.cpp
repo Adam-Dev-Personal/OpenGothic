@@ -1,8 +1,10 @@
 #include "marvin.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cctype>
+#include <string>
 
 #include "utils/string_frm.h"
 #include "world/objects/npc.h"
@@ -79,6 +81,49 @@ static const struct {
   {"bow",      TALENT_BOW},
   {"crossbow", TALENT_CROSSBOW},
   };
+
+// Hidden "learned" counters of the G2 scripts: hero aivars at the index of these constants.
+// Teachers charge by them, not by the visible value. G1 scripts do not have them.
+static const struct {
+  std::string_view name;
+  std::string_view symbol;
+  } learnedCounters[] = {
+  {"str",      "REAL_STRENGTH"},
+  {"dex",      "REAL_DEXTERITY"},
+  {"manamax",  "REAL_MANA_MAX"},
+  {"1h",       "REAL_TALENT_1H"},
+  {"2h",       "REAL_TALENT_2H"},
+  {"bow",      "REAL_TALENT_BOW"},
+  {"crossbow", "REAL_TALENT_CROSSBOW"},
+  };
+
+static int32_t* learnedCounter(Npc& pl, std::string_view name) {
+  World* world = Gothic::inst().world();
+  if(world == nullptr)
+    return nullptr;
+  for(auto& i:learnedCounters) {
+    if(i.name != name)
+      continue;
+    auto* sym = world->script().findSymbol(i.symbol);
+    if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INT)
+      return nullptr;
+    const int32_t id = sym->get_int(0);
+    if(id < 0 || uint32_t(id) >= zenkit::INpc::aivar_count)
+      return nullptr;
+    return &pl.handle().aivar[id];
+    }
+  return nullptr;
+  }
+
+static void addLearned(Npc& pl, std::string_view name, int32_t delta) {
+  if(int32_t* cnt = learnedCounter(pl, name))
+    *cnt = std::max(0, *cnt + delta);
+  }
+
+static std::string learnedText(Npc& pl, std::string_view name) {
+  const int32_t* cnt = learnedCounter(pl, name);
+  return cnt == nullptr ? std::string(" (learned n/a)") : " (learned " + std::to_string(*cnt) + ")";
+  }
 
 // G2 keeps the fight-talent percentage in C_NPC.HitChance, G1 in the talent value
 static int32_t fightChance(const Npc& pl, Talent t) {
@@ -158,6 +203,13 @@ Marvin::Marvin() {
     {"set talent bow %d %d",       C_SetTalent},
     {"set talent crossbow %d %d",  C_SetTalent},
     {"set lp %d",                  C_SetLp},
+    {"set learned str %d",         C_SetLearned},
+    {"set learned dex %d",         C_SetLearned},
+    {"set learned manamax %d",     C_SetLearned},
+    {"set learned 1h %d",          C_SetLearned},
+    {"set learned 2h %d",          C_SetLearned},
+    {"set learned bow %d",         C_SetLearned},
+    {"set learned crossbow %d",    C_SetLearned},
     {"edit abilities",             C_ShowAbilities},
     {"show abilities",             C_ShowAbilities},
     {"spawnmass %d",               C_Invalid},
@@ -504,6 +556,10 @@ bool Marvin::exec(std::string_view v) {
       Npc* pl = respecHero("set lp");
       return pl != nullptr && setLearningPoints(*pl, ret.argv[0]);
       }
+    case C_SetLearned: {
+      Npc* pl = respecHero("set learned");
+      return pl != nullptr && setLearned(*pl, nthWord(ret.cmd.cmd, 2), ret.argv[0]);
+      }
     case C_ShowAbilities: {
       Npc* pl = respecHero(ret.cmd.cmd);
       if(pl == nullptr)
@@ -704,7 +760,9 @@ bool Marvin::setAttribute(Npc& pl, std::string_view name, std::string_view value
       print(string_frm("set attribute ", name, ": value must be at least 1"));
       return false;
       }
+    const int32_t old = pl.attribute(i.atr);
     pl.setAttribute(i.atr, v);
+    addLearned(pl, name, pl.attribute(i.atr) - old); // no counter for hp, hpmax and mana
     printAbilities(pl);
     return true;
     }
@@ -724,11 +782,13 @@ bool Marvin::setTalent(Npc& pl, std::string_view name, std::string_view lvl, std
   for(auto& i:respecTalents) {
     if(i.name != name)
       continue;
+    const int32_t old = fightChance(pl, i.talent);
     pl.setTalentSkill(i.talent, l);
     if(!chance.empty() && Gothic::inst().version().game == 2)
       pl.setHitChance(i.talent, c);
     else if(!chance.empty())
       pl.setTalentValue(i.talent, c);
+    addLearned(pl, name, fightChance(pl, i.talent) - old);
     printAbilities(pl);
     return true;
     }
@@ -746,13 +806,30 @@ bool Marvin::setLearningPoints(Npc& pl, std::string_view value) {
   return true;
   }
 
-void Marvin::printAbilities(const Npc& pl) {
-  print(string_frm("str ", pl.attribute(ATR_STRENGTH), "  dex ", pl.attribute(ATR_DEXTERITY), "  hp ",
-                   pl.attribute(ATR_HITPOINTS), "/", pl.attribute(ATR_HITPOINTSMAX), "  mana ", pl.attribute(ATR_MANA),
-                   "/", pl.attribute(ATR_MANAMAX), "  lp ", pl.learningPoints()));
+bool Marvin::setLearned(Npc& pl, std::string_view name, std::string_view value) {
+  int32_t v = 0;
+  if(!fromString(value, v) || v < 0) {
+    print(string_frm("set learned ", name, ": value must be a number of 0 or more"));
+    return false;
+    }
+  int32_t* cnt = learnedCounter(pl, name);
+  if(cnt == nullptr) {
+    print(string_frm("set learned ", name, ": the game scripts have no learned counter for it"));
+    return false;
+    }
+  *cnt = v;
+  printAbilities(pl);
+  return true;
+  }
+
+void Marvin::printAbilities(Npc& pl) {
+  print(string_frm("str ", pl.attribute(ATR_STRENGTH), learnedText(pl, "str"), "  dex ", pl.attribute(ATR_DEXTERITY),
+                   learnedText(pl, "dex"), "  hp ", pl.attribute(ATR_HITPOINTS), "/", pl.attribute(ATR_HITPOINTSMAX),
+                   "  mana ", pl.attribute(ATR_MANA), "/", pl.attribute(ATR_MANAMAX), learnedText(pl, "manamax"),
+                   "  lp ", pl.learningPoints()));
   for(auto& i : respecTalents)
     print(string_frm("talent ", i.name, ": level ", pl.talentSkill(i.talent), ", hit chance ",
-                     fightChance(pl, i.talent), "%"));
+                     fightChance(pl, i.talent), "%", learnedText(pl, i.name)));
   }
 
 std::string_view Marvin::completeInstanceName(std::string_view inp, bool& fullword) const {

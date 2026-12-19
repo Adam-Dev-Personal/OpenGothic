@@ -63,6 +63,7 @@ class Marvin {
       C_SetAttribute,
       C_SetTalent,
       C_SetLp,
+      C_SetLearned,
       C_ShowAbilities,
 
       C_Insert,
@@ -106,7 +107,8 @@ class Marvin {
     bool   setAttribute            (Npc& pl, std::string_view name, std::string_view value);
     bool   setTalent               (Npc& pl, std::string_view name, std::string_view lvl, std::string_view chance);
     bool   setLearningPoints       (Npc& pl, std::string_view value);
-    void   printAbilities          (const Npc& pl);
+    bool   setLearned              (Npc& pl, std::string_view name, std::string_view value);
+    void   printAbilities          (Npc& pl);
 
     std::vector<Cmd> cmd;
   };
