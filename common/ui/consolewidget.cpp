@@ -212,7 +212,8 @@ void ConsoleWidget::keyDownEvent(KeyEvent& e) {
       const size_t cmdId = log.size()-1;
       cmdHist.emplace_back(cmd);
       log.push_back("");
-      if(!marvin.exec(cmd) && cmdId<log.size()) {
+      // a command that printed its own error keeps it instead of "Unknown command"
+      if(!marvin.exec(cmd) && cmdId+2==log.size()) {
         log[cmdId] = "Unknown command : " + cmd;
         }
       cursPos = 0;

@@ -59,6 +59,12 @@ class Marvin {
 
       C_SetTime,
 
+      // hero respec
+      C_SetAttribute,
+      C_SetTalent,
+      C_SetLp,
+      C_ShowAbilities,
+
       C_Insert,
       C_PlayAni,
 
@@ -95,6 +101,12 @@ class Marvin {
     bool   setVariable             (World* world, std::string_view name, std::string_view value);
     bool   setTime                 (World& world, std::string_view hh, std::string_view mm);
     bool   goToVob                 (World& world, Npc& player, Camera& c, std::string_view name, size_t n);
+
+    Npc*   respecHero              (std::string_view what);
+    bool   setAttribute            (Npc& pl, std::string_view name, std::string_view value);
+    bool   setTalent               (Npc& pl, std::string_view name, std::string_view lvl, std::string_view chance);
+    bool   setLearningPoints       (Npc& pl, std::string_view value);
+    void   printAbilities          (const Npc& pl);
 
     std::vector<Cmd> cmd;
   };
