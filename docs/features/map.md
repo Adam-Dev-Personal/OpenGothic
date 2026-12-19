@@ -2,7 +2,7 @@
 
 ## Status
 
-**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, and the map can be zoomed (T14):
+**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, the map can be zoomed (T14) and shows the areas you have visited (T15):
 
 | Phase | Part | Status | Adds |
 | --- | --- | --- | --- |
@@ -10,6 +10,7 @@
 | 1 | T2b | done | fog of war over unexplored areas |
 | 2 | T2c | done | own pins with icons and labels |
 | 2 | T14 | done | zoom and drag the map; smaller pins that grow when zooming in; fog only on the parchment |
+| 2 | T15 | done | zones: areas you have visited are named on the map; pointing at one outlines it |
 | 3 | | planned | automatic trader, teacher and point-of-interest markers |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
@@ -36,6 +37,15 @@ Details on this page may change while the feature is built; the page is updated 
 - **Home**, or a double click on an empty spot, shows the whole map again. *(T14)*
 - Each time you open a map it starts with the whole map; the zoom is not saved. *(T14)*
 - Works on the map view (M) and on map items alike. *(T14)*
+
+### Zones
+
+- The worlds are divided into named areas (zones): in Khorinis the city quarters (Hafenviertel, Kaserne, Marktplatz, Tempelplatz, Unterstadt, Oberes Viertel), the farms (Lobarts Hof, Akils Hof, Sekobs Hof, Bengars Hof, Onars Hof and Onars Felder), the Taverne zur toten Harpie, the Kloster, Xardas' Turm, the Pass zum Minental, the forests, the Trollschlucht, the Leuchtturm, the Hochland, the Großer See and more; a few zones each in the Valley of Mines (Burg, Eisregion, Sumpf, ...) and Jharkendar (Piratenlager, Banditenlager, Lager der Wassermagier, ...). *(T15)*
+- A zone is discovered when your hero walks into it (checked about once per second, like the fog). Only discovered zones show on the map; the others stay hidden. *(T15)*
+- A discovered zone shows its name on the map. On the whole map, names that would overlap are left out; zoom in to see them. Names grow a little when zooming in. *(T15)*
+- Point at a discovered zone: its border is outlined in a light colour and the rest of the map gets slightly darker. Nothing else changes. *(T15)*
+- Some zones have notable places (for example Kardifs Kneipe, the Rote Laterne, the Rathaus, the Klosterkirche, Onars Haus) shown as small red dots once the zone is discovered; point at a dot to see its name. *(T15)*
+- Works on the map view (M) and on map items of the world you are in. The discovered zones are saved with your game, for each world; saves made before this feature start with none. *(T15)*
 
 ### Phase 2: own pins
 
@@ -70,6 +80,8 @@ Details on this page may change while the feature is built; the page is updated 
 | Left click on an icon in the bar | set the pin's icon and close the bar | 2 |
 | Left click outside the bar | close the bar (keeps a typed label); no new pin | 2 |
 | Pointing at a pin | tooltip with type and label | 2 |
+| Pointing at a discovered zone | outline the zone, darken the rest of the map slightly | T15 |
+| Pointing at a place dot | tooltip with the place's name | T15 |
 | Delete or Backspace | delete the selected pin, or the pin under the pointer | 2 |
 | Typing, Return (icon bar open) | write the pin's label; Return keeps it | 2 |
 | Esc | while typing a label: discard the change; with the icon bar open: close the bar; otherwise close the map | 1, 2 |
@@ -97,5 +109,7 @@ None yet.
 - The zoom is not saved: each map opens showing the whole map.
 - The double click that resets the zoom removes the pin its first click placed. To set two pins close together, click a little more slowly.
 - Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
+- Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly. Some areas belong to no zone. Zone and place names are German.
+- Saves with discovered zones can still be loaded by OpenGothic builds without this feature; those builds ignore the zones, and saving there drops them.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry).

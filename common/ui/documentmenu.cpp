@@ -6,6 +6,7 @@
 #include <Tempest/Pixmap>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include <zenkit/Texture.hh>
@@ -57,6 +58,9 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   if(document.showPlayer && world != nullptr && MapProjection::isMapBounds(projRect(document.wbounds)))
     pinWorld = MapPins::key(world->name());
   resetPinUi();
+  hoverZone      = -1;
+  hoverPlaceZone = -1;
+  hoverPlace     = -1;
   update();
   }
 
@@ -67,6 +71,9 @@ void DocumentMenu::close() {
   leftDown = false;
   dragging = false;
   resetPinUi();
+  hoverZone      = -1;
+  hoverPlaceZone = -1;
+  hoverPlace     = -1;
 
   if(document.mapView)
     return;
@@ -178,9 +185,12 @@ void DocumentMenu::mouseDragEvent(MouseEvent& e) {
   const Point d = e.pos() - pressPos;
   if(!dragging && d.x * d.x + d.y * d.y > DragThreshold * DragThreshold && pickerCellAt(pressPos) < 0) {
     // past the threshold the press is a pan, not a click; pins under the pointer are not hovered meanwhile
-    dragging    = true;
-    hoverPin    = -1;
-    pickerHover = -1;
+    dragging       = true;
+    hoverPin       = -1;
+    pickerHover    = -1;
+    hoverZone      = -1;
+    hoverPlaceZone = -1;
+    hoverPlace     = -1;
     }
   if(!dragging) {
     e.ignore(); // below the threshold: hover as usual (mouseMoveEvent)
@@ -348,9 +358,11 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
                   h - mgr.yMargin(),
                   i.text, Tempest::AlignLeft);
 
-    // overlays per page: fog, own pins, hero arrow
+    // overlays per page: zone shading, fog, zones, own pins, hero arrow
+    drawZoneShade(p, viewR, pg.rect, *back);
     if(document.mapView && document.fog)
       drawFog(p, sr);
+    drawZones(p, viewR, pg.rect);
     drawPins(p, viewR, pg.rect);
     drawPlayer(p, viewR, pg.rect);
     }
@@ -855,6 +867,8 @@ void DocumentMenu::pinHover(const Point& pos) {
   hoverPin    = pin;
   if(hoverPin >= 0)
     update();
+  // zones under the pointer (not over the picker); places only where no pin is
+  zoneHover(pos, cell < 0, cell < 0 && pin < 0);
   }
 
 bool DocumentMenu::pointerAt(float u, float v, Event::MouseButton button) {
@@ -1028,19 +1042,30 @@ void DocumentMenu::drawPicker(Painter& p) {
   }
 
 void DocumentMenu::drawTooltip(Painter& p) {
-  auto store = pinStore();
-  if(!hasPins() || store == nullptr || hoverPin < 0 || size_t(hoverPin) >= store->count(pinWorld))
-    return;
-  if(pickerOpen && hoverPin == selectedPin)
-    return;
-  auto&       pin   = store->pins(pinWorld)[size_t(hoverPin)];
+  auto        store = pinStore();
+  std::string text;
+  if(hasPins() && store != nullptr && hoverPin >= 0 && size_t(hoverPin) < store->count(pinWorld)) {
+    if(pickerOpen && hoverPin == selectedPin)
+      return;
+    auto& pin = store->pins(pinWorld)[size_t(hoverPin)];
+    text      = pinTypeName(pin.type);
+    if(!pin.label.empty())
+      text += ": " + MapPins::labelToCp1252(pin.label);
+    }
+  else {
+    // a notable place of a discovered zone (T15)
+    auto all = MapZones::all();
+    if(!hasZones() || hoverPlaceZone < 0 || size_t(hoverPlaceZone) >= all.size() || hoverPlace < 0)
+      return;
+    auto& zone = all[size_t(hoverPlaceZone)];
+    if(size_t(hoverPlace) >= zone.places.size() || !isZoneShown(zone))
+      return;
+    text = MapPins::labelToCp1252(zone.places[size_t(hoverPlace)].nameDe);
+    }
   const float scale = Gothic::interfaceScale(this);
   const auto& fnt   = Resources::font(scale);
-  std::string text  = pinTypeName(pin.type);
-  if(!pin.label.empty())
-    text += ": " + MapPins::labelToCp1252(pin.label);
-  const int  pad = int(4.f * scale);
-  const auto sz  = fnt.textSize(text);
+  const int   pad   = int(4.f * scale);
+  const auto  sz    = fnt.textSize(text);
   Rect r(mousePos.x + int(14.f * scale), mousePos.y + int(14.f * scale), sz.w + 2 * pad, fnt.pixelSize() + 2 * pad);
   if(r.x + r.w > w())
     r.x = mousePos.x - r.w - pad;
@@ -1048,4 +1073,245 @@ void DocumentMenu::drawTooltip(Painter& p) {
     r.y = mousePos.y - r.h - pad;
   fillBox(p, float(r.x), float(r.y), float(r.x + r.w), float(r.y + r.h), Color(0.08f, 0.06f, 0.04f, 0.88f));
   fnt.drawText(p, r.x + pad, r.y + pad + fnt.pixelSize(), text);
+  }
+
+// --- map zones (T15) ---
+
+static constexpr float ZoneShade = 0.12f; // everything but the hovered zone gets this much darker (D-020)
+
+static void drawSegment(Painter& p, const PointF& a, const PointF& b, float width, const Color& cl) {
+  const float dx = b.x - a.x, dy = b.y - a.y;
+  const float len = std::sqrt(dx * dx + dy * dy);
+  if(len <= 0.f)
+    return;
+  const PointF n(-dy / len * width * 0.5f, dx / len * width * 0.5f);
+  const PointF q[4] = {a + n, b + n, b - n, a - n};
+  fillPolygon(p, q, 4, cl);
+  }
+
+// the page on the screen, clipped to the view (pins and zones draw inside it)
+static Rect pageClip(const MapView& view, const MapView::RectF& viewR, const Rect& page) {
+  const auto  sp = view.toScreen(viewR, rectF(page));
+  const float x0 = std::max(sp.x, viewR.x), y0 = std::max(sp.y, viewR.y);
+  const float x1 = std::min(sp.x + sp.w, viewR.x + viewR.w), y1 = std::min(sp.y + sp.h, viewR.y + viewR.h);
+  return Rect(int(x0), int(y0), std::max(0, int(x1 - x0)), std::max(0, int(y1 - y0)));
+  }
+
+MapZones* DocumentMenu::zoneStore() const {
+  auto game = Gothic::inst().gameSession();
+  return game != nullptr ? &game->mapZones() : nullptr;
+  }
+
+bool DocumentMenu::hasZones() const {
+  return active && !pinWorld.empty() && zoneStore() != nullptr;
+  }
+
+bool DocumentMenu::isZoneShown(const MapZones::Zone& zone) const {
+  auto store = zoneStore();
+  return store != nullptr && zone.world == pinWorld && store->isDiscovered(pinWorld, zone.id);
+  }
+
+const MapZones::Zone* DocumentMenu::hoveredZone() const {
+  auto all = MapZones::all();
+  if(!hasZones() || hoverZone < 0 || size_t(hoverZone) >= all.size() || !isZoneShown(all[size_t(hoverZone)]))
+    return nullptr;
+  return &all[size_t(hoverZone)];
+  }
+
+std::string_view DocumentMenu::hoveredZoneId() const {
+  auto zone = hoveredZone();
+  return zone != nullptr ? zone->id : std::string_view();
+  }
+
+bool DocumentMenu::pointToWorld(const Point& pos, float& wx, float& wz) const {
+  auto       pgs   = pageLayout();
+  const auto viewR = viewRect(pgs);
+  if(!inRectF(viewR, float(pos.x), float(pos.y)))
+    return false;
+  float lx = 0, ly = 0;
+  view.toLayout(viewR, float(pos.x), float(pos.y), lx, ly);
+  for(auto& pg : pgs) {
+    const auto pr = projRect(pg.rect);
+    if(MapProjection::inPage(pr, lx, ly) && MapProjection::pageToWorld(pr, projRect(document.wbounds), lx, ly, wx, wz))
+      return true;
+    }
+  return false;
+  }
+
+int DocumentMenu::zoneAt(const Point& pos) const {
+  float wx = 0, wz = 0;
+  if(!hasZones() || !pointToWorld(pos, wx, wz))
+    return -1;
+  // the smallest discovered zone under the pointer, so a zone inside another one can be pointed at
+  auto  all  = MapZones::all();
+  int   ret  = -1;
+  float best = 0;
+  for(size_t i = 0; i < all.size(); ++i) {
+    if(!isZoneShown(all[i]) || !MapZones::contains(all[i].outline, wx, wz))
+      continue;
+    const float a = MapZones::area(all[i].outline);
+    if(ret < 0 || a < best) {
+      ret  = int(i);
+      best = a;
+      }
+    }
+  return ret;
+  }
+
+bool DocumentMenu::zoneScreenPos(const MapView::RectF& viewR, const Rect& page, const MapZones::Point& pt,
+                                 PointF& out) const {
+  // as pinScreenPos(): on the page and in the view
+  PointF l;
+  if(!MapProjection::worldToPage(projRect(page), projRect(document.wbounds), pt.x, pt.z, l.x, l.y) ||
+     !MapProjection::inPage(projRect(page), l.x, l.y))
+    return false;
+  view.toScreen(viewR, l.x, l.y, out.x, out.y);
+  return inRectF(viewR, out.x, out.y);
+  }
+
+float DocumentMenu::placeRadius() const {
+  return pinRadius() * 0.5f;
+  }
+
+bool DocumentMenu::placeAt(const Point& pos, int& zone, int& place) const {
+  zone  = -1;
+  place = -1;
+  if(!hasZones())
+    return false;
+  const float hit   = placeRadius() + 4.f * Gothic::interfaceScale(this);
+  float       best  = hit * hit;
+  auto        all   = MapZones::all();
+  auto        pgs   = pageLayout();
+  const auto  viewR = viewRect(pgs);
+  for(auto& pg : pgs)
+    for(size_t i = 0; i < all.size(); ++i) {
+      if(all[i].places.empty() || !isZoneShown(all[i]))
+        continue;
+      for(size_t k = 0; k < all[i].places.size(); ++k) {
+        PointF c;
+        if(!zoneScreenPos(viewR, pg.rect, all[i].places[k].pos, c))
+          continue;
+        const float dx = c.x - float(pos.x), dy = c.y - float(pos.y);
+        if(dx * dx + dy * dy <= best) {
+          best  = dx * dx + dy * dy;
+          zone  = int(i);
+          place = int(k);
+          }
+        }
+      }
+  return zone >= 0;
+  }
+
+void DocumentMenu::zoneHover(const Point& pos, bool zones, bool places) {
+  int zone = -1, placeZone = -1, place = -1;
+  if(zones && !dragging)
+    zone = zoneAt(pos);
+  if(places && !dragging)
+    placeAt(pos, placeZone, place);
+  if(zone != hoverZone || placeZone != hoverPlaceZone || place != hoverPlace)
+    update();
+  hoverZone      = zone;
+  hoverPlaceZone = placeZone;
+  hoverPlace     = place;
+  }
+
+void DocumentMenu::drawZoneShade(Painter& p, const MapView::RectF& viewR, const Rect& page, const Texture2d& back) {
+  // with a zone under the pointer, the rest of the page gets slightly darker: shade the whole page, then draw
+  // the hovered zone's part of the page texture again over it. Before the fog, so the fog stays as it is.
+  auto zone = hoveredZone();
+  if(zone == nullptr)
+    return;
+  const auto clipR = pageClip(view, viewR, page);
+  const auto sp    = view.toScreen(viewR, rectF(page));
+  p.pushState();
+  p.setScissor(clipR);
+  fillBox(p, sp.x, sp.y, sp.x + sp.w, sp.y + sp.h, Color(0.f, 0.f, 0.f, ZoneShade));
+
+  const auto tris = MapZones::triangulate(zone->outline);
+  float      sx[3] = {}, sy[3] = {}, tu[3] = {}, tv[3] = {};
+  p.setBrush(back);
+  for(size_t t = 0; t + 2 < tris.size(); t += 3) {
+    for(size_t k = 0; k < 3; ++k) {
+      const auto& v  = zone->outline[tris[t + k]];
+      float       lx = 0, ly = 0;
+      MapProjection::worldToPage(projRect(page), projRect(document.wbounds), v.x, v.z, lx, ly);
+      view.toScreen(viewR, lx, ly, sx[k], sy[k]);
+      // texel coordinates, as the page background is drawn with the whole texture over the page
+      tu[k] = (lx - float(page.x)) / float(std::max(page.w, 1)) * float(back.w());
+      tv[k] = (ly - float(page.y)) / float(std::max(page.h, 1)) * float(back.h());
+      }
+    p.drawTriangle(sx[0], sy[0], tu[0], tv[0], sx[1], sy[1], tu[1], tv[1], sx[2], sy[2], tu[2], tv[2]);
+    }
+  p.popState();
+  }
+
+void DocumentMenu::drawZones(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  if(!hasZones())
+    return;
+  const float scale = Gothic::interfaceScale(this);
+  auto        all   = MapZones::all();
+  p.pushState();
+  p.setScissor(pageClip(view, viewR, page));
+
+  // the hovered zone's boundary: a light line of about 2 px
+  if(auto zone = hoveredZone()) {
+    const float         width = 2.f * scale;
+    const Color         light(1.f, 0.96f, 0.82f, 1.f);
+    std::vector<PointF> pt(zone->outline.size());
+    for(size_t i = 0; i < pt.size(); ++i) {
+      const auto& v  = zone->outline[i];
+      float       lx = 0, ly = 0;
+      MapProjection::worldToPage(projRect(page), projRect(document.wbounds), v.x, v.z, lx, ly);
+      view.toScreen(viewR, lx, ly, pt[i].x, pt[i].y);
+      }
+    for(size_t i = 0; i < pt.size(); ++i) {
+      drawSegment(p, pt[i], pt[(i + 1) % pt.size()], width, light);
+      fillCircle(p, pt[i].x, pt[i].y, width * 0.5f, light);
+      }
+    }
+
+  // notable places of discovered zones: small dots, the name shows in the tooltip
+  const float r = placeRadius();
+  for(size_t i = 0; i < all.size(); ++i) {
+    if(all[i].places.empty() || !isZoneShown(all[i]))
+      continue;
+    for(size_t k = 0; k < all[i].places.size(); ++k) {
+      PointF c;
+      if(!zoneScreenPos(viewR, page, all[i].places[k].pos, c))
+        continue;
+      const bool hl = int(i) == hoverPlaceZone && int(k) == hoverPlace;
+      fillCircle(p, c.x, c.y, r + std::max(1.f, r * 0.35f) * (hl ? 2.f : 1.f), Color(0.96f, 0.92f, 0.8f, 1.f));
+      fillCircle(p, c.x, c.y, r, Color(0.55f, 0.12f, 0.06f, 1.f));
+      }
+    }
+
+  // names: the hovered zone first, then larger zones first; a name that would overlap one already drawn is left
+  // out, zoom in to see it
+  std::vector<std::pair<float, size_t>> order; // (-area, zone), the hovered zone with the lowest key
+  for(size_t i = 0; i < all.size(); ++i)
+    if(isZoneShown(all[i]))
+      order.emplace_back(int(i) == hoverZone ? -INFINITY : -MapZones::area(all[i].outline), i);
+  std::sort(order.begin(), order.end());
+  const auto& fnt =
+      Resources::font("font_10_book.tga", Resources::FontType::Normal, scale * MapView::labelScale(view.zoom));
+  const int         gap = int(2.f * scale);
+  std::vector<Rect> used;
+  for(auto& [key, i] : order) {
+    PointF c;
+    if(!zoneScreenPos(viewR, page, all[i].label, c))
+      continue;
+    const std::string text = MapPins::labelToCp1252(all[i].nameDe);
+    const auto        sz   = fnt.textSize(text);
+    const Rect        rect(int(c.x) - sz.w / 2, int(c.y) - fnt.pixelSize() / 2, sz.w, fnt.pixelSize());
+    bool              free = true;
+    for(auto& u : used)
+      if(rect.x < u.x + u.w + gap && u.x < rect.x + rect.w + gap && rect.y < u.y + u.h + gap &&
+         u.y < rect.y + rect.h + gap)
+        free = false;
+    if(!free)
+      continue;
+    used.push_back(rect);
+    fnt.drawText(p, rect.x, rect.y + fnt.pixelSize(), text);
+    }
+  p.popState();
   }

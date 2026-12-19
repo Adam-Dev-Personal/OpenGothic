@@ -176,6 +176,12 @@ GameSession::GameSession(Serialize &fin) {
     if(!pins.load(fin, error))
       Log::e("mappins: ", error, "; keeping the pins read so far");
     }
+  // optional as well: the discovered map zones (T15)
+  if(fin.setEntry("game/mapzones")) {
+    std::string error;
+    if(!zones.load(fin, error))
+      Log::e("mapzones: ", error, "; keeping the zones read so far");
+    }
   Gothic::inst().setLoadingProgress(96);
   }
 
@@ -238,6 +244,8 @@ void GameSession::save(Serialize &fout, std::string_view name, const Pixmap& scr
   fog.save(fout);
   fout.setEntry("game/mappins");
   pins.save(fout);
+  fout.setEntry("game/mapzones");
+  zones.save(fout);
   Gothic::inst().setLoadingProgress(80);
   }
 
@@ -366,7 +374,10 @@ void GameSession::updateMapFog(uint64_t dt) {
   if(fogTimer < FogUpdatePeriod || pl == nullptr)
     return;
   fogTimer = 0;
-  fog.reveal(wrld->name(), pl->position(), MapFog::RevealRadius);
+  const auto pos = pl->position();
+  fog.reveal(wrld->name(), pos, MapFog::RevealRadius);
+  // map zones the hero stands in are discovered at the same pace (T15)
+  zones.discover(wrld->name(), pos.x, pos.z);
   }
 
 void GameSession::setTimeMultiplyer(float t) {

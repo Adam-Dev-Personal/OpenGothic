@@ -3,6 +3,7 @@
 
 #include "debuginterface/jsondom.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include "debuginterface/debugprotocol.h"
 #include "debuginterface/wscodec.h"
 #include "game/mappins.h"
+#include "game/mapzones.h"
 #include "ui/mapprojection.h"
 #include "ui/mapview.h"
 
@@ -541,6 +543,9 @@ static void testManifest() {
   auto& mapPins = m["dataSchema"]["properties"]["mapPins"];
   CHECK(mapPins.IsObject() && mapPins["properties"].HasMember("count") && mapPins["properties"].HasMember("pins"));
   CHECK(mapPins["properties"]["pins"]["items"]["properties"].HasMember("index"));
+  auto& mapZones = m["dataSchema"]["properties"]["mapZones"];
+  CHECK(mapZones.IsObject() && mapZones["properties"].HasMember("count") && mapZones["properties"].HasMember("total") &&
+        mapZones["properties"].HasMember("discovered"));
   for(auto& [id, states] : states2) {
     if(id == "add_map_pin" || id == "remove_map_pin")
       CHECK(states == std::vector<std::string>({"in_world", "document"}));
@@ -822,6 +827,14 @@ static void testMapView() {
   CHECK(eq(MapView::pinScale(0.5f), 0.6f));
   CHECK(MapView::pinScale(1.5f) < MapView::pinScale(3.f));
 
+  // label font scale (T15): the pin rule with its own base, in steps of 0.1 (one cached font per step)
+  CHECK(eq(MapView::labelScale(1.f), 0.8f) && eq(MapView::labelScale(0.5f), 0.8f));
+  CHECK(eq(MapView::labelScale(2.f), 1.1f) && eq(MapView::labelScale(4.f), 1.2f) && eq(MapView::labelScale(9.f), 1.2f));
+  for(float z = 1.f; z <= 4.f; z += 0.05f) {
+    const float l = MapView::labelScale(z);
+    CHECK(eq(l * 10.f, std::round(l * 10.f)) && l <= MapView::LabelMax + 0.001f && l >= MapView::LabelBase - 0.001f);
+    }
+
   // layout -> world through MapProjection after the zoom: the pointer picks the world point under it
   MapView z;
   const MapProjection::Rect pageR{100, 50, 800, 600};
@@ -913,6 +926,117 @@ static void testMapPins() {
   CHECK(MapPins::labelToCp1252("\xE2\x82\xAC" "1") == "?1");
   }
 
+// T15: map zones (D-020): point in polygon, triangles, the generated table and the discovered-zones store
+static void testMapZones() {
+  using Pt = MapZones::Point;
+  auto approx = [](float a, float b) { return std::fabs(a - b) <= 0.01f * std::max(1.f, std::fabs(b)); };
+
+  // point in polygon: square, concave L shape, either orientation
+  const Pt square[] = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+  CHECK(MapZones::contains(square, 5, 5) && MapZones::contains(square, 0.5f, 9.5f));
+  CHECK(!MapZones::contains(square, -1, 5) && !MapZones::contains(square, 5, 11) &&
+        !MapZones::contains(square, 15, 15));
+  CHECK(!MapZones::contains(square, std::nanf(""), 5) && !MapZones::contains(square, 5, INFINITY));
+  CHECK(!MapZones::contains(std::span<const Pt>(square, 2), 1, 1));
+  const Pt ell[] = {{0, 0}, {10, 0}, {10, 4}, {4, 4}, {4, 10}, {0, 10}};
+  CHECK(MapZones::contains(ell, 2, 8) && MapZones::contains(ell, 8, 2) && !MapZones::contains(ell, 8, 8));
+  const Pt ellCw[] = {{0, 10}, {4, 10}, {4, 4}, {10, 4}, {10, 0}, {0, 0}};
+  CHECK(MapZones::contains(ellCw, 2, 8) && !MapZones::contains(ellCw, 8, 8));
+  CHECK(approx(MapZones::area(square), 100.f) && approx(MapZones::area(ell), 64.f) &&
+        approx(MapZones::area(ellCw), 64.f));
+
+  // triangles: n - 2 of them, covering the polygon's area, also for clockwise input
+  auto trisArea = [](std::span<const Pt> poly, const std::vector<uint16_t>& t) {
+    float a = 0;
+    for(size_t i = 0; i + 2 < t.size(); i += 3) {
+      const Pt tri[] = {poly[t[i]], poly[t[i + 1]], poly[t[i + 2]]};
+      a += MapZones::area(tri);
+      }
+    return a;
+  };
+  const auto ts = MapZones::triangulate(square);
+  CHECK(ts.size() == 6 && approx(trisArea(square, ts), 100.f));
+  const auto te = MapZones::triangulate(ell);
+  CHECK(te.size() == 12 && approx(trisArea(ell, te), 64.f));
+  const auto tc = MapZones::triangulate(ellCw);
+  CHECK(tc.size() == 12 && approx(trisArea(ellCw, tc), 64.f));
+  CHECK(MapZones::triangulate(std::span<const Pt>(square, 2)).empty());
+
+  // the generated table: 6-30 points, simple counter-clockwise outlines, unique ids, labels and places inside
+  std::set<std::string> ids;
+  size_t                newWorld = 0;
+  for(auto& z : MapZones::all()) {
+    CHECK(z.outline.size() >= 6 && z.outline.size() <= 30);
+    CHECK(MapZones::isValidId(z.id) && !z.nameDe.empty() && !z.nameEn.empty());
+    CHECK(ids.insert(std::string(z.world) + "/" + std::string(z.id)).second);
+    CHECK(MapZones::key(z.world) == z.world);
+    CHECK(MapZones::contains(z.outline, z.label.x, z.label.z));
+    for(auto& pl : z.places)
+      CHECK(MapZones::contains(z.outline, pl.pos.x, pl.pos.z) && !pl.nameDe.empty());
+    const auto t = MapZones::triangulate(z.outline);
+    CHECK(t.size() == 3 * (z.outline.size() - 2) && approx(trisArea(z.outline, t), MapZones::area(z.outline)));
+    CHECK(MapZones::find(z.world, z.id) == &z);
+    if(z.world == "newworld.zen")
+      ++newWorld;
+    }
+  CHECK(newWorld >= 20);
+  CHECK(MapZones::find("NewWorld.zen", "city_harbour") != nullptr && MapZones::find("newworld.zen", "nope") == nullptr);
+
+  // discovery by position: Kardif's tavern lies in the harbour district, the sea outside every zone
+  MapZones zones;
+  CHECK(zones.discover("NewWorld.zen", 1345.f, -790.f) == 1);
+  CHECK(zones.isDiscovered("newworld.zen", "city_harbour") && zones.count("NEWWORLD.ZEN") == 1);
+  CHECK(zones.discover("newworld.zen", 1345.f, -790.f) == 0);
+  CHECK(zones.discover("newworld.zen", -25000.f, 45000.f) == 0);
+  MapZones other;
+  other.discover("oldworld.zen", 1345.f, -790.f); // only zones of that world, whatever lies there
+  CHECK(other.count("newworld.zen") == 0 && !other.isDiscovered("oldworld.zen", "city_harbour"));
+  const uint64_t rev = zones.revision();
+  CHECK(zones.discover("newworld.zen", "lighthouse") && !zones.discover("newworld.zen", "lighthouse"));
+  CHECK(!zones.discover("newworld.zen", "Bad Id") && !zones.discover("newworld.zen", "") && !zones.discover("", "x"));
+  CHECK(!zones.discover("newworld.zen", std::string(MapZones::MaxIdLength + 1, 'a')));
+  CHECK(zones.revision() != rev);
+  CHECK(zones.discovered("newworld.zen").size() == 2 && zones.discovered("newworld.zen")[1] == "lighthouse");
+  CHECK(zones.discover("addonworld.zen", "pirates") && zones.count("addonworld.zen") == 1);
+
+  // save / load round trip; unknown but valid ids are kept
+  CHECK(zones.discover("newworld.zen", "from_a_later_table"));
+  TestStream s;
+  zones.save(s);
+  MapZones    loaded;
+  std::string err;
+  CHECK(loaded.load(s, err) && err.empty());
+  CHECK(loaded.discovered("newworld.zen") == zones.discovered("newworld.zen"));
+  CHECK(loaded.isDiscovered("addonworld.zen", "pirates") && loaded.isDiscovered("newworld.zen", "from_a_later_table"));
+  CHECK(loaded.count("oldworld.zen") == 0);
+
+  // truncated entry: keeps what was read, reports the error
+  TestStream cut;
+  cut.buf = s.buf.substr(0, s.buf.size() - 2);
+  MapZones partial;
+  CHECK(!partial.load(cut, err) && !err.empty());
+  CHECK(partial.count("newworld.zen") + partial.count("addonworld.zen") >= 2);
+  TestStream empty;
+  MapZones   none;
+  CHECK(!none.load(empty, err) && none.count("newworld.zen") == 0);
+
+  // invalid and duplicate ids are dropped, world names are keyed in lower case
+  TestStream odd;
+  odd.write(uint32_t(1), std::string("NewWorld.ZEN"), uint32_t(4), std::string("city_harbour"), std::string("Bad Id"),
+            std::string("city_harbour"), std::string("tavern"));
+  MapZones oddZones;
+  CHECK(oddZones.load(odd, err) && oddZones.count("newworld.zen") == 2 &&
+        oddZones.isDiscovered("newworld.zen", "tavern"));
+
+  // at most MaxPerWorld per world
+  MapZones full;
+  for(size_t i = 0; i < MapZones::MaxPerWorld; ++i)
+    CHECK(full.discover("newworld.zen", "z" + std::to_string(i)));
+  CHECK(!full.discover("newworld.zen", "one_more") && full.count("newworld.zen") == MapZones::MaxPerWorld);
+  full.clear();
+  CHECK(full.count("newworld.zen") == 0);
+  }
+
 int main() {
   testSha1Base64();
   testEncode();
@@ -931,6 +1055,7 @@ int main() {
   testMapProjection();
   testMapView();
   testMapPins();
+  testMapZones();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

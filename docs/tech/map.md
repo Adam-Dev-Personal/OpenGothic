@@ -1,6 +1,6 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry).
 
 | Part | Status |
 | --- | --- |
@@ -8,6 +8,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T2b: fog of war, visited areas in the save game | done (this page) |
 | T2c: own map pins with icons and labels | done (this page) |
 | T14: zoom and pan, zoom-scaled pins, fog masked by the map texture | done ([this page](#zoom-and-pan-t14)) |
+| T15: zones (discovered areas, outlines, hover highlight, notable places) | done ([this page](#zones-t15)) |
 
 ## Map key flow
 
@@ -181,7 +182,7 @@ Input order:
 
 ### Draw order
 
-Per page in `paintEvent()`: background, text, fog (`drawFog()`, map view only), pins (`drawPins()`, clipped to the page and the view), hero arrow (`drawPlayer()`); zoomed in, all of it is clipped to the view. After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
+Per page in `paintEvent()`: background, text, zone shading (`drawZoneShade()`, [T15](#zones-t15)), fog (`drawFog()`, map view only), zones (`drawZones()`: hovered outline, places, names), pins (`drawPins()`, clipped to the page and the view), hero arrow (`drawPlayer()`); zoomed in, all of it is clipped to the view. After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
 
 ## Zoom and pan (T14)
 
@@ -222,3 +223,55 @@ Hit tests use the screen positions: `pinScreenPos()` (layout position on the pag
 ### Debug interface
 
 `map_zoom {level, centerU, centerV}` (`setMapZoom()`) sets the zoom and centre directly, so a screenshot can show a zoomed map; result `{zoom, centerU, centerV}` after clamping. `map_click` keeps taking fractions of the first layout page, which is the visible map area, so zoomed in they address what is on screen ([debug-interface.md](debug-interface.md)).
+
+## Zones (T15)
+
+Named areas of a world (city quarters, farms, forests, camps). A zone is discovered when the hero enters it; the map then shows its name and notable places. Pointing at a discovered zone outlines it and darkens the rest of the map slightly ([D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry)).
+
+### Zone data
+
+[`common/game/mapzonedata.cpp`](../../common/game/mapzonedata.cpp) is a **generated** constexpr table (`MapZones::all()`): per zone the world (lower case, as `MapPins::key()`), a stable id (`[a-z0-9_]`, saved), German and English name (UTF-8), a label point, an outline in world x/z (6 to 30 points, counter-clockwise, simple, no overlaps between zones of a world) and optional notable places (name and x/z, inside the outline). 42 zones: 28 in Khorinis (`newworld.zen`), 6 in the Valley of Mines (`oldworld.zen`), 8 in Jharkendar (`addonworld.zen`).
+
+Do not edit the table by hand. Its source is the `ZONES` list in [`tools/dev/gen-map-zones.py`](../../tools/dev/gen-map-zones.py) (Python standard library only): per zone the waypoint name patterns (regular expressions, with excludes), music-zone hints (`oCZoneMusic` vobs such as `LOBARTSHOF_LOB`), padding, gap closing, places (by waypoint name prefix or x/z), an optional label point, and for the six city quarters a hand-drawn outline (their waypoints are too dense and mixed to separate automatically). The script:
+
+1. gives every waypoint to the first zone whose patterns match; music boxes add grid points where they lie near the zone's own waypoints;
+2. rasterises discs of the zone's padding on a 200-unit grid, each cell owned by the nearest point's zone (so zones never overlap; the hand-drawn quarters are reserved first), and fills gaps up to `close` with a morphological closing into unowned cells;
+3. traces the outer contour of the largest part (smaller detached parts are dropped with a warning), simplifies it with Douglas-Peucker to at most 30 points while keeping it simple, and clips it to the map's world rectangle;
+4. puts the label at the inside point farthest from the edges, checks overlaps and that places lie inside, and writes the C++ file (clang-format clean).
+
+Its input are TSV dumps of the worlds (waypoints and vobs) from [`tools/dev/map-zones/dump-world.cpp`](../../tools/dev/map-zones/dump-world.cpp), a small ZenKit program built against an existing build's `libzenkit.a`; the build and run commands are in the script's header. `--preview DIR` writes `zones-<world>.png`, the outlines over the map texture (also dumped by `dump-world --texture`) with numbered labels and place dots, for review. Zone names follow the game's German texts where the game names the place; a few are descriptive (for example "Turm an der Mine").
+
+### Store (`MapZones`)
+
+[`common/game/mapzones.h`](../../common/game/mapzones.h), owned by `GameSession` (`mapZones()`), no Tempest or game code, unit-tested:
+
+- Geometry: `contains()` (even-odd point in polygon; false for fewer than 3 points or non-finite positions), `area()`, `triangulate()` (ear clipping, `n - 2` triangles as index triples; for the shading).
+- Discovered ids per world, in the order of discovery: `discover(world, x, z)` marks every zone of that world containing x/z and returns how many were new; `discover(world, id)` (valid ids only, at most `MaxPerWorld` = 256 per world), `isDiscovered()`, `discovered()`, `count()`, `revision()`, `clear()`.
+- `GameSession::updateMapFog()` (every 1000 ms, with the fog) calls `discover()` with the hero's position, so a zone is discovered about a second after entering it.
+
+### Save entry `game/mapzones`
+
+Written at the end of `GameSession::save()`, right after `game/mappins`:
+
+| Field | Type |
+| --- | --- |
+| world count | `uint32` |
+| per world: name | `std::string` |
+| per world: id count | `uint32` |
+| per world, per id | `std::string` |
+
+Read only `if(fin.setEntry("game/mapzones"))`: older saves load with no zones discovered. A truncated entry keeps the ids read so far and logs `mapzones: ...`. Invalid and duplicate ids are dropped; valid ids that the current table does not know are kept and saved again, so a build with an older or newer table loses no discovered zones. `Serialize::Version` is unchanged; older builds ignore the entry.
+
+### View (`DocumentMenu`)
+
+Zones show on the same documents as pins (`hasZones()`: `pinWorld` set, so the map view and map items of the hero's world), only the discovered zones of `pinWorld`, through `MapProjection` and `MapView` like pins, so they follow zoom and pan.
+
+- **Hover:** `zoneAt()` maps the pointer to world x/z (`pointToWorld()`) and takes the smallest discovered zone containing it (`hoverZone`); `placeAt()` the nearest place dot within its radius plus 4 px (`hoverPlaceZone`, `hoverPlace`), only where no pin is hovered. Not while dragging or over the picker. `map_click` returns the hovered zone id as `zone`.
+- **Shading** (`drawZoneShade()`, before the fog): with a zone hovered, the screen page (clipped to the view) is covered with 12 % black, then the hovered zone's part of the page texture is drawn again on top with textured triangles (`triangulate()`, texel coordinates from the layout position on the page). So only the other areas get darker; the fog drawn afterwards is unchanged.
+- **Outline:** the hovered zone's outline as a light (warm white) line of 2 px × UI scale, quads per edge plus discs at the corners.
+- **Places:** dots of `pinRadius()` / 2 (dark red with a light ring, a wider ring when hovered); the name shows in the tooltip.
+- **Names:** at the label point in the dark book font (`FONT_10_BOOK`), scale UI scale × `MapView::labelScale(zoom)` = min(0.8 × √zoom, 1.2) rounded to 0.1 (one cached font per step). Drawn greedily, the hovered zone first, then larger zones first; a name that would overlap one already drawn (2 px gap) is left out, at any zoom, so zooming in shows more names.
+
+### Debug interface
+
+`data.mapZones` = `{count, total, discovered: [id]}` for the current world (null without a world or session); `map_click` results carry `zone` (the hovered zone id or null). See [debug-interface.md](debug-interface.md).

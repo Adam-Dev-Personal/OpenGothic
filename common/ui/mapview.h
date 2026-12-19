@@ -23,6 +23,9 @@ struct MapView {
   static constexpr float PinBase = 0.6f;  // pin size at zoom 1, relative to the T2c size
   static constexpr float PinMax  = 1.2f;  // largest pin size, relative to the T2c size
 
+  static constexpr float LabelBase = 0.8f; // map label (zone name) font scale at zoom 1 (T15)
+  static constexpr float LabelMax  = 1.2f; // largest label font scale
+
   float zoom = MinZoom;
   float cu   = 0.5f;
   float cv   = 0.5f;
@@ -98,4 +101,11 @@ struct MapView {
 
   // Pin size relative to the T2c size: grows with the square root of the zoom, up to PinMax.
   static float pinScale(float zoom) { return std::min(PinBase * std::sqrt(std::max(zoom, MinZoom)), PinMax); }
+
+  // Font scale of map labels (zone names, T15): the pin rule (square root of the zoom, capped) with its own
+  // base, in steps of 0.1, because every distinct font scale is a separately cached font.
+  static float labelScale(float zoom) {
+    const float s = std::min(LabelBase * std::sqrt(std::max(zoom, MinZoom)), LabelMax);
+    return std::round(s * 10.f) / 10.f;
+    }
   };
