@@ -11,6 +11,7 @@
 #include "mapnpcs.h"
 #include "mappins.h"
 #include "mapzones.h"
+#include "mapchests.h"
 
 class World;
 class WorldView;
@@ -96,6 +97,9 @@ class GameSession final {
     void tagFocusedNpc(Npc& npc);
     auto mapNpcMarkers() -> std::vector<MapNpcMarker>;
 
+    MapChests&       mapChests() { return chests; }
+    const MapChests& mapChests() const { return chests; }
+
   private:
     struct ChWorld {
       std::string zen, wp;
@@ -130,6 +134,7 @@ class GameSession final {
     MapPins                        pins;
     MapZones                       zones;
     MapNpcs                        npcs;
+    MapChests                      chests;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;

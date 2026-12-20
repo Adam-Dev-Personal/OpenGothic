@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Tempest/Matrix4x4>
+#include <string>
+#include <vector>
 #include <zenkit/vobs/MovableObject.hh>
 
 #include "graphics/mesh/animationsolver.h"
@@ -66,6 +68,22 @@ class Interactive : public Vob {
     std::string_view    pickLockCode() const { return pickLockStr; }
     void                setAsCracked(bool c) { isLockCracked = c; }
     bool                isCracked() const { return isLockCracked; }
+    // locked right now, whatever the hero carries (needToLockpick() lets a key through); for the map (T18)
+    bool                isLockedNow() const { return !(pickLockStr.empty() || isLockCracked); }
+    // items inside (stack sizes added up) and the id of this container on the map (T18, D-022)
+    size_t      itemCount() const;
+    std::string mapChestId() const;
+
+    // The chests of `world` the hero has touched (MapChests), with their state read live from the container.
+    struct MapChest {
+      std::string id;
+      float       x      = 0; // live position, the stored one if the container was not found
+      float       z      = 0;
+      bool        live   = false; // the container was found in the world
+      bool        locked = false;
+      size_t      items  = 0;
+      };
+    static std::vector<MapChest> mapChests(World& world);
     bool                needToLockpick(const Npc& pl) const;
 
     Inventory&          inventory();

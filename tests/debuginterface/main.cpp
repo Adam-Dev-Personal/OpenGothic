@@ -18,6 +18,7 @@
 #include "debuginterface/wscodec.h"
 #include "game/mapnpcs.h"
 #include "game/mappins.h"
+#include "game/mapchests.h"
 #include "game/mapzones.h"
 #include "ui/mapprojection.h"
 #include "ui/mapview.h"
@@ -554,6 +555,9 @@ static void testManifest() {
   CHECK(npcTag.HasMember("instance") && npcTag.HasMember("kind") && npcTag.HasMember("world") &&
         npcTag.HasMember("x") && npcTag.HasMember("z") && npcTag.HasMember("shown"));
   CHECK(npcTag["kind"]["enum"].Size() == size_t(MapNpcs::Kind::Count));
+  auto& mapChests = m["dataSchema"]["properties"]["mapChests"];
+  CHECK(mapChests.IsObject() && mapChests["properties"].HasMember("count") &&
+        mapChests["properties"].HasMember("total") && mapChests["properties"].HasMember("chests"));
   for(auto& [id, states] : states2) {
     if(id == "add_map_pin" || id == "remove_map_pin")
       CHECK(states == std::vector<std::string>({"in_world", "document"}));
@@ -1157,6 +1161,83 @@ static void testMapNpcs() {
   CHECK(full.count("newworld.zen") == 0 && full.count("oldworld.zen") == 0);
   }
 
+// T18: chests the hero touched (D-022)
+static void testMapChests() {
+  // visibility: locked or holding items
+  CHECK(!MapChests::isVisible(false, 0) && MapChests::isVisible(true, 0) && MapChests::isVisible(false, 3) &&
+        MapChests::isVisible(true, 3));
+
+  // id choice: a unique vob name, else the rounded position
+  CHECK(MapChests::makeId("CHEST_NW_1", 1.f, 2.f, 3.f, true) == "name:chest_nw_1");
+  CHECK(MapChests::makeId("", 100.4f, -20.6f, 3.f, true) == "pos:100:-21:3");
+  CHECK(MapChests::makeId("CHEST_NW_1", 1.f, 2.f, 3.f, false) == "pos:1:2:3");
+  CHECK(MapChests::makeId(std::string(MapChests::MaxIdLength, 'a'), 5.f, 6.f, 7.f, true) == "pos:5:6:7");
+  CHECK(MapChests::isValidId(MapChests::makeId("a", 0.f, 0.f, 0.f, true)));
+  CHECK(MapChests::isValidId(MapChests::makeId("", -123456.f, 99999.f, -99999.f, false)));
+  CHECK(!MapChests::isValidId("") && !MapChests::isValidId(std::string(MapChests::MaxIdLength + 1, 'a')) &&
+        !MapChests::isValidId("bad\nid") && MapChests::isValidId(std::string(MapChests::MaxIdLength, 'a')));
+
+  // touch: new once, idempotent, world keyed in lower case
+  MapChests  chests;
+  const auto r0 = chests.revision();
+  CHECK(chests.touch("NewWorld.zen", "name:a", 10.f, 20.f));
+  CHECK(chests.revision() != r0);
+  const auto r1 = chests.revision();
+  CHECK(!chests.touch("newworld.ZEN", "name:a", 99.f, 99.f) && chests.revision() == r1);
+  CHECK(chests.count("newworld.zen") == 1 && chests.chests("newworld.zen")[0].x == 10.f);
+  CHECK(chests.isTouched("NEWWORLD.ZEN", "name:a") && !chests.isTouched("newworld.zen", "name:b"));
+  CHECK(chests.touch("addonworld.zen", "pos:1:2:3", -5.f, 7.f) && chests.count("addonworld.zen") == 1);
+  CHECK(chests.count("oldworld.zen") == 0 && chests.chests("oldworld.zen").empty());
+  CHECK(!chests.touch("", "name:a", 0.f, 0.f) && !chests.touch("newworld.zen", "", 0.f, 0.f) &&
+        !chests.touch("newworld.zen", std::string(MapChests::MaxIdLength + 1, 'x'), 0.f, 0.f) &&
+        !chests.touch("newworld.zen", "name:nan", std::nanf(""), 0.f) &&
+        !chests.touch("newworld.zen", "name:inf", 0.f, INFINITY));
+
+  // save / load round trip over several worlds
+  TestStream  s;
+  std::string err;
+  chests.save(s);
+  MapChests loaded;
+  CHECK(loaded.load(s, err) && err.empty());
+  CHECK(loaded.count("newworld.zen") == 1 && loaded.count("addonworld.zen") == 1);
+  CHECK(loaded.chests("addonworld.zen")[0].id == "pos:1:2:3" && loaded.chests("addonworld.zen")[0].x == -5.f &&
+        loaded.chests("addonworld.zen")[0].z == 7.f);
+
+  // truncated entry: keeps what was read, reports the error
+  TestStream cut;
+  cut.buf = s.buf.substr(0, s.buf.size() - 2);
+  MapChests partial;
+  CHECK(!partial.load(cut, err) && !err.empty());
+  CHECK(partial.count("newworld.zen") + partial.count("addonworld.zen") == 1);
+  // an empty or missing entry: nothing, with the error
+  TestStream empty;
+  MapChests  none;
+  CHECK(!none.load(empty, err) && none.count("newworld.zen") == 0);
+  // an empty store round-trips
+  TestStream es;
+  MapChests().save(es);
+  MapChests ep;
+  CHECK(ep.load(es, err) && ep.count("newworld.zen") == 0);
+
+  // invalid, duplicate and non-finite entries are dropped, world names are keyed in lower case
+  TestStream odd;
+  odd.write(uint32_t(1), std::string("NewWorld.ZEN"), uint32_t(5), std::string("name:a"), 1.f, 2.f, std::string(""),
+            1.f, 2.f, std::string("name:a"), 3.f, 4.f, std::string("name:b"), std::nanf(""), 4.f, std::string("name:c"),
+            5.f, 6.f);
+  MapChests oddChests;
+  CHECK(oddChests.load(odd, err) && oddChests.count("newworld.zen") == 2 &&
+        oddChests.chests("newworld.zen")[0].x == 1.f && oddChests.isTouched("newworld.zen", "name:c"));
+
+  // at most MaxPerWorld per world
+  MapChests full;
+  for(size_t i = 0; i < MapChests::MaxPerWorld; ++i)
+    CHECK(full.touch("newworld.zen", "pos:" + std::to_string(i) + ":0:0", float(i), 0.f));
+  CHECK(!full.touch("newworld.zen", "name:one_more", 0.f, 0.f) && full.count("newworld.zen") == MapChests::MaxPerWorld);
+  CHECK(full.touch("addonworld.zen", "name:one_more", 0.f, 0.f));
+  full.clear();
+  CHECK(full.count("newworld.zen") == 0 && full.count("addonworld.zen") == 0);
+  }
+
 int main() {
   testSha1Base64();
   testEncode();
@@ -1177,6 +1258,7 @@ int main() {
   testMapPins();
   testMapZones();
   testMapNpcs();
+  testMapChests();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

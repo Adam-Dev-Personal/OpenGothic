@@ -189,6 +189,12 @@ GameSession::GameSession(Serialize &fin) {
     if(!npcs.load(fin, error))
       Log::e("mapnpcs: ", error, "; keeping the tags read so far");
     }
+  // optional as well: the chests the hero has touched (T18)
+  if(fin.setEntry("game/mapchests")) {
+    std::string error;
+    if(!chests.load(fin, error))
+      Log::e("mapchests: ", error, "; keeping the chests read so far");
+    }
   Gothic::inst().setLoadingProgress(96);
   }
 
@@ -255,6 +261,8 @@ void GameSession::save(Serialize &fout, std::string_view name, const Pixmap& scr
   zones.save(fout);
   fout.setEntry("game/mapnpcs");
   npcs.save(fout);
+  fout.setEntry("game/mapchests");
+  chests.save(fout);
   Gothic::inst().setLoadingProgress(80);
   }
 

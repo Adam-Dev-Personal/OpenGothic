@@ -3,8 +3,14 @@
 #include <Tempest/Painter>
 #include <Tempest/Log>
 
+#include <algorithm>
+#include <cctype>
+#include <unordered_map>
+
 #include <zenkit/vobs/MovableObject.hh>
 
+#include "game/gamesession.h"
+#include "game/mapchests.h"
 #include "game/serialize.h"
 #include "utils/string_frm.h"
 #include "world/triggers/abstracttrigger.h"
@@ -565,6 +571,78 @@ Inventory &Interactive::inventory()  {
   return invent;
   }
 
+size_t Interactive::itemCount() const {
+  size_t ret = 0;
+  for(auto i = invent.iterator(Inventory::T_Inventory); i.isValid(); ++i)
+    ret += i.count();
+  return ret;
+  }
+
+static bool sameName(std::string_view a, std::string_view b) {
+  auto lower = [](char c) { return std::tolower(static_cast<unsigned char>(c)); };
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [&](char l, char r) { return lower(l) == lower(r); });
+  }
+
+std::string Interactive::mapChestId() const {
+  // the vob name counts only if no other container of the world has the same one
+  bool unique = !vobName.empty();
+  for(uint32_t i=0; unique; ++i) {
+    auto other = world.mobsiById(i);
+    if(other == nullptr)
+      break;
+    if(other != this && other->isContainer() && sameName(other->vobName, vobName))
+      unique = false;
+    }
+  auto p = position();
+  return MapChests::makeId(vobName, p.x, p.y, p.z, unique);
+  }
+
+std::vector<Interactive::MapChest> Interactive::mapChests(World& world) {
+  std::vector<MapChest> ret;
+  auto&                 touched = world.gameSession().mapChests().chests(world.name());
+  if(touched.empty())
+    return ret;
+
+  // one pass over the containers: which vob names are unique, then the id of each
+  std::vector<Interactive*>                 boxes;
+  std::unordered_map<std::string, uint32_t> names;
+  for(uint32_t i=0;; ++i) {
+    auto m = world.mobsiById(i);
+    if(m == nullptr)
+      break;
+    if(!m->isContainer())
+      continue;
+    boxes.push_back(m);
+    if(!m->vobName.empty())
+      ++names[MapChests::key(m->vobName)];
+    }
+  std::unordered_map<std::string, Interactive*> byId;
+  for(auto b:boxes) {
+    auto p = b->position();
+    auto n = b->vobName.empty() ? names.end() : names.find(MapChests::key(b->vobName));
+    byId.emplace(MapChests::makeId(b->vobName, p.x, p.y, p.z, n != names.end() && n->second == 1), b);
+    }
+
+  for(auto& c:touched) {
+    MapChest r;
+    r.id    = c.id;
+    r.x     = c.x;
+    r.z     = c.z;
+    auto it = byId.find(c.id);
+    if(it!=byId.end()) {
+      auto b   = it->second;
+      auto p   = b->position();
+      r.x      = p.x;
+      r.z      = p.z;
+      r.live   = true;
+      r.locked = b->isLockedNow();
+      r.items  = b->itemCount();
+      }
+    ret.push_back(std::move(r));
+    }
+  return ret;
+  }
+
 void Interactive::setSlotItem(MeshObjects::Mesh&& itm, std::string_view slot) {
   visual.setSlotItem(std::move(itm),slot);
   }
@@ -817,6 +895,11 @@ bool Interactive::attach(Npc& npc, Interactive::Pos& to) {
   to.user       = &npc;
   to.started    = NotStarted;
   to.attachMode = true;
+  if(npc.isPlayer() && isContainer()) {
+    // the hero has used this chest, also one he fails to open (T18)
+    auto p = position();
+    world.gameSession().mapChests().touch(world.name(), mapChestId(), p.x, p.z);
+    }
   return true;
   }
 
