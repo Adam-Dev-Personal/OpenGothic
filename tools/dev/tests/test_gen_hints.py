@@ -1,0 +1,448 @@
+"""Unit tests of tools/dev/gen-hints.py on synthetic fixtures only (no game data, no game text).
+
+  python3 -I -B -m unittest discover -s tools/dev/tests      (or: cd tools/dev/tests && python3 -I -B -m unittest)
+"""
+
+import importlib.util
+import io
+import json
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location('gen_hints', os.path.join(HERE, '..', 'gen-hints.py'))
+gh = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True   # no __pycache__ next to the tool
+spec.loader.exec_module(gh)
+
+# ---------------------------------------------------------------------------------------- synthetic DAT
+
+
+class DatBuilder:
+    """Writes a tiny GOTHIC.DAT-like binary: symbols + bytecode, the layout gen-hints.parse_dat reads."""
+
+    def __init__(self):
+        self.syms = []      # dict(name, type, flags, count, value, parent, body)
+        self.index = {}
+        self.strings = 0
+
+    def sym(self, name, typ, flags=0, count=1, value=None, parent=-1, body=None):
+        self.index[name] = len(self.syms)
+        self.syms.append(dict(name=name, type=typ, flags=flags, count=count, value=value, parent=parent, body=body))
+        return self.index[name]
+
+    def string(self, text):
+        self.strings += 1
+        return self.sym('\xff%d' % (10000 + self.strings), gh.T_STRING, gh.F_CONST, 1, [text])
+
+    def build(self):
+        code = bytearray()
+        addr = {}
+        for i, s in enumerate(self.syms):
+            if s['body'] is not None:
+                addr[i] = len(code)
+                for op in s['body']:
+                    code += op
+                code.append(gh.OP_RSR)
+        out = bytearray(b'\x32')
+        out += struct.pack('<I', len(self.syms))
+        out += b''.join(struct.pack('<I', i) for i in range(len(self.syms)))
+        for i, s in enumerate(self.syms):
+            out += struct.pack('<I', 1) + s['name'].encode('cp1252') + b'\n'
+            out += struct.pack('<II', 0, s['count'] | (s['type'] << 12) | (s['flags'] << 16))
+            out += struct.pack('<5I', 0, 0, 0, 0, 0)
+            if not s['flags'] & gh.F_MEMBER:
+                if s['type'] == gh.T_INT:
+                    out += struct.pack('<%di' % s['count'], *(s['value'] or [0] * s['count']))
+                elif s['type'] == gh.T_STRING:
+                    out += b''.join(v.encode('cp1252') + b'\n' for v in (s['value'] or [''] * s['count']))
+                elif s['type'] == gh.T_CLASS:
+                    out += struct.pack('<i', 0)
+                elif s['type'] in (gh.T_FUNC, gh.T_PROTO, gh.T_INST):
+                    out += struct.pack('<i', addr.get(i, -1))
+            out += struct.pack('<i', s['parent'])
+        out += struct.pack('<I', len(code)) + code
+        return bytes(out)
+
+
+def pushi(v):
+    return bytes([gh.OP_PUSHI]) + struct.pack('<i', v)
+
+
+def pushv(i):
+    return bytes([gh.OP_PUSHV]) + struct.pack('<i', i)
+
+
+def pushvi(i):
+    return bytes([gh.OP_PUSHVI]) + struct.pack('<i', i)
+
+
+def be(i):
+    return bytes([gh.OP_BE]) + struct.pack('<i', i)
+
+
+def op(o):
+    return bytes([o])
+
+
+def make_script():
+    """A made-up mini game: one NPC (Zorbo) with a routine, an info with a where-question, a choice, a quest
+    log entry, a monster (Snapper) spawned near his home and a mission item."""
+    b = DatBuilder()
+    T = gh
+    c_info = b.sym('C_INFO', T.T_CLASS)
+    i_npc = b.sym('C_INFO.NPC', T.T_INT, T.F_MEMBER, parent=c_info)
+    i_inf = b.sym('C_INFO.INFORMATION', T.T_FUNC, T.F_MEMBER, parent=c_info)
+    i_desc = b.sym('C_INFO.DESCRIPTION', T.T_STRING, T.F_MEMBER, parent=c_info)
+    c_npc = b.sym('C_NPC', T.T_CLASS)
+    n_name = b.sym('C_NPC.NAME', T.T_STRING, T.F_MEMBER, parent=c_npc)
+    n_guild = b.sym('C_NPC.GUILD', T.T_INT, T.F_MEMBER, parent=c_npc)
+    n_rtn = b.sym('C_NPC.DAILY_ROUTINE', T.T_FUNC, T.F_MEMBER, parent=c_npc)
+    c_item = b.sym('C_ITEM', T.T_CLASS)
+    it_name = b.sym('C_ITEM.NAME', T.T_STRING, T.F_MEMBER, parent=c_item)
+    gil_vlk = b.sym('GIL_VLK', T.T_INT, T.F_CONST, value=[1])
+    gil_mon = b.sym('GIL_SNAPPER', T.T_INT, T.F_CONST, value=[40])
+    ext = T.F_CONST | T.F_EXTERNAL
+    ai_output = b.sym('AI_OUTPUT', T.T_FUNC, ext)
+    ta_sit = b.sym('TA_SIT_BENCH', T.T_FUNC, ext)
+    insert_npc = b.sym('WLD_INSERTNPC', T.T_FUNC, ext)
+    log_entry = b.sym('B_LOGENTRY', T.T_FUNC, ext)
+    add_choice = b.sym('INFO_ADDCHOICE', T.T_FUNC, ext)
+    self_ = b.sym('SELF', T.T_INST)
+    other = b.sym('OTHER', T.T_INST)
+    # forward indexes of the code symbols (bodies set below)
+    zorbo = b.sym('VLK_1_ZORBO', T.T_INST, T.F_CONST, parent=c_npc, body=[])
+    rtn = b.sym('RTN_START_1', T.T_FUNC, T.F_CONST, body=[])
+    snapper = b.sym('SNAPPER', T.T_INST, T.F_CONST, parent=c_npc, body=[])
+    info = b.sym('DIA_ZORBO_WHERE', T.T_INST, T.F_CONST, parent=c_info, body=[])
+    info_fn = b.sym('DIA_ZORBO_WHERE_INFO', T.T_FUNC, T.F_CONST, body=[])
+    choice_fn = b.sym('DIA_ZORBO_WHERE_MORE', T.T_FUNC, T.F_CONST, body=[])
+    startup = b.sym('STARTUP_NEWWORLD', T.T_FUNC, T.F_CONST, body=[])
+    item = b.sym('ITMI_SHELLKEY_MIS', T.T_INST, T.F_CONST, parent=c_item, body=[])
+
+    s = b.string
+    b.syms[zorbo]['body'] = [pushv(s('Zorbo')), pushv(n_name), op(T.OP_MOVS), pushv(gil_vlk), pushv(n_guild),
+                             op(T.OP_MOVI), pushi(rtn), pushv(n_rtn), op(T.OP_MOVVF)]
+    b.syms[rtn]['body'] = [pushvi(self_), pushi(8), pushi(0), pushi(20), pushi(0), pushv(s('TEST_WP_HOME')), be(ta_sit)]
+    b.syms[snapper]['body'] = [pushv(s('Snapper')), pushv(n_name), op(T.OP_MOVS), pushv(gil_mon), pushv(n_guild),
+                               op(T.OP_MOVI)]
+    b.syms[info]['body'] = [pushi(zorbo), pushv(i_npc), op(T.OP_MOVI), pushi(info_fn), pushv(i_inf), op(T.OP_MOVVF),
+                            pushv(s('Where can I find the shells?')), pushv(i_desc), op(T.OP_MOVS)]
+    b.syms[info_fn]['body'] = [
+        pushvi(other), pushvi(self_), pushv(s('DIA_ZORBO_WHERE_15_00')), be(ai_output),
+        pushvi(self_), pushvi(other), pushv(s('DIA_ZORBO_WHERE_07_01')), be(ai_output),
+        pushvi(self_), pushvi(other), pushv(s('DIA_ZORBO_WHERE_07_02')), be(ai_output),
+        pushv(s('Shell business')), pushv(s('Zorbo hid the shells near Glimmer Cove.')), be(log_entry),
+        pushi(info), pushv(s('Tell me more.')), pushi(choice_fn), be(add_choice)]
+    b.syms[choice_fn]['body'] = [pushvi(self_), pushvi(other), pushv(s('DIA_ZORBO_WHERE_MORE_07_01')), be(ai_output)]
+    b.syms[startup]['body'] = [pushi(snapper), pushv(s('TEST_WP_SPAWN')), be(insert_npc),
+                               pushi(snapper), pushv(s('TEST_WP_FAR')), be(insert_npc)]
+    b.syms[item]['body'] = [pushv(s('Shell Key')), pushv(it_name), op(T.OP_MOVS)]
+    return b.build()
+
+
+OU_LSC = """[% zCCSLib 0 0]
+\t[% zCCSBlock 0 1]
+\t\tblockName=string:DIA_ZORBO_WHERE_15_00
+\t\t[% oCMsgConversation 0 2]
+\t\t\ttext=string:Where are the shells?
+\t\t[]
+\t[]
+\t[% zCCSBlock 0 3]
+\t\tblockName=string:DIA_ZORBO_WHERE_07_01
+\t\t[% oCMsgConversation 0 4]
+\t\t\ttext=string:You will find them behind Glimmer Cove, at the Old Dock.
+\t\t[]
+\t[]
+\t[% zCCSBlock 0 5]
+\t\tblockName=string:DIA_ZORBO_WHERE_07_02
+\t\t[% oCMsgConversation 0 6]
+\t\t\ttext=string:And watch out for the snappers near my hut.
+\t\t[]
+\t[]
+\t[% zCCSBlock 0 7]
+\t\tblockName=string:DIA_ZORBO_WHERE_MORE_07_01
+\t\t[% oCMsgConversation 0 8]
+\t\t\ttext=string:I like turnips.
+\t\t[]
+\t[]
+[]
+"""
+
+ZONES_CPP = r'''
+// glimmer_cove: Glimmerbucht / Glimmer Cove
+constexpr MapZones::Point NewworldGlimmerCove[] = {
+  {0.f, 0.f}, {1000.f, 0.f}, {1000.f, 1000.f}, {0.f, 1000.f},
+};
+constexpr MapZones::Place NewworldGlimmerCovePlaces[] = {
+  {"Alter Steg", "Old Dock", {500.f, 500.f}},
+};
+
+// pass: Pass / Pass
+constexpr MapZones::Point OldworldPass[] = {
+  {0.f, 0.f}, {50.f, 0.f}, {50.f, 50.f},
+};
+
+constexpr MapZones::Zone zoneTable[] = {
+  {"newworld.zen", "glimmer_cove", "Gl\xC3\xBCmmer" "bucht", "Glimmer Cove",
+   {500.f, 500.f}, NewworldGlimmerCove, NewworldGlimmerCovePlaces},
+  {"oldworld.zen", "pass", "Pass", "Pass",
+   {20.f, 20.f}, OldworldPass, std::span<const MapZones::Place>()},
+};
+'''
+
+DUMP = ('W\tTEST_WP_HOME\t400\t0\t400\n'
+        'W\tTEST_WP_SPAWN\t600\t0\t300\n'
+        'W\tTEST_WP_FAR\t90000\t0\t90000\n'
+        'V\t11\tFP_TEST_SPOT\t\t700\t0\t700\t0\t0\t0\t0\t0\t0\t\n'
+        'V\t2\tITMI_SHELLKEY_MIS\t\t800\t0\t200\t0\t0\t0\t0\t0\t0\tKEY.3DS\n')
+
+
+def read(path, encoding='utf-8'):
+    with open(path, encoding=encoding) as f:
+        return f.read()
+
+
+def dump(obj, path):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(obj, f)
+
+
+def run_quiet(fn, *args):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        fn(*args)
+    return buf.getvalue()
+
+
+class Fixture:
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.dat = make_script()
+        dumps = os.path.join(tmp, 'dumps')
+        os.makedirs(dumps)
+        with open(os.path.join(dumps, 'NEWWORLD.tsv'), 'w', encoding='latin-1') as f:
+            f.write(DUMP)
+        self.points, self.items = gh.read_dumps(dumps)
+        self.zones = gh.parse_zones(ZONES_CPP)
+        self.script = gh.Script(self.dat)
+        self.ou = gh.parse_ou_lsc(OU_LSC)
+        self.ex = gh.extract_script(self.script, self.ou)
+        self.lookup = gh.build_lookup(self.ex, self.zones, self.points, self.items)
+        self.cands, self.stats = gh.make_candidates(self.ex, self.ou, self.lookup)
+
+    def write_candidates(self):
+        path = os.path.join(self.tmp, 'hint-candidates.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(dict(schema=gh.SCHEMA, kind='hint-candidates', gothic_dat_sha256='ab' * 32,
+                           candidates=self.cands, lookup=self.lookup), f)
+        return path
+
+
+# ---------------------------------------------------------------------------------------- tests
+
+
+class ParserTests(unittest.TestCase):
+    def test_dat_symbols_and_calls(self):
+        s = gh.Script(make_script())
+        self.assertIn('DIA_ZORBO_WHERE_INFO', s.by_name)
+        self.assertEqual(s.by_name['GIL_VLK'].value, (1,))
+        calls = [e for e in s.walk(s.by_name['DIA_ZORBO_WHERE_INFO']) if e[0] == 'call']
+        self.assertEqual([c[1] for c in calls], ['AI_OUTPUT'] * 3 + ['B_LOGENTRY', 'INFO_ADDCHOICE'])
+        self.assertEqual(calls[1][2][-1], ('s', 'DIA_ZORBO_WHERE_07_01'))
+        self.assertEqual(calls[1][2][-3], ('v', 'SELF'))
+
+    def test_instance_fields(self):
+        s = gh.Script(make_script())
+        d = gh.instance_fields(s, s.by_name['VLK_1_ZORBO'])
+        self.assertEqual(d['NAME'], 'Zorbo')
+        self.assertEqual(d['GUILD'], 'GIL_VLK')
+        self.assertEqual(d['DAILY_ROUTINE'], 'RTN_START_1')
+        i = gh.instance_fields(s, s.by_name['DIA_ZORBO_WHERE'])
+        self.assertEqual((i['NPC'], i['INFORMATION']), ('VLK_1_ZORBO', 'DIA_ZORBO_WHERE_INFO'))
+
+    def test_ou_lsc(self):
+        ou = gh.parse_ou_lsc(OU_LSC)
+        self.assertEqual(len(ou), 4)
+        self.assertEqual(ou['DIA_ZORBO_WHERE_MORE_07_01'], 'I like turnips.')
+
+    def test_zones_and_c_strings(self):
+        z = gh.parse_zones(ZONES_CPP)
+        self.assertEqual([(x['world'], x['id']) for x in z], [('newworld.zen', 'glimmer_cove'), ('oldworld.zen', 'pass')])
+        self.assertEqual(z[0]['de'], 'Glümmerbucht')
+        self.assertEqual(z[0]['places'][0]['key'], 'old_dock')
+        self.assertEqual(len(z[0]['poly']), 4)
+        self.assertEqual(gh.c_string('"Gro\\xC3\\x9F" "er" "\\"x\\""'), 'Großer"x"')
+        idx = gh.ZoneIndex(z)
+        self.assertEqual(idx.zone_at('newworld.zen', 400, 400), 'glimmer_cove')
+        self.assertIsNone(idx.zone_at('newworld.zen', 4000, 400))
+
+    def test_vdf_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'Data'))
+            payload = b'hello dat'
+            entries = [(b'SCRIPTS', 1, 0, 0x80000000 | 0x40000000), (b'GOTHIC.DAT', 0, len(payload), 0x40000000)]
+            root = 296
+            data_off = root + 80 * len(entries)
+            cat = b''
+            for name, off, size, typ in entries:
+                cat += name.ljust(64, b' ') + struct.pack('<4I', data_off if size else off, size, typ, 0)
+            head = b'test'.ljust(256, b' ') + b'PSVDSC_V2.00\r\n\r\n' + struct.pack('<6I', len(entries), 1, 0, len(payload), root, 80)
+            with open(os.path.join(tmp, 'Data', 'Scripts.vdf'), 'wb') as f:
+                f.write(head + cat + payload)
+            data, src = gh.find_game_file(tmp, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
+            self.assertEqual(data, payload)
+            self.assertTrue(src.endswith(':GOTHIC.DAT'))
+
+    def test_log_ids(self):
+        self.assertEqual(gh.fnv1a32(''), 0x811C9DC5)
+        self.assertEqual(gh.fnv1a32('a'), 0xE40C292C)
+        self.assertEqual(gh.log_hint_id('a'), 'LOG_E40C292C')
+
+
+class MatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.f = Fixture(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lookup(self):
+        lk = self.f.lookup
+        self.assertEqual(lk['npcs']['VLK_1_ZORBO']['home']['zone'], 'glimmer_cove')
+        self.assertEqual(lk['npcs']['VLK_1_ZORBO']['home']['wp'], 'TEST_WP_HOME')
+        self.assertIn('monster:SNAPPER@TEST_WP_SPAWN', lk['spawns'])
+        self.assertNotIn('SNAPPER', lk['npcs'])
+        self.assertEqual(lk['items']['ITMI_SHELLKEY_MIS']['at'][0]['zone'], 'glimmer_cove')
+        self.assertIn('FP_TEST_SPOT', lk['waypoints']['newworld.zen'])
+
+    def test_candidates(self):
+        by_id = {c['id']: c for c in self.f.cands}
+        self.assertNotIn('DIA_ZORBO_WHERE_15_00', by_id)          # hero line: context only
+        self.assertNotIn('DIA_ZORBO_WHERE_MORE_07_01', by_id)     # no place cue
+        c = by_id['DIA_ZORBO_WHERE_07_01']
+        self.assertEqual((c['speaker'], c['info'], c['context'], c['tier']), ('VLK_1_ZORBO', 'DIA_ZORBO_WHERE', 'info', 'A'))
+        self.assertEqual(c['question'], 'Where are the shells?')
+        keys = {t['key']: t['confidence'] for t in c['targets']}
+        self.assertGreaterEqual(keys['zone:glimmer_cove'], gh.PROPOSE_MIN)
+        self.assertIn('place:glimmer_cove/old_dock', keys)
+        m = by_id['DIA_ZORBO_WHERE_07_02']
+        self.assertEqual([t['key'] for t in m['targets']], ['monster:SNAPPER@TEST_WP_SPAWN'])  # near home, not the far one
+        log = by_id[gh.log_hint_id('Zorbo hid the shells near Glimmer Cove.')]
+        self.assertEqual((log['source'], log['speaker'], log['topic']), ('log', 'VLK_1_ZORBO', 'Shell business'))
+
+    def test_world_preference(self):
+        m = gh.Matcher(self.f.lookup)
+        home_ow = dict(world='oldworld.zen', x=0, z=0, zone='pass', wp='X')
+        _c, _m, t = m.match('The cove is beyond Glimmer Cove.', home_ow)
+        other = t[0]['confidence']
+        _c, _m, t = m.match('The cove is beyond Glimmer Cove.', None)
+        self.assertGreaterEqual(t[0]['confidence'], gh.PROPOSE_MIN)
+        self.assertLess(other, t[0]['confidence'])                # other world than the speaker's: lowered
+        _c, _m, t = m.match('I like the cove.', None)
+        self.assertEqual(t, [])
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpd = tempfile.TemporaryDirectory()
+        self.tmp = self.tmpd.name
+        self.f = Fixture(self.tmp)
+        self.cpath = self.f.write_candidates()
+
+    def tearDown(self):
+        self.tmpd.cleanup()
+
+    def test_end_to_end(self):
+        ai = os.path.join(self.tmp, 'ai')
+        run_quiet(gh.cmd_ai_batch, SimpleNamespace(input=self.cpath, out=ai, size=2))
+        batches = sorted(x for x in os.listdir(ai) if x.startswith('batch-'))
+        self.assertEqual(len(batches), (len(self.f.cands) + 1) // 2)
+        for x in ('PROMPT.md', 'keys.tsv', 'README.txt'):
+            self.assertTrue(os.path.exists(os.path.join(ai, x)))
+        first = json.loads(read(os.path.join(ai, batches[0])).split('\n')[0])
+        self.assertTrue(all(k['key'] for k in first['keys']))
+        # fake AI answers: one hint with a place, one rejected, one broken line
+        with open(os.path.join(ai, 'answers-001.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps(dict(id='DIA_ZORBO_WHERE_07_01', hint=True, targets=['place:glimmer_cove/old_dock', 'zone:nope'],
+                                    note='place hint')) + '\n')
+            f.write(json.dumps(dict(id='DIA_ZORBO_WHERE_07_02', hint=False, targets=[], note='vague')) + '\n')
+            f.write('not json\n')
+        review = os.path.join(self.tmp, 'hints-review.json')
+        out = run_quiet(gh.cmd_merge, SimpleNamespace(candidates=self.cpath, ai=ai, out=review))
+        self.assertIn('1 unreadable lines, 1 unknown target keys dropped', out)
+        rv = json.loads(read(review))
+        rows = {r['id']: r for r in rv['rows']}
+        self.assertEqual(rows['DIA_ZORBO_WHERE_07_01']['proposal'], 'accept')
+        self.assertEqual(rows['DIA_ZORBO_WHERE_07_01']['proposed'], [dict(key='place:glimmer_cove/old_dock', world='newworld.zen')])
+        self.assertEqual(rows['DIA_ZORBO_WHERE_07_02']['proposal'], 'reject')
+        log_id = gh.log_hint_id('Zorbo hid the shells near Glimmer Cove.')
+        self.assertEqual(rows[log_id]['origin'], 'auto')
+
+        html = os.path.join(self.tmp, 'hints-review.html')
+        run_quiet(gh.cmd_review_sheet, SimpleNamespace(input=review, out=html))
+        page = read(html, 'utf-8')
+        self.assertIn('hints-decisions.json', page)
+        self.assertIn('DIA_ZORBO_WHERE_07_01', page)
+        self.assertNotIn('__DATA__', page)
+
+        dec = dict(schema=gh.SCHEMA, kind='hints-decisions', gothic_dat_sha256='ab' * 32, decisions={
+            'DIA_ZORBO_WHERE_07_01': dict(decision='accept', targets=[dict(key='place:glimmer_cove/old_dock', world='newworld.zen'),
+                                                                     dict(key='zone:pass', world='oldworld.zen')]),
+            'DIA_ZORBO_WHERE_07_02': dict(decision='reject', targets=[]),
+            log_id: dict(decision='accept'),   # no targets given: the proposed ones
+        })
+        dpath = os.path.join(self.tmp, 'hints-decisions.json')
+        dump(dec, dpath)
+        table = os.path.join(self.tmp, 'hints.tsv')
+        run_quiet(gh.cmd_build_table, SimpleNamespace(review=review, decisions=dpath, out=table, force=False))
+        schema, sha, trows = gh.read_table(table)
+        self.assertEqual((schema, sha), (gh.SCHEMA, 'ab' * 32))
+        self.assertEqual(trows, sorted([
+            ('DIA_ZORBO_WHERE_07_01', 'dialog', 'newworld.zen', ['place:glimmer_cove/old_dock']),
+            ('DIA_ZORBO_WHERE_07_01', 'dialog', 'oldworld.zen', ['zone:pass']),
+            (log_id, 'log', 'newworld.zen', ['zone:glimmer_cove', 'npc:VLK_1_ZORBO']),
+        ]))
+        text = read(table, 'ascii')
+        self.assertNotIn('Glimmer Cove', text)                    # ids only
+        self.assertNotIn('shells', text)
+
+    def test_merge_without_ai_and_sha_guard(self):
+        review = os.path.join(self.tmp, 'r.json')
+        run_quiet(gh.cmd_merge, SimpleNamespace(candidates=self.cpath, ai=os.path.join(self.tmp, 'missing'), out=review))
+        rv = json.loads(read(review))
+        self.assertTrue(all(r['origin'] == 'auto' for r in rv['rows']))
+        self.assertIn('review', {r['proposal'] for r in rv['rows']})
+        dpath = os.path.join(self.tmp, 'd.json')
+        dump(dict(schema=gh.SCHEMA, kind='hints-decisions', gothic_dat_sha256='cd' * 32, decisions={}), dpath)
+        with self.assertRaises(SystemExit):
+            run_quiet(gh.cmd_build_table, SimpleNamespace(review=review, decisions=dpath, out=os.path.join(self.tmp, 't.tsv'), force=False))
+
+    def test_review_sheet_escapes_script_end(self):
+        review = dict(schema=gh.SCHEMA, kind='hints-review', gothic_dat_sha256='ab' * 32, keys=[],
+                      rows=[dict(id='X_01', source='dialog', tier='A', speaker='', speaker_name='', home_world=None,
+                                 title='', question='', text='</script><b>', topic='', auto=[], ai=None, origin='auto',
+                                 proposal='review', proposed=[])])
+        rp, hp = os.path.join(self.tmp, 'r.json'), os.path.join(self.tmp, 'r.html')
+        dump(review, rp)
+        run_quiet(gh.cmd_review_sheet, SimpleNamespace(input=rp, out=hp))
+        page = read(hp, 'utf-8')
+        self.assertEqual(page.count('</script>'), 2)               # only the page's own two script ends
+
+    def test_table_format(self):
+        p = os.path.join(self.tmp, 'h.tsv')
+        gh.write_table(p, 'ef' * 32, [('A_01', 'dialog', 'newworld.zen', ['zone:x', 'npc:Y'])])
+        lines = read(p, 'ascii').split('\n')
+        self.assertEqual(lines[0], '# opengothic-hints v1 gothic_dat_sha256=' + 'ef' * 32)
+        self.assertEqual(lines[1], 'hint_id\tsource\tworld\ttargets')
+        self.assertEqual(lines[2], 'A_01\tdialog\tnewworld.zen\tzone:x\tnpc:Y')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,1447 @@
+#!/usr/bin/env python3
+"""Generate the dialog hint table (L15, D-025) from the local game data.
+
+A hint is a dialog line (or a quest log entry) that tells the hero where something is. When the
+engine plays such a line it can show "Hint unlocked" and the map with the target marked
+(docs/tech/hints.md). This script builds the table of hints offline, on the owner's machine:
+
+  extract       GOTHIC.DAT + OU texts + world dumps -> hint-candidates.json (contains game text)
+  ai-batch      candidates -> batch files for an AI classification pass run by the dev-lead
+  merge         candidates + AI answers -> hints-review.json (contains game text)
+  review-sheet  hints-review.json -> hints-review.html, a self-contained page for the owner's review
+  build-table   hints-review.json + hints-decisions.json -> hints.tsv (ids only, no text)
+
+Everything except the final hints.tsv contains game text and stays local: generated files go to
+~/Dev/OpenGothic-dev/generated/, never into the repo, a PR or a screenshot (D111 #10). hints.tsv holds
+ids only (output-unit names, script symbols, zone ids, waypoint names) and is bundled into the
+release app by tools/release/make-release.sh.
+
+Inputs of extract:
+  --gamedata   the game dir; GOTHIC.DAT and Ou.lsc are read from _work/Data/Scripts/ (Steam and GOG
+               installs: from the Data/*.vdf archives if they hold them)
+  --dumps      <WORLD>.tsv way-net and vob dumps of tools/dev/map-zones/dump-world.cpp (as for
+               gen-map-zones.py); default <out>/dumps. Without them waypoints, NPC homes, monster
+               spawns and item places have no world or zone.
+  --zones      common/game/mapzonedata.cpp (zone ids, names, outlines, places); default: this repo's
+
+Typical run (docs/tech/hints.md#generating-the-table):
+
+  G=~/Dev/OpenGothic-dev/generated
+  python3 -I tools/dev/gen-hints.py extract --gamedata ~/Dev/OpenGothic-dev/gamedata --out $G
+  python3 -I tools/dev/gen-hints.py ai-batch --in $G/hint-candidates.json --out $G/ai --size 40
+  # the dev-lead runs the classifier over $G/ai/batch-*.jsonl -> $G/ai/answers-*.jsonl (PROMPT.md)
+  python3 -I tools/dev/gen-hints.py merge --candidates $G/hint-candidates.json --ai $G/ai \\
+      --out $G/hints-review.json
+  python3 -I tools/dev/gen-hints.py review-sheet --in $G/hints-review.json --out $G/hints-review.html
+  # the owner reviews the page and exports hints-decisions.json
+  python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json \\
+      --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
+
+Python standard library only.
+"""
+
+import argparse
+import collections
+import glob
+import hashlib
+import json
+import math
+import os
+import re
+import struct
+import sys
+
+SCHEMA = 1                      # version of hint-candidates.json, hints-review.json, hints-decisions.json, hints.tsv
+TABLE_MAGIC = '# opengothic-hints'
+WORLD_FILES = {'NEWWORLD': 'newworld.zen', 'OLDWORLD': 'oldworld.zen', 'ADDONWORLD': 'addonworld.zen'}
+WORLD_LABELS = {'newworld.zen': 'Khorinis', 'oldworld.zen': 'Valley of Mines', 'addonworld.zen': 'Jharkendar'}
+ANY_WORLD = '*'                 # world of targets without a fixed place (NPCs without a home, items only carried)
+PROPOSE_MIN = 0.6               # auto-match confidence from which a target is proposed without an AI answer
+NEAR_HOME = 5000                # world units: monster spawns this close to the speaker's home count as "here"
+MAX_SPAWNS = 3                  # monster spawn keys per mention
+
+# ============================================================================================ DAT parser
+# Daedalus script binary (GOTHIC.DAT), the same layout as zenkit::DaedalusScript::load.
+
+T_VOID, T_FLOAT, T_INT, T_STRING, T_CLASS, T_FUNC, T_PROTO, T_INST = range(8)
+F_CONST, F_RETURN, F_MEMBER, F_EXTERNAL = 1, 2, 4, 8
+
+OP_RSR, OP_BL, OP_BE, OP_PUSHI, OP_PUSHV, OP_PUSHVI, OP_B, OP_BZ, OP_GMOVI, OP_PUSHVV = 60, 61, 62, 64, 65, 67, 75, 76, 80, 245
+OP_MOVI, OP_MOVS, OP_MOVSS, OP_MOVVF, OP_MOVF, OP_MOVVI = 9, 70, 71, 72, 73, 74
+ARG4 = {OP_BL, OP_BE, OP_PUSHI, OP_PUSHV, OP_PUSHVI, OP_B, OP_BZ, OP_GMOVI}
+MOVES = {OP_MOVI, OP_MOVS, OP_MOVSS, OP_MOVVF, OP_MOVF, OP_MOVVI}
+
+
+class Sym:
+    __slots__ = ('idx', 'name', 'type', 'flags', 'count', 'value', 'addr', 'parent')
+
+    def __repr__(self):
+        return 'Sym(%d, %r)' % (self.idx, self.name)
+
+
+def parse_dat(data):
+    """Parse GOTHIC.DAT bytes into (symbols, code)."""
+    p = 1  # version byte
+    n = struct.unpack_from('<I', data, p)[0]
+    p += 4 + 4 * n  # count, sort table
+
+    def u32():
+        nonlocal p
+        v = struct.unpack_from('<I', data, p)[0]
+        p += 4
+        return v
+
+    def line():
+        nonlocal p
+        e = data.index(b'\n', p)
+        s = data[p:e]
+        p = e + 1
+        return s.decode('cp1252', 'replace')
+
+    syms = []
+    for i in range(n):
+        s = Sym()
+        s.idx = i
+        s.name = line() if u32() else ''
+        u32()  # offset / return type
+        props = u32()
+        s.count = props & 0xFFF
+        s.type = (props >> 12) & 0xF
+        s.flags = (props >> 16) & 0x3F
+        p += 20  # file, line, line count, char start, char count
+        s.value = None
+        s.addr = None
+        if not (s.flags & F_MEMBER):
+            if s.type == T_FLOAT:
+                s.value = struct.unpack_from('<%df' % s.count, data, p)
+                p += 4 * s.count
+            elif s.type == T_INT:
+                s.value = struct.unpack_from('<%di' % s.count, data, p)
+                p += 4 * s.count
+            elif s.type == T_STRING:
+                s.value = [line() for _ in range(s.count)]
+            elif s.type == T_CLASS:
+                p += 4
+            elif s.type in (T_FUNC, T_PROTO, T_INST):
+                s.addr = struct.unpack_from('<i', data, p)[0]
+                p += 4
+        s.parent = struct.unpack_from('<i', data, p)[0]
+        p += 4
+        syms.append(s)
+    size = u32()
+    return syms, data[p:p + size]
+
+
+class Script:
+    """Symbols, code and per-function call lists of a parsed GOTHIC.DAT."""
+
+    def __init__(self, data):
+        self.syms, self.code = parse_dat(data)
+        self.by_name = {}
+        for s in self.syms:
+            if s.name:
+                self.by_name.setdefault(s.name.upper(), s)
+        self.by_addr = {}
+        for s in self.syms:
+            if s.type in (T_FUNC, T_INST, T_PROTO) and s.addr is not None and s.addr >= 0 \
+                    and not (s.flags & F_EXTERNAL) and (s.flags & F_CONST or s.type != T_FUNC):
+                self.by_addr.setdefault(s.addr, s)
+        addrs = sorted(self.by_addr)
+        self.ranges = {}
+        for i, a in enumerate(addrs):
+            self.ranges[self.by_addr[a].idx] = (a, addrs[i + 1] if i + 1 < len(addrs) else len(self.code))
+
+    def sym(self, i):
+        return self.syms[i] if isinstance(i, int) and 0 <= i < len(self.syms) else None
+
+    def name_of(self, i):
+        s = self.sym(i)
+        return s.name if s else None
+
+    def root_class(self, s):
+        for _ in range(10):
+            if s is None:
+                return None
+            if s.type == T_CLASS:
+                return s.name.upper()
+            s = self.sym(s.parent)
+        return None
+
+    def walk(self, s):
+        """Decode a function or instance body into a list of events, best effort:
+        ('call', callee name upper, args) and ('mov', value, target). Arguments are the pushes since the last
+        call or assignment: ('s', text) string constant, ('i', int) immediate (often a symbol index),
+        ('v', name) variable or non-string constant."""
+        rng = self.ranges.get(s.idx)
+        if not rng:
+            return []
+        code, (pc, end) = self.code, rng
+        stack, out = [], []
+        while pc < end:
+            op = code[pc]
+            if op == OP_PUSHVV:
+                arg = struct.unpack_from('<i', code, pc + 1)[0]
+                pc += 6
+            elif op in ARG4:
+                arg = struct.unpack_from('<i', code, pc + 1)[0]
+                pc += 5
+            else:
+                arg = None
+                pc += 1
+            if op == OP_PUSHI:
+                stack.append(('i', arg))
+            elif op in (OP_PUSHV, OP_PUSHVI, OP_PUSHVV):
+                t = self.sym(arg)
+                if t is not None and t.type == T_STRING and (t.flags & F_CONST) and t.value:
+                    stack.append(('s', t.value[0]))
+                else:
+                    stack.append(('v', t.name if t else str(arg)))
+            elif op in (OP_BL, OP_BE):
+                callee = self.sym(arg) if op == OP_BE else self.by_addr.get(arg)
+                out.append(('call', callee.name.upper() if callee else '?', stack[-6:]))
+                stack = []
+            elif op in MOVES:
+                if len(stack) >= 2:
+                    out.append(('mov', stack[-2], stack[-1]))
+                stack = []
+            elif op in (OP_B, OP_BZ, OP_RSR):
+                stack = []
+        return out
+
+
+def instance_fields(script, s):
+    """Assignments of an instance or prototype body: member name (upper) -> first assigned value."""
+    d = {}
+    for ev in script.walk(s):
+        if ev[0] != 'mov':
+            continue
+        val, tgt = ev[1], ev[2]
+        if tgt[0] != 'v':
+            continue
+        member = str(tgt[1]).split('.')[-1].upper()
+        if val[0] == 'i' and member in ('NPC', 'INFORMATION', 'CONDITION', 'DAILY_ROUTINE'):
+            d.setdefault(member, script.name_of(val[1]) or val[1])
+        elif val[0] == 'v' and member in ('NPC', 'INFORMATION', 'CONDITION', 'DAILY_ROUTINE'):
+            d.setdefault(member, val[1])
+        else:
+            d.setdefault(member, val[1])
+    return d
+
+
+# ============================================================================================ archives
+
+def vdf_entries(path):
+    """Files of a VDF archive (Gothic's virtual file system): {NAME upper: (offset, size)}."""
+    out = {}
+    with open(path, 'rb') as f:
+        head = f.read(296)
+        if len(head) < 296 or not head[256:272].startswith(b'PSVDSC_V2.00'):
+            return out
+        count, _files, _ts, _size, root, entry_size = struct.unpack_from('<6I', head, 272)
+        f.seek(root)
+        cat = f.read(count * entry_size)
+    for i in range(count):
+        e = cat[i * entry_size:(i + 1) * entry_size]
+        if len(e) < 80:
+            break
+        name = e[:64].rstrip(b' \0').decode('cp1252').upper()
+        off, size, typ = struct.unpack_from('<3I', e, 64)
+        if not typ & 0x80000000:
+            out.setdefault(name, (off, size))
+    return out
+
+
+def vdf_read(path, off, size):
+    with open(path, 'rb') as f:
+        f.seek(off)
+        return f.read(size)
+
+
+def find_game_file(gamedata, rel, name):
+    """Bytes and source of a game file: <gamedata>/_work/Data/<rel> first, then the Data/*.vdf archives."""
+    p = os.path.join(gamedata, '_work', 'Data', rel)
+    if os.path.isfile(p):
+        with open(p, 'rb') as f:
+            return f.read(), p
+    # case-insensitive lookup in _work (Windows installs differ in case)
+    cur = os.path.join(gamedata, '_work', 'Data')
+    for part in rel.split('/'):
+        if not os.path.isdir(cur):
+            cur = None
+            break
+        hit = [x for x in os.listdir(cur) if x.upper() == part.upper()]
+        cur = os.path.join(cur, hit[0]) if hit else None
+        if cur is None:
+            break
+    if cur and os.path.isfile(cur):
+        with open(cur, 'rb') as f:
+            return f.read(), cur
+    for vdf in sorted(glob.glob(os.path.join(gamedata, 'Data', '*.vdf')) + glob.glob(os.path.join(gamedata, 'Data', '*.VDF'))):
+        e = vdf_entries(vdf).get(name.upper())
+        if e:
+            return vdf_read(vdf, *e), '%s:%s' % (vdf, name)
+    return None, None
+
+
+def parse_ou_lsc(text):
+    """Output units of Ou.lsc (zCCSLib, ASCII archive): {BLOCK NAME upper: text}."""
+    ou = {}
+    cur = None
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith('blockName=string:'):
+            cur = ln[17:].upper()
+        elif ln.startswith('text=string:') and cur:
+            ou.setdefault(cur, ln[12:])
+            cur = None
+    return ou
+
+
+# ============================================================================================ zones, dumps
+
+def c_string(src):
+    """Value of a C string literal sequence such as "Gro\\xC3\\x9F" "er See" (UTF-8 bytes)."""
+    out = bytearray()
+    for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', src):
+        i = 0
+        while i < len(lit):
+            c = lit[i]
+            if c == '\\':
+                n = lit[i + 1]
+                if n == 'x':
+                    m = re.match(r'[0-9A-Fa-f]{1,2}', lit[i + 2:])
+                    out.append(int(m.group(0), 16))
+                    i += 2 + len(m.group(0))
+                    continue
+                out += {'n': b'\n', 't': b'\t'}.get(n, n.encode())
+                i += 2
+                continue
+            out += c.encode('utf-8')
+            i += 1
+    return out.decode('utf-8')
+
+
+STR = r'((?:"(?:[^"\\]|\\.)*"\s*)+)'
+NUM = r'(-?[\d.]+)f'
+
+
+def slug(s):
+    s = s.lower().replace("'", '')
+    return re.sub(r'[^a-z0-9]+', '_', s).strip('_')
+
+
+def parse_zones(src):
+    """Zones of mapzonedata.cpp: list of dicts world, id, de, en, label (x, z), poly [(x, z)], places."""
+    polys = {}
+    for m in re.finditer(r'constexpr MapZones::Point (\w+)\[\] = \{(.*?)\};', src, re.S):
+        polys[m.group(1)] = [(float(a), float(b)) for a, b in re.findall(r'\{' + NUM + r', ' + NUM + r'\}', m.group(2))]
+    places = {}
+    for m in re.finditer(r'constexpr MapZones::Place (\w+)\[\] = \{(.*?)\n\};', src, re.S):
+        lst = []
+        for pm in re.finditer(r'\{' + STR + r', ' + STR + r', \{' + NUM + r', ' + NUM + r'\}\}', m.group(2)):
+            lst.append((c_string(pm.group(1)), c_string(pm.group(2)), float(pm.group(3)), float(pm.group(4))))
+        places[m.group(1)] = lst
+    zones = []
+    for m in re.finditer(r'\{"(\w+\.zen)", "(\w+)", ' + STR + r', ' + STR + r',\s*\{' + NUM + r', ' + NUM +
+                         r'\}, (\w+), (\w+|std::span<const MapZones::Place>\(\))\}', src):
+        world, zid = m.group(1), m.group(2)
+        z = dict(world=world, id=zid, de=c_string(m.group(3)), en=c_string(m.group(4)),
+                 label=(float(m.group(5)), float(m.group(6))), poly=polys.get(m.group(7), []), places=[])
+        used = set()
+        for de, en, x, zz in places.get(m.group(8), []):
+            k = slug(en) or slug(de)
+            while k in used:
+                k += '_'
+            used.add(k)
+            z['places'].append(dict(key=k, de=de, en=en, x=x, z=zz))
+        zones.append(z)
+    return zones
+
+
+def poly_area(p):
+    return abs(0.5 * sum(p[i][0] * p[(i + 1) % len(p)][1] - p[(i + 1) % len(p)][0] * p[i][1] for i in range(len(p))))
+
+
+def point_in_poly(p, x, z):
+    # even-odd rule, the same as MapZones::contains()
+    inside = False
+    j = len(p) - 1
+    for i in range(len(p)):
+        xi, zi = p[i]
+        xj, zj = p[j]
+        if (zi > z) != (zj > z) and x < (xj - xi) * (z - zi) / (zj - zi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+class ZoneIndex:
+    def __init__(self, zones):
+        self.zones = zones
+        self.by_world = collections.defaultdict(list)
+        for z in sorted(zones, key=lambda z: poly_area(z['poly']) if z['poly'] else 1e30):
+            if z['poly']:
+                self.by_world[z['world']].append(z)
+
+    def zone_at(self, world, x, z):
+        """Id of the smallest zone of the world that contains (x, z), like the map's hover; None outside all."""
+        for zz in self.by_world.get(world, ()):
+            if point_in_poly(zz['poly'], x, z):
+                return zz['id']
+        return None
+
+
+def read_dumps(d):
+    """Way nets and vobs of the dump-world TSVs: (points, items). points: {world: {NAME upper: (x, z)}} for
+    waypoints and named freepoints (zCVobSpot); items: {world: {INSTANCE upper: [(x, z), ...]}} for item vobs."""
+    points, items = {}, {}
+    if not d or not os.path.isdir(d):
+        return points, items
+    for base, world in WORLD_FILES.items():
+        p = os.path.join(d, base + '.tsv')
+        if not os.path.exists(p):
+            continue
+        pts, its = {}, collections.defaultdict(list)
+        with open(p, encoding='latin-1') as f:
+            for line in f:
+                c = line.rstrip('\n').split('\t')
+                if c[0] == 'W' and len(c) >= 5:
+                    pts.setdefault(c[1].upper(), (float(c[2]), float(c[4])))
+                elif c[0] == 'V' and len(c) >= 7 and c[2]:
+                    if c[1] == '11':      # zCVobSpot: freepoints (FP_...)
+                        pts.setdefault(c[2].upper(), (float(c[4]), float(c[6])))
+                    elif c[1] == '2':     # oCItem: the vob name is the item instance
+                        its[c[2].upper()].append((float(c[4]), float(c[6])))
+        points[world], items[world] = pts, dict(its)
+    return points, items
+
+
+# ============================================================================================ extraction
+
+HUMAN_GUILDS = {'GIL_NONE', 'GIL_HUMAN', 'GIL_PAL', 'GIL_MIL', 'GIL_VLK', 'GIL_KDF', 'GIL_NOV', 'GIL_DJG', 'GIL_SLD',
+                'GIL_BAU', 'GIL_BDT', 'GIL_STRF', 'GIL_DMT', 'GIL_OUT', 'GIL_PIR', 'GIL_KDW', 'GIL_EMPTY_D',
+                'GIL_PUBLIC', 'GIL_SEPERATOR_HUM'}
+# Generic display names that never identify one NPC (English and German), like T17's stop list.
+GENERIC_NAMES = {
+    'farmer', 'citizen', 'militia', 'bandit', 'mercenary', 'paladin', 'novice', 'guard', 'pirate', 'fisherman',
+    'hunter', 'stranger', 'worker', 'beggar', 'prisoner', 'magician', 'mage', 'servant', 'cook', 'dragon hunter',
+    'digger', 'slave', 'peasant', 'guest', 'apprentice', 'knight', 'warrior', 'thief', 'smuggler', 'fire mage',
+    'water mage', 'black mage', 'shopkeeper', 'trader', 'merchant', 'woman', 'man', 'girl', 'boy', 'lady',
+    'bauer', 'bürger', 'miliz', 'söldner', 'novize', 'wache', 'pirat', 'fischer', 'jäger', 'fremder', 'arbeiter',
+    'bettler', 'gefangener', 'magier', 'diener', 'koch', 'drachenjäger', 'buddler', 'sklave', 'gast', 'lehrling',
+    'ritter', 'krieger', 'dieb', 'schmuggler', 'feuermagier', 'wassermagier', 'händler', 'frau', 'mann',
+}
+# Place nouns of the game -> (world, zone id); keys of the zone table only. "?" = generic, no target.
+PLACE_ALIASES = [
+    ('lighthouse', 'newworld.zen', 'lighthouse'), ('monastery', 'newworld.zen', 'monastery'),
+    ('harbor', 'newworld.zen', 'city_harbour'), ('harbour', 'newworld.zen', 'city_harbour'),
+    ('harbor district', 'newworld.zen', 'city_harbour'), ('marketplace', 'newworld.zen', 'city_market'),
+    ('market', 'newworld.zen', 'city_market'), ('barracks', 'newworld.zen', 'city_barracks'),
+    ('upper quarter', 'newworld.zen', 'city_upper'), ('lower part of town', 'newworld.zen', 'city_lower'),
+    ('lower town', 'newworld.zen', 'city_lower'), ('temple square', 'newworld.zen', 'city_temple'),
+    ('tavern', 'newworld.zen', 'tavern'), ('big farm', 'newworld.zen', 'onar'), ("onar's farm", 'newworld.zen', 'onar'),
+    ('pass', 'newworld.zen', 'pass'), ('valley of mines', 'newworld.zen', 'pass'), ('graveyard', 'newworld.zen', 'graveyard'),
+    ('crypt', 'newworld.zen', 'graveyard'), ('cemetery', 'newworld.zen', 'graveyard'), ('great lake', 'newworld.zen', 'lake'),
+    ('troll canyon', 'newworld.zen', 'troll_canyon'), ('excavation', 'newworld.zen', 'excavation'),
+    ('stone circle', 'newworld.zen', 'monastery_woods'), ("xardas' tower", 'newworld.zen', 'xardas'),
+    ('ship', 'newworld.zen', 'paladin_ship'), ('castle', 'oldworld.zen', 'castle'), ('orc palisade', 'oldworld.zen', 'orc_palisade'),
+    ('swamp', 'addonworld.zen', 'swamp'), ('swamp', 'oldworld.zen', 'swamp'), ('pirate camp', 'addonworld.zen', 'pirates'),
+    ("pirates' camp", 'addonworld.zen', 'pirates'), ('bandit camp', 'addonworld.zen', 'bandit_camp'),
+    ('canyon', 'addonworld.zen', 'canyon'), ('gold mine', 'addonworld.zen', 'gold_mine'),
+    ('leuchtturm', 'newworld.zen', 'lighthouse'), ('kloster', 'newworld.zen', 'monastery'), ('hafen', 'newworld.zen', 'city_harbour'),
+    ('marktplatz', 'newworld.zen', 'city_market'), ('kaserne', 'newworld.zen', 'city_barracks'), ('taverne', 'newworld.zen', 'tavern'),
+    ('friedhof', 'newworld.zen', 'graveyard'), ('burg', 'oldworld.zen', 'castle'), ('sumpf', 'addonworld.zen', 'swamp'),
+    ('sumpf', 'oldworld.zen', 'swamp'), ('minental', 'newworld.zen', 'pass'),
+]
+GENERIC_PLACES = ['forest', 'woods', 'cave', 'mine', 'tower', 'farm', 'camp', 'city', 'town', 'temple', 'river', 'lake',
+                  'mountain', 'mountains', 'ruins', 'bridge', 'hut', 'house', 'beach', 'coast', 'island', 'valley',
+                  'gorge', 'wald', 'höhle', 'mine', 'turm', 'hof', 'lager', 'stadt', 'tempel', 'fluss', 'see', 'berg',
+                  'ruine', 'brücke', 'hütte', 'haus', 'strand', 'küste', 'insel', 'tal', 'schlucht']
+
+STRONG = re.compile(
+    r"\b(near|nearby|close to|next to|behind|beyond|outside|(north|south|east|west)(ern)?( of)?|lives?|"
+    r"hid(e|es|ing|den)|(been )?seen|you('ll| will) find|can be found|located|lies|way to|path to|road to|"
+    r"entrance|over (at|by)|up (at|on|in)|down (at|by|in)|camp(ed|ing)?|"
+    r"in der n[äa]he|hinter|jenseits|au[ßs]erhalb|(n[öo]rdlich|s[üu]dlich|[öo]stlich|westlich)|lebt|versteckt|"
+    r"gesehen|findest du|zu finden|liegt|weg zu|eingang)\b", re.I)
+WEAK = re.compile(r"\b(at|in|on|to|from|by|around|beim|bei|im|am|auf|zum|zur) (the|his|her|\w+'s|dem|der|den)\b", re.I)
+WHERE = re.compile(r"\b(where|whereabouts|wo|wohin|woher)\b", re.I)
+
+
+def wp_world(points, wp, prefer=None):
+    """World of a waypoint or freepoint name, preferring `prefer` if it exists in several."""
+    hits = [w for w, pts in points.items() if wp in pts]
+    if not hits:
+        return None
+    return prefer if prefer in hits else hits[0]
+
+
+def function_world_hint(fn):
+    f = fn.upper()
+    if 'ADDON' in f or 'ADW' in f:
+        return 'addonworld.zen'
+    if 'OLDWORLD' in f or '_OW' in f or 'OW_' in f:
+        return 'oldworld.zen'
+    if 'NEWWORLD' in f or '_NW' in f or 'NW_' in f:
+        return 'newworld.zen'
+    return None
+
+
+def fnv1a32(text):
+    h = 0x811C9DC5
+    for b in text.encode('cp1252', 'replace'):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def log_hint_id(entry):
+    """Hint id of a quest log entry: LOG_ + FNV-1a 32 of the entry's cp1252 bytes (docs/tech/hints.md)."""
+    return 'LOG_%08X' % fnv1a32(entry)
+
+
+def extract_script(script, ou):
+    """Everything the matcher needs from the script: lines, logs, infos, choices, NPCs, items, spawns, routines."""
+    S = script
+    infos, npcs, items = {}, {}, {}
+    for s in S.syms:
+        if s.type not in (T_INST, T_PROTO) or s.idx not in S.ranges:
+            continue
+        rc = S.root_class(s)
+        if rc not in ('C_INFO', 'C_NPC', 'C_ITEM'):
+            continue
+        d = instance_fields(S, s)
+        d['_PARENT'] = S.name_of(s.parent)
+        d['_PROTO'] = s.type == T_PROTO
+        {'C_INFO': infos, 'C_NPC': npcs, 'C_ITEM': items}[rc][s.name.upper()] = d
+
+    def npc_full(k):
+        v = npcs.get(k, {})
+        p = (v.get('_PARENT') or '').upper()
+        r = dict(npcs.get(p, {})) if p in npcs else {}
+        r.update({kk: vv for kk, vv in v.items() if vv is not None})
+        return r
+
+    info_by_fn = {}
+    for name, d in infos.items():
+        fn = d.get('INFORMATION')
+        if isinstance(fn, str):
+            info_by_fn[fn.upper()] = name
+
+    lines, logs, choices, routines, inserts, item_inserts = [], [], [], collections.defaultdict(list), [], []
+    for s in S.syms:
+        if s.type != T_FUNC or s.idx not in S.ranges:
+            continue
+        fn = s.name.upper()
+        k = 0
+        for ev in S.walk(s):
+            if ev[0] != 'call':
+                continue
+            callee, args = ev[1], ev[2]
+            strs = [a for a in args if a[0] == 's']
+            if callee == 'AI_OUTPUT' and strs and len(args) >= 3:
+                who = str(args[-3][1]).upper()
+                lines.append(dict(fn=fn, idx=k, ou=strs[-1][1].upper(), who=who))
+                k += 1
+            elif callee in ('B_LOGENTRY', 'LOG_ADDENTRY') and len(strs) >= 1 and args and args[-1][0] == 's':
+                topic = strs[-2][1] if len(strs) >= 2 else ''
+                logs.append(dict(fn=fn, idx=k, topic=topic, text=args[-1][1]))
+                k += 1
+            elif callee == 'INFO_ADDCHOICE' and len(args) >= 3 and args[-2][0] == 's':
+                info = S.name_of(args[-3][1]) if args[-3][0] == 'i' else args[-3][1]
+                tgt = S.name_of(args[-1][1]) if args[-1][0] == 'i' else None
+                if tgt:
+                    choices.append(dict(fn=fn, info=str(info).upper(), text=args[-2][1], target=tgt.upper()))
+            elif callee.startswith('TA_') and strs:
+                routines[fn].append(strs[-1][1].upper())
+            elif callee == 'WLD_INSERTNPC' and strs and len(args) >= 2 and args[-2][0] == 'i':
+                inst = S.name_of(args[-2][1])
+                if inst:
+                    inserts.append(dict(fn=fn, inst=inst.upper(), wp=strs[-1][1].upper()))
+            elif callee == 'WLD_INSERTITEM' and strs and len(args) >= 2 and args[-2][0] == 'i':
+                inst = S.name_of(args[-2][1])
+                if inst:
+                    item_inserts.append(dict(fn=fn, inst=inst.upper(), wp=strs[-1][1].upper()))
+
+    npc_out = {}
+    for k in npcs:
+        if npcs[k].get('_PROTO'):
+            continue
+        f = npc_full(k)
+        name = f.get('NAME')
+        npc_out[k] = dict(name=name if isinstance(name, str) else '', guild=str(f.get('GUILD') or ''),
+                          routine=str(f.get('DAILY_ROUTINE') or '').upper())
+    item_out = {}
+    for k, v in items.items():
+        if v.get('_PROTO'):
+            continue
+        name = v.get('NAME')
+        item_out[k] = dict(name=name if isinstance(name, str) else '', mission=k.endswith('_MIS'))
+    info_out = {}
+    for k, d in infos.items():
+        desc = d.get('DESCRIPTION')
+        info_out[k] = dict(npc=str(d.get('NPC') or '').upper(), fn=str(d.get('INFORMATION') or '').upper(),
+                           description=desc if isinstance(desc, str) else '',
+                           important=bool(d.get('IMPORTANT') not in (None, 0, 'FALSE')),
+                           permanent=bool(d.get('PERMANENT') not in (None, 0, 'FALSE')))
+    return dict(lines=lines, logs=logs, choices=choices, routines=dict(routines), inserts=inserts,
+                item_inserts=item_inserts, infos=info_out, info_by_fn=info_by_fn, npcs=npc_out, items=item_out)
+
+
+def build_lookup(ex, zones, points, item_vobs):
+    """Target lookup tables (ids, names, worlds, zones) from the extraction, zone table and dumps."""
+    zi = ZoneIndex(zones)
+
+    def locate(wp, prefer=None):
+        w = wp_world(points, wp, prefer)
+        if not w:
+            return None
+        x, z = points[w][wp]
+        return dict(world=w, x=round(x), z=round(z), zone=zi.zone_at(w, x, z))
+
+    # NPCs: home = most frequent routine waypoint, else the spawn waypoint
+    spawn_of = collections.defaultdict(list)
+    for ins in ex['inserts']:
+        spawn_of[ins['inst']].append(ins)
+    npcs, monsters = {}, {}
+    for k, v in ex['npcs'].items():
+        human = v['guild'].upper() in HUMAN_GUILDS
+        if human:
+            home = None
+            wps = ex['routines'].get(v['routine'], [])
+            for wp, _n in collections.Counter(wps).most_common():
+                loc = locate(wp)
+                if loc:
+                    home = dict(wp=wp, **loc)
+                    break
+            if home is None:
+                for ins in spawn_of.get(k, []):
+                    loc = locate(ins['wp'], function_world_hint(ins['fn']))
+                    if loc:
+                        home = dict(wp=ins['wp'], **loc)
+                        break
+            npcs[k] = dict(name=v['name'], guild=v['guild'], home=home)
+        elif v['name']:
+            monsters[k] = dict(name=v['name'], guild=v['guild'])
+
+    spawns = {}
+    for ins in ex['inserts']:
+        if ins['inst'] not in monsters:
+            continue
+        key = 'monster:%s@%s' % (ins['inst'], ins['wp'])
+        if key in spawns:
+            spawns[key]['count'] += 1
+            continue
+        loc = locate(ins['wp'], function_world_hint(ins['fn']))
+        if loc:
+            spawns[key] = dict(inst=ins['inst'], wp=ins['wp'], count=1, **loc)
+
+    items = {}
+    placed = collections.defaultdict(list)
+    for w, its in item_vobs.items():
+        for inst, pos in its.items():
+            for x, z in pos:
+                placed[inst].append(dict(world=w, x=round(x), z=round(z), zone=zi.zone_at(w, x, z)))
+    for ins in ex['item_inserts']:
+        loc = locate(ins['wp'], function_world_hint(ins['fn']))
+        if loc:
+            placed[ins['inst']].append(dict(wp=ins['wp'], **loc))
+    for k, v in ex['items'].items():
+        if not v['name']:
+            continue
+        pl = placed.get(k, [])
+        items[k] = dict(name=v['name'], mission=v['mission'], placed=len(pl), at=pl[:5])
+
+    waypoints = {}
+    for w, pts in points.items():
+        waypoints[w] = {wp: [round(x), round(z), zi.zone_at(w, x, z)] for wp, (x, z) in pts.items()}
+
+    zone_out = [dict(world=z['world'], id=z['id'], de=z['de'], en=z['en'], label=[round(z['label'][0]), round(z['label'][1])],
+                     places=[dict(key=p['key'], de=p['de'], en=p['en'], x=round(p['x']), z=round(p['z'])) for p in z['places']])
+                for z in zones]
+    return dict(zones=zone_out, npcs=npcs, monsters=monsters, spawns=spawns, items=items, waypoints=waypoints)
+
+
+def target_index(lookup):
+    """All valid target keys: {(world, key): readable label}; world is ANY_WORLD for targets without a fixed place."""
+    idx = {}
+    zname = {}
+    for z in lookup['zones']:
+        zname[(z['world'], z['id'])] = z['en']
+    for z in lookup['zones']:
+        wl = WORLD_LABELS.get(z['world'], z['world'])
+        idx[(z['world'], 'zone:' + z['id'])] = 'Zone: %s (%s), %s' % (z['en'], z['de'], wl)
+        for p in z['places']:
+            idx[(z['world'], 'place:%s/%s' % (z['id'], p['key']))] = 'Place: %s (%s) in %s, %s' % (p['en'], p['de'], z['en'], wl)
+    for k, v in lookup['npcs'].items():
+        h = v.get('home')
+        where = ''
+        if h:
+            where = ', home %s' % (zname.get((h['world'], h['zone']), h['wp']) if h['zone'] else h['wp'])
+        idx[(h['world'] if h else ANY_WORLD, 'npc:' + k)] = 'NPC: %s (%s)%s' % (v['name'] or '?', k, where)
+    for key, s in lookup['spawns'].items():
+        zn = zname.get((s['world'], s['zone']), 'no zone')
+        name = lookup['monsters'].get(s['inst'], {}).get('name', s['inst'])
+        idx[(s['world'], key)] = 'Monsters: %s%s at %s (%s)' % (name, ' x%d' % s['count'] if s['count'] > 1 else '', s['wp'], zn)
+    for k, v in lookup['items'].items():
+        worlds = sorted({a['world'] for a in v['at']}) or [ANY_WORLD]
+        for w in worlds:
+            idx[(w, 'item:' + k)] = 'Item: %s (%s)%s' % (v['name'], k, ', placed %d' % v['placed'] if v['placed'] else '')
+    for w, pts in lookup['waypoints'].items():
+        for wp, (_x, _z, zone) in pts.items():
+            idx[(w, 'wp:' + wp)] = 'Point: %s (%s)' % (wp, zname.get((w, zone), 'no zone'))
+    return idx
+
+
+class Matcher:
+    """Vocabulary matching of a line against the lookup: mentions and target keys with confidence."""
+
+    def __init__(self, lookup):
+        self.lookup = lookup
+        self.vocab = collections.defaultdict(list)   # term -> [(kind, payload)]
+        zkeys = {(z['world'], z['id']) for z in lookup['zones']}
+
+        def add(term, kind, payload):
+            t = term.lower().strip()
+            if len(t) >= 4 and (kind, payload) not in self.vocab[t]:
+                self.vocab[t].append((kind, payload))
+
+        for z in lookup['zones']:
+            for name in (z['en'], z['de'], re.sub(r'^the ', '', z['en'].lower())):
+                add(name, 'zone', (z['world'], 'zone:' + z['id']))
+            for p in z['places']:
+                for name in (p['en'], p['de']):
+                    add(name, 'place', (z['world'], 'place:%s/%s' % (z['id'], p['key'])))
+        for term, w, zid in PLACE_ALIASES:
+            if (w, zid) in zkeys:
+                add(term, 'zone', (w, 'zone:' + zid))
+        for term in GENERIC_PLACES:
+            if term not in self.vocab:
+                add(term, 'generic', None)
+        names = collections.defaultdict(list)
+        for k, v in lookup['npcs'].items():
+            if v['name'] and not v['name'].startswith('NAME_'):
+                names[v['name']].append(k)
+        for n, ks in names.items():
+            if len(ks) == 1 and n.lower() not in GENERIC_NAMES:
+                h = lookup['npcs'][ks[0]].get('home')
+                add(n, 'npc', (h['world'] if h else ANY_WORLD, 'npc:' + ks[0]))
+        self.monster_groups = collections.defaultdict(set)
+        for k, v in lookup['monsters'].items():
+            base = v['name'].lower().split(' - ')[0].strip()
+            if not base or base.startswith('name_'):
+                continue
+            self.monster_groups[base].add(k)
+        for base in self.monster_groups:
+            add(base, 'monster', base)
+            add(base + 's', 'monster', base)
+            if base.endswith('f'):
+                add(base[:-1] + 'ves', 'monster', base)
+            if base.endswith('y'):
+                add(base[:-1] + 'ies', 'monster', base)
+        item_names = collections.Counter(v['name'].lower() for v in lookup['items'].values())
+        for k, v in lookup['items'].items():
+            if v['mission'] and item_names[v['name'].lower()] == 1:
+                w = v['at'][0]['world'] if v['at'] else ANY_WORLD
+                add(v['name'], 'item', (w, 'item:' + k))
+        self.spawns_by_inst = collections.defaultdict(list)
+        for key, s in lookup['spawns'].items():
+            self.spawns_by_inst[s['inst']].append((key, s))
+        terms = sorted(self.vocab, key=len, reverse=True)
+        self.term_re = re.compile(r"(?<![\w'])(" + '|'.join(re.escape(t) for t in terms) + r")(?![\w'])", re.I) if terms else None
+
+    def match(self, text, speaker_home=None, where_answer=False):
+        """-> (cues dict, mentions list, targets list). targets: {key, world, confidence, why}."""
+        strong = bool(STRONG.search(text))
+        weak = bool(WEAK.search(text))
+        cues = dict(strong=strong, weak=weak, where=where_answer)
+        mentions = []
+        if self.term_re is None:
+            return cues, mentions, []
+        for m in self.term_re.finditer(text):
+            t = m.group(1).lower()
+            for kind, payload in self.vocab.get(t, []):
+                mentions.append(dict(term=t, kind=kind, payload=payload))
+        home_world = speaker_home['world'] if speaker_home else None
+        base = 0.8 if strong else 0.7 if where_answer else 0.6 if weak else 0.4
+        found = {}
+
+        def put(key, world, conf, why):
+            conf = round(max(0.05, min(0.95, conf)), 2)
+            if key not in found or found[key]['confidence'] < conf:
+                found[key] = dict(key=key, world=world, confidence=conf, why=why)
+
+        zone_hits = []  # (world, zone id) mentioned
+        by_term = collections.defaultdict(list)
+        for mm in mentions:
+            by_term[mm['term']].append(mm)
+        for term, mms in by_term.items():
+            locs = [mm for mm in mms if mm['kind'] in ('zone', 'place', 'npc', 'item')]
+            worlds = {mm['payload'][0] for mm in locs}
+            ambiguous = len(locs) > 1
+            for mm in locs:
+                w, key = mm['payload']
+                conf = base - (0.2 if mm['kind'] == 'npc' else 0.3 if mm['kind'] == 'item' else 0.0)
+                if mm['kind'] in ('zone', 'place') and not re.search(r"[ ']", term):
+                    conf -= 0.2  # a single word such as "valley" or "castle" is often just a noun
+                if home_world and w and w != ANY_WORLD and w != home_world:
+                    conf -= 0.4 if (home_world in worlds) else 0.2
+                elif ambiguous and len(worlds) > 1 and not (home_world and w == home_world):
+                    conf -= 0.3
+                put(key, w, conf, mm['kind'])
+                if mm['kind'] in ('zone', 'place'):
+                    zone_hits.append((w, key.split(':', 1)[1].split('/')[0]))
+        for term, mms in by_term.items():
+            for mm in mms:
+                if mm['kind'] != 'monster':
+                    continue
+                insts = self.monster_groups.get(mm['payload'], set())
+                cands = []
+                for inst in insts:
+                    for key, s in self.spawns_by_inst.get(inst, []):
+                        if zone_hits:
+                            if (s['world'], s['zone']) in zone_hits:
+                                cands.append((0, key, s))
+                        elif speaker_home and s['world'] == speaker_home['world']:
+                            d = math.hypot(s['x'] - speaker_home['x'], s['z'] - speaker_home['z'])
+                            if d <= NEAR_HOME:
+                                cands.append((d, key, s))
+                cands.sort(key=lambda c: (c[0], c[1]))
+                for d, key, s in cands[:MAX_SPAWNS]:
+                    put(key, s['world'], base - (0.25 if zone_hits else 0.35), 'monster in zone' if zone_hits else 'monster near speaker')
+        return cues, [dict(term=m['term'], kind=m['kind'], key=m['payload'][1] if isinstance(m['payload'], tuple) else None)
+                      for m in mentions], sorted(found.values(), key=lambda t: (-t['confidence'], t['key']))
+
+
+def make_candidates(ex, ou, lookup):
+    """Candidate hints: NPC dialog lines and quest log entries with a place cue or term."""
+    matcher = Matcher(lookup)
+    infos, info_by_fn = ex['infos'], ex['info_by_fn']
+    choice_of = {}  # choice target fn -> (adding fn, info, choice text)
+    for c in ex['choices']:
+        choice_of.setdefault(c['target'], c)
+
+    def context(fn):
+        """(kind, info instance, title) of a function: info function, choice function or other."""
+        if fn in info_by_fn:
+            i = info_by_fn[fn]
+            return 'info', i, infos[i]['description']
+        if fn in choice_of:
+            c = choice_of[fn]
+            return 'choice', c['info'], c['text']
+        return 'other', '', ''
+
+    def speaker_of(fn, info, who):
+        if who in ('SELF',) or who.startswith('SELF'):
+            return infos.get(info, {}).get('npc', '')
+        if who in ('OTHER', 'HERO', 'PC_HERO'):
+            return 'HERO'
+        return who if who in lookup['npcs'] else infos.get(info, {}).get('npc', '')
+
+    by_fn = collections.defaultdict(list)
+    for ln in ex['lines']:
+        by_fn[ln['fn']].append(('line', ln))
+    for lg in ex['logs']:
+        by_fn[lg['fn']].append(('log', lg))
+    for fn in by_fn:
+        by_fn[fn].sort(key=lambda e: e[1]['idx'])
+
+    out, seen = [], set()
+    stats = collections.Counter()
+    for fn, events in sorted(by_fn.items()):
+        kind, info, title = context(fn)
+        last_hero = ''
+        fn_logs = [e[1]['text'] for e in events if e[0] == 'log']
+        for ev, d in events:
+            if ev == 'line':
+                text = ou.get(d['ou'], '')
+                spk = speaker_of(fn, info, d['who'])
+                if spk == 'HERO':
+                    last_hero = text
+                    continue
+                stats['npc lines'] += 1
+                if not text or d['ou'] in seen:
+                    continue
+                question = last_hero or title
+                where = bool(WHERE.search(title or '') or WHERE.search(last_hero or ''))
+                hid, source, topic = d['ou'], 'dialog', ''
+            else:
+                text = d['text']
+                spk = infos.get(info, {}).get('npc', '') if info else ''
+                hid, source, topic = log_hint_id(text), 'log', d['topic']
+                stats['log entries'] += 1
+                if hid in seen:
+                    continue
+                question, where = title, False
+            home = lookup['npcs'].get(spk, {}).get('home') if spk else None
+            cues, mentions, targets = matcher.match(text, home, where)
+            if source == 'dialog':
+                take = (mentions and (cues['strong'] or cues['weak'])) or where
+                tier = 'A' if mentions and cues['strong'] else 'where' if where else 'B'
+            else:
+                # quest logs name NPCs all the time; a name alone is no place hint
+                take = any(m['kind'] in ('zone', 'place') for m in mentions) or (cues['strong'] and bool(mentions))
+                tier = 'log'
+            if not take:
+                continue
+            seen.add(hid)
+            stats['candidates ' + source] += 1
+            if targets:
+                stats['auto-matched ' + source] += 1
+            out.append(dict(id=hid, source=source, tier=tier, function=fn, context=kind, info=info, speaker=spk,
+                            speaker_name=lookup['npcs'].get(spk, {}).get('name', '') if spk else '',
+                            speaker_home=home, title=title, question=question, text=text, topic=topic,
+                            info_logs=[t for t in fn_logs if t != text][:3] if source == 'dialog' else [],
+                            cues=cues, mentions=mentions, targets=targets))
+    return out, stats
+
+
+def cmd_extract(a):
+    gd = os.path.expanduser(a.gamedata)
+    dat, dat_src = (open(a.gothic_dat, 'rb').read(), a.gothic_dat) if a.gothic_dat else \
+        find_game_file(gd, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
+    if dat is None:
+        sys.exit('gen-hints: GOTHIC.DAT not found under %s (_work/Data/Scripts/_compiled or Data/*.vdf); pass --gothic-dat' % gd)
+    lsc, ou_src = (open(a.ou, 'rb').read(), a.ou) if a.ou else \
+        find_game_file(gd, 'Scripts/content/CUTSCENE/OU.LSC', 'OU.LSC')
+    if lsc is None:
+        sys.exit('gen-hints: Ou.lsc not found under %s; pass --ou (the binary ou.bin is not supported yet)' % gd)
+    zones_path = a.zones or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'game', 'mapzonedata.cpp')
+    with open(zones_path, encoding='utf-8') as f:
+        zones = parse_zones(f.read())
+    out = os.path.expanduser(a.out)
+    dumps = os.path.expanduser(a.dumps) if a.dumps else os.path.join(out, 'dumps')
+    points, item_vobs = read_dumps(dumps)
+    if not points:
+        print('gen-hints: warning: no world dumps in %s; waypoints, homes, spawns and item places stay unknown' % dumps)
+
+    sha = hashlib.sha256(dat).hexdigest()
+    script = Script(dat)
+    ou = parse_ou_lsc(lsc.decode('cp1252', 'replace'))
+    ex = extract_script(script, ou)
+    lookup = build_lookup(ex, zones, points, item_vobs)
+    cands, stats = make_candidates(ex, ou, lookup)
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, 'hint-candidates.json')
+    doc = dict(schema=SCHEMA, kind='hint-candidates', gothic_dat_sha256=sha, gothic_dat=dat_src, ou=ou_src,
+               note='LOCAL ONLY: contains game text. Never commit, attach or publish this file (D111 #10).',
+               candidates=cands, lookup=lookup)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(doc, f, ensure_ascii=False, indent=None, separators=(',', ':'))
+    print('gen-hints: GOTHIC.DAT sha256 %s (%d symbols), %d output units' % (sha, len(script.syms), len(ou)))
+    print('gen-hints: %d dialog lines (%d NPC), %d log entries, %d infos, %d choices' % (
+        len(ex['lines']), stats['npc lines'], len(ex['logs']), len(ex['infos']), len(ex['choices'])))
+    print('gen-hints: lookup: %d zones, %d places, %d NPCs (%d with home), %d monster spawns, %d items, %d points' % (
+        len(lookup['zones']), sum(len(z['places']) for z in lookup['zones']), len(lookup['npcs']),
+        sum(1 for v in lookup['npcs'].values() if v['home']), len(lookup['spawns']), len(lookup['items']),
+        sum(len(v) for v in lookup['waypoints'].values())))
+    tiers = collections.Counter(c['tier'] for c in cands)
+    print('gen-hints: %d candidates (%d dialog, %d log; tiers %s), %d auto-matched (%d dialog, %d log)' % (
+        len(cands), stats['candidates dialog'], stats['candidates log'], dict(sorted(tiers.items())),
+        stats['auto-matched dialog'] + stats['auto-matched log'], stats['auto-matched dialog'], stats['auto-matched log']))
+    print('gen-hints: wrote %s (local only, contains game text)' % path)
+
+
+# ============================================================================================ AI batches
+
+AI_PROMPT = """You classify dialog hints for a Gothic II mod. Each line of a batch file is one candidate: a
+dialog line an NPC speaks (source "dialog") or a quest log entry (source "log"), with its context and a
+list of candidate target keys.
+
+A candidate is a HINT if the line tells the hero where a specific place, person, group of monsters or
+item can be found, so that a marker on the world map would help: "near the lighthouse", "you'll find
+him in the barracks", "wolves behind the farm". It is NOT a hint if a place is only named without
+saying that something is there, if the place is the speaker's own current location without new
+information, if it is too vague for a map marker ("somewhere in the forest"), or if it is a rumour
+with no recognisable target.
+
+For every candidate answer with exactly one JSON object on its own line, in the same order:
+{"id": "<candidate id>", "hint": true|false, "targets": ["<target key>", ...], "note": "<short reason>"}
+
+Rules:
+- Copy "id" exactly. One answer line per candidate, nothing else in the file (no prose, no code fences).
+- "targets" only from the candidate's "keys" list or from keys.tsv in this directory; never invent
+  keys. Prefer the most specific key (place over zone, an NPC over his zone, the monster spawn that
+  matches the described spot). Use [] when "hint" is false.
+- Keys of another world are allowed when the line clearly points there.
+- "note": at most 12 words in your own words. Never quote or copy the game text into any field.
+- Write the answers for batch-NNN.jsonl to answers-NNN.jsonl in the same directory.
+"""
+
+LEAD_PROMPT = """Classify the dialog hint candidates in {dir}.
+Read PROMPT.md there and follow it exactly. For each batch-NNN.jsonl (batches {first}-{last}) write
+answers-NNN.jsonl next to it: one JSON object per candidate, ids and target keys only, no game text.
+Look up keys you need in keys.tsv. Do not write any other file, do not copy texts anywhere."""
+
+
+def cmd_ai_batch(a):
+    doc = load_json(a.input, 'hint-candidates')
+    cands, lookup = doc['candidates'], doc['lookup']
+    idx = target_index(lookup)
+    labels = {}
+    for (w, k), label in idx.items():
+        labels.setdefault(k, (w, label))
+    out = os.path.expanduser(a.out)
+    os.makedirs(out, exist_ok=True)
+    for old in glob.glob(os.path.join(out, 'batch-*.jsonl')):
+        os.remove(old)
+    zname = {(z['world'], z['id']): z['en'] for z in lookup['zones']}
+    n = 0
+    for i in range(0, len(cands), a.size):
+        n += 1
+        with open(os.path.join(out, 'batch-%03d.jsonl' % n), 'w', encoding='utf-8') as f:
+            for c in cands[i:i + a.size]:
+                keys = []
+                for t in c['targets']:
+                    keys.append(t['key'])
+                for m in c['mentions']:
+                    if m['key']:
+                        keys.append(m['key'])
+                h = c.get('speaker_home')
+                if h and h.get('zone'):
+                    keys.append('zone:' + h['zone'])
+                if c['speaker'] and c['speaker'] != 'HERO' and ('npc:' + c['speaker']) in labels:
+                    keys.append('npc:' + c['speaker'])
+                keys = list(dict.fromkeys(k for k in keys if k in labels))
+                rec = dict(id=c['id'], source=c['source'], speaker=c['speaker_name'] or c['speaker'],
+                           speaker_home=('%s, %s' % (zname.get((h['world'], h['zone']), h['wp']), WORLD_LABELS.get(h['world'], h['world'])))
+                           if h else '', topic=c['topic'], title=c['title'], question=c['question'], text=c['text'],
+                           info_logs=c['info_logs'],
+                           keys=[dict(key=k, world=labels[k][0], label=labels[k][1]) for k in keys])
+                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    with open(os.path.join(out, 'keys.tsv'), 'w', encoding='utf-8') as f:
+        f.write('key\tworld\tlabel\n')
+        for (w, k), label in sorted(idx.items(), key=lambda e: (e[0][1], e[0][0] or '')):
+            f.write('%s\t%s\t%s\n' % (k, w or '', label))
+    with open(os.path.join(out, 'PROMPT.md'), 'w', encoding='utf-8') as f:
+        f.write(AI_PROMPT)
+    with open(os.path.join(out, 'README.txt'), 'w', encoding='utf-8') as f:
+        f.write('LOCAL ONLY: these files contain game text. Never commit, attach or publish them (D111 #10).\n\n'
+                'Prompt for the classifier agent:\n\n' + LEAD_PROMPT.format(dir=out, first='001', last='%03d' % n) + '\n')
+    print('gen-hints: %d candidates -> %d batches of up to %d in %s (+ keys.tsv with %d keys, PROMPT.md, README.txt)' % (
+        len(cands), n, a.size, out, len(idx)))
+
+
+# ============================================================================================ merge
+
+def load_json(path, kind=None):
+    with open(os.path.expanduser(path), encoding='utf-8') as f:
+        doc = json.load(f)
+    if kind and doc.get('kind') != kind:
+        sys.exit('gen-hints: %s is not a %s file' % (path, kind))
+    if doc.get('schema') != SCHEMA:
+        sys.exit('gen-hints: %s has schema %r, this script reads %d' % (path, doc.get('schema'), SCHEMA))
+    return doc
+
+
+def read_ai_answers(d):
+    """AI answers from answers*.jsonl / answers*.json in d: {id: answer}. Bad lines are counted, not fatal."""
+    answers, bad = {}, 0
+    if not d or not os.path.isdir(d):
+        return answers, bad
+    files = sorted(glob.glob(os.path.join(d, 'answers*.jsonl')) + glob.glob(os.path.join(d, 'answers*.json')))
+    for p in files:
+        with open(p, encoding='utf-8') as f:
+            txt = f.read().strip()
+        recs = []
+        if txt.startswith('['):
+            try:
+                recs = json.loads(txt)
+            except ValueError:
+                bad += 1
+        else:
+            for ln in txt.splitlines():
+                ln = ln.strip()
+                if not ln or ln.startswith('```'):
+                    continue
+                try:
+                    recs.append(json.loads(ln))
+                except ValueError:
+                    bad += 1
+        for r in recs:
+            if isinstance(r, dict) and isinstance(r.get('id'), str) and isinstance(r.get('hint'), bool):
+                t = r.get('targets') or []
+                answers[r['id'].upper()] = dict(hint=r['hint'], targets=[x for x in t if isinstance(x, str)],
+                                                note=str(r.get('note') or '')[:200])
+            else:
+                bad += 1
+    return answers, bad
+
+
+def key_worlds(idx):
+    out = collections.defaultdict(list)
+    for (w, k) in idx:
+        out[k].append(w)
+    return out
+
+
+def cmd_merge(a):
+    doc = load_json(a.candidates, 'hint-candidates')
+    lookup = doc['lookup']
+    idx = target_index(lookup)
+    kw = key_worlds(idx)
+    answers, bad = read_ai_answers(os.path.expanduser(a.ai) if a.ai else None)
+    rows, stats = [], collections.Counter()
+    invalid = 0
+    for c in doc['candidates']:
+        ans = answers.get(c['id'].upper())
+        home_world = c['speaker_home']['world'] if c.get('speaker_home') else None
+
+        def resolve(key):
+            ws = kw.get(key)
+            if not ws:
+                return None
+            return dict(key=key, world=home_world if home_world in ws else ws[0])
+
+        auto = [dict(key=t['key'], world=t['world'], confidence=t['confidence']) for t in c['targets']]
+        if ans is not None:
+            stats['ai answered'] += 1
+            proposed = []
+            for k in ans['targets'] if ans['hint'] else []:
+                r = resolve(k)
+                if r:
+                    proposed.append(r)
+                else:
+                    invalid += 1
+            proposal = 'accept' if ans['hint'] and proposed else 'reject'
+            origin = 'ai'
+        else:
+            proposed = [dict(key=t['key'], world=t['world']) for t in c['targets'] if t['confidence'] >= PROPOSE_MIN and t['world']]
+            proposal = 'review' if proposed else 'none'
+            origin = 'auto'
+        stats['proposal ' + proposal] += 1
+        rows.append(dict(id=c['id'], source=c['source'], tier=c['tier'], speaker=c['speaker'], speaker_name=c['speaker_name'],
+                         home_world=home_world, title=c['title'], question=c['question'], text=c['text'], topic=c['topic'],
+                         auto=auto, ai=ans, origin=origin, proposal=proposal, proposed=proposed))
+    labels = {}
+    for (w, k), label in idx.items():
+        labels.setdefault(k, label)
+    out = dict(schema=SCHEMA, kind='hints-review', gothic_dat_sha256=doc['gothic_dat_sha256'],
+               note='LOCAL ONLY: contains game text. Never commit, attach or publish this file (D111 #10).',
+               rows=rows, keys=[[k, w or '', labels[k]] for (w, k) in sorted(idx, key=lambda e: (e[1], e[0] or ''))])
+    path = os.path.expanduser(a.out)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
+    print('gen-hints: %d rows, %d AI answers matched (%d unreadable lines, %d unknown target keys dropped); proposals %s' % (
+        len(rows), stats['ai answered'], bad, invalid,
+        {k[9:]: v for k, v in sorted(stats.items()) if k.startswith('proposal ')}))
+    print('gen-hints: wrote %s (local only, contains game text)' % path)
+
+
+# ============================================================================================ review sheet
+
+REVIEW_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Hint review (local)</title>
+<style>
+:root{--bg:#f6f3ec;--fg:#222;--mut:#777;--ok:#2e7d32;--no:#b3261e;--line:#ddd;--sel:#fff6d6;--chip:#e8e1d0}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1b19;--fg:#e8e4da;--mut:#9a958a;--line:#3a3833;--sel:#3a3424;--chip:#38342b}}
+body{margin:0;font:14px/1.45 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 16px;z-index:2}
+header h1{font-size:16px;margin:0 8px 0 0;display:inline}
+header .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
+select,input,button{font:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--chip);color:var(--fg);border-radius:6px;padding:2px 8px}
+.note{color:var(--no);font-weight:600}
+.help{color:var(--mut);font-size:12px}
+table{border-collapse:collapse;width:100%}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+tr.sel td{background:var(--sel)}
+tr.accept td:first-child{border-left:4px solid var(--ok)}
+tr.reject td:first-child{border-left:4px solid var(--no)}
+tr.reject .txt{opacity:.55}
+.id{font:12px ui-monospace,monospace;color:var(--mut);word-break:break-all;max-width:220px}
+.q{color:var(--mut);font-size:12px}
+.txt{font-size:15px}
+.chip{display:inline-block;background:var(--chip);border-radius:10px;padding:1px 8px;margin:2px 4px 2px 0;font-size:12px}
+.chip b{cursor:pointer;margin-left:6px}
+.sug{position:absolute;background:var(--bg);border:1px solid var(--line);max-height:240px;overflow:auto;z-index:3;min-width:360px}
+.sug div{padding:2px 8px;cursor:pointer;font-size:12px}
+.sug div.on,.sug div:hover{background:var(--sel)}
+.dec{white-space:nowrap}
+.dec .on{outline:2px solid var(--fg)}
+.ai{font-size:12px;color:var(--mut)}
+</style></head><body>
+<header>
+<h1>Hint review</h1><span class="note">Local file - contains game text, never share or upload.</span>
+<div class="bar">
+<label>World <select id="fWorld"><option value="">all</option></select></label>
+<label>Source <select id="fSource"><option value="">all</option><option>dialog</option><option>log</option></select></label>
+<label>Show <select id="fState"><option value="todo">undecided</option><option value="">all</option><option value="accept">accepted</option><option value="reject">rejected</option></select></label>
+<label><input type="checkbox" id="fAll"> also candidates without a proposal</label>
+<input id="fText" placeholder="search (/)" size="18">
+<span id="count"></span>
+<button id="export">Export hints-decisions.json</button>
+<label><button id="importBtn">Import</button><input type="file" id="import" accept=".json" hidden></label>
+</div>
+<div class="help">Keys: j/k or arrows move, a accept, r reject, u undecide, e add target, Backspace remove last target, Enter accept and next. Decisions are kept in this browser (localStorage) until you export them.</div>
+</header>
+<table><tbody id="rows"></tbody></table>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById('data').textContent);
+const STORE = 'og-hints-decisions:' + D.gothic_dat_sha256;
+const KEYS = D.keys;                                   // [key, world, label]
+// A target is "<key> <world>" here (zone ids such as "pass" exist in two worlds); exported as {key, world}.
+const LABEL = {};
+for (const [k, w, l] of KEYS) LABEL[k + ' ' + w] = l;
+const toExport = ts => ts.map(t => { const [key, world] = t.split(' '); return {key, world}; });
+const fromExport = ts => ts.map(t => typeof t === 'string' ? t : t.key + ' ' + t.world);
+const WL = {'newworld.zen': 'Khorinis', 'oldworld.zen': 'Valley of Mines', 'addonworld.zen': 'Jharkendar', '*': 'any world (live lookup)'};
+let dec = {};
+try { dec = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { dec = {}; }
+const save = () => localStorage.setItem(STORE, JSON.stringify(dec));
+const rowTargets = r => (dec[r.id] && dec[r.id].targets) ? dec[r.id].targets : r.proposed.map(t => t.key + ' ' + t.world);
+const rowWorlds = r => { const s = new Set(rowTargets(r).map(t => t.split(' ')[1])); if (!s.size && r.home_world) s.add(r.home_world); return s; };
+const fW = document.getElementById('fWorld');
+for (const w of Object.keys(WL)) { const o = document.createElement('option'); o.value = w; o.textContent = WL[w]; fW.appendChild(o); }
+let visible = [], cur = 0;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+function render() {
+  const w = fW.value, src = fSource.value, st = fState.value, all = fAll.checked, q = fText.value.toLowerCase();
+  visible = D.rows.filter(r => {
+    if (!all && r.proposal === 'none' && !dec[r.id]) return false;
+    if (src && r.source !== src) return false;
+    if (w && !rowWorlds(r).has(w)) return false;
+    const d = dec[r.id] ? dec[r.id].decision : '';
+    if (st === 'todo' && d) return false;
+    if (st && st !== 'todo' && d !== st) return false;
+    if (q && !(r.text + ' ' + r.id + ' ' + r.speaker_name + ' ' + rowTargets(r).join(' ')).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const n = Object.values(dec);
+  document.getElementById('count').textContent = visible.length + ' shown, ' + n.filter(x => x.decision === 'accept').length +
+    ' accepted, ' + n.filter(x => x.decision === 'reject').length + ' rejected of ' + D.rows.filter(r => r.proposal !== 'none').length + ' proposed';
+  cur = Math.min(cur, Math.max(0, visible.length - 1));
+  const tb = document.getElementById('rows');
+  tb.innerHTML = visible.map((r, i) => {
+    const d = dec[r.id] ? dec[r.id].decision : '';
+    const chips = rowTargets(r).map(k => '<span class="chip" title="' + esc(k) + '">' + esc(LABEL[k] || k) + '<b data-rm="' + esc(k) + '">×</b></span>').join('');
+    const ai = r.ai ? '<div class="ai">AI: ' + (r.ai.hint ? 'hint' : 'no hint') + (r.ai.note ? ' - ' + esc(r.ai.note) : '') + '</div>' :
+      '<div class="ai">auto match (' + esc(r.tier) + ')' + (r.auto.length ? ': ' + r.auto.map(t => esc(t.key) + ' ' + t.confidence).join(', ') : '') + '</div>';
+    return '<tr data-i="' + i + '" class="' + (i === cur ? 'sel ' : '') + d + '">' +
+      '<td class="id">' + esc(r.id) + '<br>' + esc(r.source) + (r.speaker_name ? ' · ' + esc(r.speaker_name) : '') + '</td>' +
+      '<td>' + (r.question ? '<div class="q">' + esc(r.question) + '</div>' : '') + (r.topic ? '<div class="q">[' + esc(r.topic) + ']</div>' : '') +
+      '<div class="txt">' + esc(r.text) + '</div>' + ai + '</td>' +
+      '<td>' + chips + '<span style="position:relative"><input class="add" data-i="' + i + '" placeholder="+ target" size="14"></span></td>' +
+      '<td class="dec"><button data-d="accept" class="' + (d === 'accept' ? 'on' : '') + '">✓ a</button> <button data-d="reject" class="' + (d === 'reject' ? 'on' : '') + '">✗ r</button></td></tr>';
+  }).join('');
+  const sel = tb.querySelector('tr.sel');
+  if (sel) sel.scrollIntoView({block: 'nearest'});
+}
+function setDec(r, d) {
+  if (!d) { delete dec[r.id]; } else { dec[r.id] = {decision: d, targets: rowTargets(r)}; }
+  save(); render();
+}
+function setTargets(r, t) { dec[r.id] = {decision: (dec[r.id] && dec[r.id].decision) || 'accept', targets: t}; save(); render(); }
+function move(n) { cur = Math.max(0, Math.min(visible.length - 1, cur + n)); render(); }
+let sug = null;
+function closeSug() { if (sug) { sug.remove(); sug = null; } }
+function suggest(inp) {
+  closeSug();
+  const q = inp.value.toLowerCase().trim(); if (q.length < 2) return;
+  const hits = []; const seen = new Set();
+  for (const [k, w, l] of KEYS) { const t = k + ' ' + w; if (seen.has(t)) continue; if (k.toLowerCase().includes(q) || l.toLowerCase().includes(q)) { hits.push([t, l]); seen.add(t); if (hits.length >= 30) break; } }
+  sug = document.createElement('div'); sug.className = 'sug';
+  sug.innerHTML = hits.map(([k, l], j) => '<div data-k="' + esc(k) + '" class="' + (j ? '' : 'on') + '">' + esc(l) + ' <span class="q">' + esc(k) + '</span></div>').join('');
+  inp.parentNode.appendChild(sug);
+  sug.addEventListener('mousedown', e => { const t = e.target.closest('[data-k]'); if (t) { e.preventDefault(); pick(inp, t.dataset.k); } });
+}
+function pick(inp, k) { const r = visible[+inp.dataset.i]; const t = rowTargets(r).slice(); if (!t.includes(k)) t.push(k); closeSug(); setTargets(r, t); }
+document.addEventListener('input', e => { if (e.target.classList.contains('add')) suggest(e.target); else if (e.target.id === 'fText') render(); });
+document.addEventListener('change', e => { if (['fWorld', 'fSource', 'fState', 'fAll'].includes(e.target.id)) { cur = 0; render(); } });
+document.addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+  cur = +tr.dataset.i; const r = visible[cur];
+  if (e.target.dataset.d) { const d = dec[r.id] && dec[r.id].decision === e.target.dataset.d ? '' : e.target.dataset.d; setDec(r, d); return; }
+  if (e.target.dataset.rm) { setTargets(r, rowTargets(r).filter(k => k !== e.target.dataset.rm)); return; }
+  if (!e.target.classList.contains('add')) render();
+});
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t.classList && t.classList.contains('add')) {
+    if (e.key === 'Escape') { closeSug(); t.blur(); }
+    if (e.key === 'Enter' && sug) { const on = sug.querySelector('.on'); if (on) pick(t, on.dataset.k); e.preventDefault(); }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && sug) {
+      const items = [...sug.children]; let j = items.findIndex(x => x.classList.contains('on'));
+      if (j >= 0) items[j].classList.remove('on'); j = Math.max(0, Math.min(items.length - 1, j + (e.key === 'ArrowDown' ? 1 : -1)));
+      if (items[j]) { items[j].classList.add('on'); items[j].scrollIntoView({block: 'nearest'}); } e.preventDefault();
+    }
+    return;
+  }
+  if (t.tagName === 'INPUT' || t.tagName === 'SELECT') { if (e.key === 'Escape') t.blur(); return; }
+  const r = visible[cur];
+  if (e.key === 'j' || e.key === 'ArrowDown') { move(1); e.preventDefault(); }
+  else if (e.key === 'k' || e.key === 'ArrowUp') { move(-1); e.preventDefault(); }
+  else if (e.key === '/') { fText.focus(); e.preventDefault(); }
+  else if (!r) return;
+  else if (e.key === 'a') setDec(r, 'accept');
+  else if (e.key === 'r') { setDec(r, 'reject'); }
+  else if (e.key === 'u') setDec(r, '');
+  else if (e.key === 'Enter') { setDec(r, 'accept'); move(1); }
+  else if (e.key === 'e') { const inp = document.querySelector('tr.sel input.add'); if (inp) { inp.focus(); e.preventDefault(); } }
+  else if (e.key === 'Backspace') { const tg = rowTargets(r); if (tg.length) setTargets(r, tg.slice(0, -1)); e.preventDefault(); }
+});
+document.getElementById('export').onclick = () => {
+  const out = {schema: D.schema, kind: 'hints-decisions', gothic_dat_sha256: D.gothic_dat_sha256, decisions: {}};
+  for (const [id, d] of Object.entries(dec)) out.decisions[id] = {decision: d.decision, targets: toExport(d.targets || [])};
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], {type: 'application/json'}));
+  a.download = 'hints-decisions.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+document.getElementById('importBtn').onclick = () => document.getElementById('import').click();
+document.getElementById('import').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => { const j = JSON.parse(t); if (j.gothic_dat_sha256 !== D.gothic_dat_sha256 && !confirm('Decisions are for another GOTHIC.DAT. Import anyway?')) return;
+    for (const [id, d] of Object.entries(j.decisions || {})) dec[id] = {decision: d.decision, targets: fromExport(d.targets || [])};
+    save(); render(); });
+};
+render();
+</script></body></html>
+"""
+
+
+def cmd_review_sheet(a):
+    doc = load_json(a.input, 'hints-review')
+    data = json.dumps(dict(schema=doc['schema'], gothic_dat_sha256=doc['gothic_dat_sha256'], rows=doc['rows'], keys=doc['keys']),
+                      ensure_ascii=False, separators=(',', ':'))
+    data = data.replace('</', '<\\/').replace('<!--', '<\\!--')
+    html = REVIEW_HTML.replace('__DATA__', data)
+    path = os.path.expanduser(a.out)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    shown = sum(1 for r in doc['rows'] if r['proposal'] != 'none')
+    print('gen-hints: wrote %s (%d rows, %d with a proposal; local file, contains game text, never publish)' % (path, len(doc['rows']), shown))
+
+
+# ============================================================================================ table
+
+KEY_RE = re.compile(r'^(zone:\w+|place:\w+/\w+|npc:[A-Z0-9_]+|monster:[A-Z0-9_]+@[A-Z0-9_]+|item:[A-Z0-9_]+|wp:[A-Z0-9_]+)$')
+ID_RE = re.compile(r'^[A-Z0-9_]+$')
+
+
+def table_header(sha):
+    return '%s v%d gothic_dat_sha256=%s\n' % (TABLE_MAGIC, SCHEMA, sha) + 'hint_id\tsource\tworld\ttargets\n'
+
+
+def build_rows(review, decisions):
+    """Accepted hints -> sorted rows (hint_id, source, world, [keys]); one row per world of the targets."""
+    idx = collections.defaultdict(set)
+    for k, w, _label in review['keys']:
+        idx[k].add(w)
+    by_id = {r['id']: r for r in review['rows']}
+    rows, problems = [], []
+    for hid, d in sorted(decisions.items()):
+        if not isinstance(d, dict) or d.get('decision') != 'accept':
+            continue
+        r = by_id.get(hid)
+        if r is None:
+            problems.append('%s: not in the review file' % hid)
+            continue
+        targets = d.get('targets')
+        if targets is None:
+            targets = r['proposed']
+        per_world = collections.OrderedDict()
+        for t in targets:
+            if isinstance(t, str):   # a bare key: the speaker's world if the key exists there, else the first
+                ws = sorted(idx.get(t, ()))
+                t = dict(key=t, world=r.get('home_world') if r.get('home_world') in ws else ws[0] if ws else '')
+            k, w = t.get('key', ''), t.get('world', '')
+            if not KEY_RE.match(k) or w not in idx.get(k, ()):
+                problems.append('%s: unknown target %s in %s' % (hid, k, w or 'no world'))
+                continue
+            per_world.setdefault(w, [])
+            if k not in per_world[w]:
+                per_world[w].append(k)
+        if not per_world:
+            problems.append('%s: accepted without a valid target' % hid)
+            continue
+        if not ID_RE.match(hid):
+            problems.append('%s: hint id is not [A-Z0-9_]' % hid)
+            continue
+        for w, ks in per_world.items():
+            rows.append((hid, r['source'], w, ks))
+    rows.sort(key=lambda e: (e[0], e[2]))
+    return rows, problems
+
+
+def write_table(path, sha, rows):
+    with open(path, 'w', encoding='ascii', newline='\n') as f:
+        f.write(table_header(sha))
+        for hid, src, w, ks in rows:
+            f.write('\t'.join([hid, src, w] + ks) + '\n')
+
+
+def read_table(path):
+    """Parse a hints.tsv (the runtime contract, docs/tech/hints.md): (schema, sha, rows)."""
+    with open(path, encoding='ascii') as f:
+        lines = f.read().split('\n')
+    m = re.match(r'^# opengothic-hints v(\d+) gothic_dat_sha256=([0-9a-f]{64})$', lines[0])
+    if not m or lines[1] != 'hint_id\tsource\tworld\ttargets':
+        raise ValueError('not a hints table')
+    rows = []
+    for ln in lines[2:]:
+        if not ln or ln.startswith('#'):
+            continue
+        c = ln.split('\t')
+        if len(c) < 4:
+            raise ValueError('short row: ' + ln)
+        rows.append((c[0], c[1], c[2], c[3:]))
+    return int(m.group(1)), m.group(2), rows
+
+
+def cmd_build_table(a):
+    review = load_json(a.review, 'hints-review')
+    dec = load_json(a.decisions, 'hints-decisions')
+    if dec.get('gothic_dat_sha256') != review['gothic_dat_sha256'] and not a.force:
+        sys.exit('gen-hints: decisions were made for GOTHIC.DAT %s, the review file is for %s (use --force to build anyway)' % (
+            dec.get('gothic_dat_sha256'), review['gothic_dat_sha256']))
+    rows, problems = build_rows(review, dec.get('decisions') or {})
+    for p in problems:
+        print('gen-hints: skipped %s' % p)
+    path = os.path.expanduser(a.out)
+    write_table(path, review['gothic_dat_sha256'], rows)
+    print('gen-hints: wrote %s: %d rows for %d hints (%d skipped); ids only, no text' % (
+        path, len(rows), len({r[0] for r in rows}), len(problems)))
+
+
+# ============================================================================================ main
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('extract', help='game data -> hint-candidates.json (local, contains text)')
+    p.add_argument('--gamedata', required=True, help='game dir (with _work/ or Data/*.vdf)')
+    p.add_argument('--out', required=True, help='generated dir, e.g. ~/Dev/OpenGothic-dev/generated')
+    p.add_argument('--dumps', help='dir with <WORLD>.tsv from dump-world (default <out>/dumps)')
+    p.add_argument('--zones', help='mapzonedata.cpp (default: this repo)')
+    p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')
+    p.add_argument('--ou', help='Ou.lsc path instead of the lookup in --gamedata')
+    p.set_defaults(func=cmd_extract)
+    p = sub.add_parser('ai-batch', help='candidates -> batch files for the AI pass')
+    p.add_argument('--in', dest='input', required=True)
+    p.add_argument('--out', required=True)
+    p.add_argument('--size', type=int, default=40)
+    p.set_defaults(func=cmd_ai_batch)
+    p = sub.add_parser('merge', help='candidates + AI answers -> hints-review.json')
+    p.add_argument('--candidates', required=True)
+    p.add_argument('--ai', help='dir with answers*.jsonl (may be empty or missing)')
+    p.add_argument('--out', required=True)
+    p.set_defaults(func=cmd_merge)
+    p = sub.add_parser('review-sheet', help='hints-review.json -> local HTML review page')
+    p.add_argument('--in', dest='input', required=True)
+    p.add_argument('--out', required=True)
+    p.set_defaults(func=cmd_review_sheet)
+    p = sub.add_parser('build-table', help='review + decisions -> hints.tsv (ids only)')
+    p.add_argument('--review', required=True)
+    p.add_argument('--decisions', required=True)
+    p.add_argument('--out', required=True)
+    p.add_argument('--force', action='store_true', help='build even if the decisions are for another GOTHIC.DAT')
+    p.set_defaults(func=cmd_build_table)
+    a = ap.parse_args(argv)
+    if getattr(a, 'size', 1) < 1:
+        ap.error('--size must be at least 1')
+    a.func(a)
+
+
+if __name__ == '__main__':
+    main()

@@ -8,6 +8,10 @@
 #   <releases>/<version>/OpenGothic-<version>-macos-arm64.zip.sha256
 #   <releases>/<version>/RELEASE_NOTES.md                        template + git log since the last fork tag
 #
+# The bundle gets the locally generated hint table $OG_DEV_DIR/generated/hints.tsv
+# as Contents/Resources/hints.tsv if it exists (warning if not; the game then has
+# no dialog hints). The table is never in the repo (D-025, docs/tech/hints.md).
+#
 # The build is a fresh Release build (CMAKE_BUILD_TYPE=Release) in a scratch
 # clone of the commit, never in a working tree (D-016, D-017):
 #
@@ -54,6 +58,7 @@ set -u
 
 die()  { print -u2 -- "make-release: $*"; exit 1 }
 info() { print -- "make-release: $*" }
+warn() { print -u2 -- "make-release: warning: $*" }
 
 BUNDLE_ID="io.github.adam-dev-personal.opengothic"
 BUNDLE_NAME="OpenGothic"
@@ -228,6 +233,16 @@ info "debug interface $DEBUG_IF$( (( IS_RC )) && print ' (release candidate: for
 info "changes    since $SINCE"
 info "output     $OUT"
 info "bundle id  $BUNDLE_ID"
+HINTS="$DEV/generated/hints.tsv"
+HINTS_MAGIC="# opengothic-hints v"
+if [[ ! -f "$HINTS" ]]; then
+  HINTS=""
+  warn "hints      no $DEV/generated/hints.tsv: the release has no dialog hints (docs/tech/hints.md)"
+elif [[ "$(head -n 1 "$HINTS")" != "$HINTS_MAGIC"* ]]; then
+  die "$HINTS is not a hint table (first line must start with '$HINTS_MAGIC'); rebuild it with tools/dev/gen-hints.py build-table"
+else
+  info "hints      $HINTS ($(( $(wc -l < "$HINTS") - 2 )) rows), bundled as Resources/hints.tsv"
+fi
 (( IS_RC )) || info "smoke      $( (( SMOKE )) && print "start once with a scratch OG_DEV_DIR, main menu within ${SMOKE_TIMEOUT}s" || print 'skipped (--no-smoke)')"
 if (( ! IS_RC )) && [[ -n "$RC_VERSION" ]] && (( ! NO_RC )); then
   review_gate
@@ -376,6 +391,9 @@ cat > "$C/Info.plist" <<EOF || die "cannot write Info.plist"
 EOF
 plutil -lint -s "$C/Info.plist" || die "invalid Info.plist"
 print -n "APPL????" > "$C/PkgInfo"
+if [[ -n "$HINTS" ]]; then
+  cp "$HINTS" "$C/Resources/hints.tsv" && chmod 644 "$C/Resources/hints.tsv" || die "cannot copy $HINTS"
+fi
 
 codesign -s - -f -i "$BUNDLE_ID" "$APP" >/dev/null 2>&1 || die "codesign failed"
 codesign --verify --deep --strict "$APP" || die "signature check failed"
