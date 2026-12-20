@@ -11,6 +11,7 @@
 | 2 | T2c | done | own pins with icons and labels |
 | 2 | T14 | done | zoom and drag the map; smaller pins that grow when zooming in; fog only on the parchment |
 | 2 | T15 | done | zones: areas you have visited are named on the map; pointing at one outlines it |
+| 2 | T18 | done | chests you have used stay marked while they are locked or not empty |
 | 3 | | planned | automatic trader, teacher and point-of-interest markers |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
@@ -46,6 +47,12 @@ Details on this page may change while the feature is built; the page is updated 
 - Point at a discovered zone: its border is outlined in a light colour and the rest of the map gets slightly darker. Nothing else changes. *(T15)*
 - Some zones have notable places (for example Kardifs Kneipe, the Rote Laterne, the Rathaus, the Klosterkirche, Onars Haus) shown as small red dots once the zone is discovered; point at a dot to see its name. *(T15)*
 - Works on the map view (M) and on map items of the world you are in. The discovered zones are saved with your game, for each world; saves made before this feature start with none. *(T15)*
+
+### Chests
+
+- A chest you have used (also one you could not open because it is locked) is marked on the map with a small chest icon. Walking past it does not count. *(T18)*
+- The mark stays while the chest is still locked or still holds items, and disappears once it is open and empty. A key in your inventory does not change this: it stays marked until the lock is cracked or the chest is opened. *(T18)*
+- Works on the map view (M) and on map items of the world you are in; only chests of that world show. Pins are drawn on top of the chests. The chests you have used are saved with your game; saves made before this feature start with none. *(T18)*
 
 ### Phase 2: own pins
 
@@ -112,4 +119,4 @@ None yet.
 - Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly; neighbouring zones may overlap a little along their borders. Some areas belong to no zone. Zones end at the edge of the parchment. Zone and place names are German.
 - Saves with discovered zones can still be loaded by OpenGothic builds without this feature; those builds ignore the zones, and saving there drops them.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live).

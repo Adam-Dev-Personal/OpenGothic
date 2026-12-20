@@ -32,6 +32,7 @@
 #include "ui/inventorymenu.h"
 #include "ui/menuroot.h"
 #include "ui/videowidget.h"
+#include "world/objects/interactive.h"
 #include "world/objects/item.h"
 #include "world/objects/npc.h"
 #include "world/waypoint.h"
@@ -1398,6 +1399,47 @@ auto DebugInterface::buildData() -> std::string {
     w.StartArray();
     for(auto& id : list)
       str(w, id);
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "mapChests");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    const auto list  = Interactive::mapChests(*world);
+    size_t     shown = 0;
+    for(auto& c : list)
+      if(c.live && MapChests::isVisible(c.locked, c.items))
+        ++shown;
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(shown);
+    key(w, "total");
+    w.Uint64(list.size());
+    key(w, "chests");
+    w.StartArray();
+    for(auto& c : list) {
+      w.StartObject();
+      key(w, "id");
+      str(w, c.id);
+      key(w, "x");
+      w.Int(int(std::lround(c.x)));
+      key(w, "z");
+      w.Int(int(std::lround(c.z)));
+      key(w, "locked");
+      if(c.live)
+        w.Bool(c.locked);
+      else
+        w.Null();
+      key(w, "items");
+      if(c.live)
+        w.Uint64(c.items);
+      else
+        w.Null();
+      w.EndObject();
+      }
     w.EndArray();
     w.EndObject();
     }

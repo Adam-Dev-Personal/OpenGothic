@@ -377,6 +377,10 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "count": {"type": "integer", "readOnly": true, "description": "Discovered zones of the current world"},
    "total": {"type": "integer", "readOnly": true, "description": "Zones the current world has in the zone table"},
    "discovered": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Zone ids in the order they were discovered, e.g. city_harbour"}}},
+ "mapChests": {"type": ["object", "null"], "readOnly": true, "description": "Chests of the current world the hero has interacted with (T18)", "properties": {
+   "count": {"type": "integer", "readOnly": true, "description": "Chests shown on the map: touched and still locked or holding items"},
+   "total": {"type": "integer", "readOnly": true, "description": "Touched chests of the current world"},
+   "chests": {"type": "array", "readOnly": true, "items": {"type": "object", "properties": {"id": {"type": "string", "description": "name:<vob name> or pos:x:y:z"}, "x": {"type": "integer", "description": "World x, rounded"}, "z": {"type": "integer", "description": "World z, rounded"}, "locked": {"type": ["boolean", "null"], "description": "Lock not cracked, read live; null if the container was not found"}, "items": {"type": ["integer", "null"], "description": "Items inside, read live; null if the container was not found"}}}}}},
  "questsActive": {"type": ["integer", "null"], "readOnly": true, "description": "Running quests in the quest log"},
  "dialog": {"type": ["object", "null"], "readOnly": true, "description": "Only while a dialog runs",
    "properties": {"choices": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Choice titles while the choice menu is shown, else empty"},
