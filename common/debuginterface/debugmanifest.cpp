@@ -377,6 +377,10 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "count": {"type": "integer", "readOnly": true, "description": "Discovered zones of the current world"},
    "total": {"type": "integer", "readOnly": true, "description": "Zones the current world has in the zone table"},
    "discovered": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Zone ids in the order they were discovered, e.g. city_harbour"}}},
+ "mapNpcs": {"type": ["object", "null"], "readOnly": true, "description": "NPC tags of the current world: NPCs the hero talked to or targeted (T16)", "properties": {
+   "count": {"type": "integer", "readOnly": true, "description": "Tagged NPCs of the current world (at most 1024)"},
+   "shown": {"type": "integer", "readOnly": true, "description": "Tags with a marker on the map: the NPC is in the world and alive"},
+   "tags": {"type": "array", "readOnly": true, "items": {"type": "object", "properties": {"instance": {"type": "string", "description": "Script instance name, e.g. VLK_407_HAKON"}, "kind": {"type": "string", "enum": ["enemy", "friendly", "trader", "trainer", "trader_trainer"]}, "world": {"type": "string"}, "name": {"type": ["string", "null"], "description": "Display name, null if the NPC is not in the world"}, "x": {"type": ["integer", "null"], "description": "Live world x, rounded"}, "z": {"type": ["integer", "null"], "description": "Live world z, rounded"}, "shown": {"type": "boolean"}}}}}},
  "questsActive": {"type": ["integer", "null"], "readOnly": true, "description": "Running quests in the quest log"},
  "dialog": {"type": ["object", "null"], "readOnly": true, "description": "Only while a dialog runs",
    "properties": {"choices": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Choice titles while the choice menu is shown, else empty"},

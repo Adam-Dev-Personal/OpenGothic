@@ -5,6 +5,7 @@
 #include <Tempest/MemReader>
 #include <Tempest/MemWriter>
 #include <cctype>
+#include <unordered_map>
 
 #include "utils/string_frm.h"
 #include "worldstatestorage.h"
@@ -182,6 +183,12 @@ GameSession::GameSession(Serialize &fin) {
     if(!zones.load(fin, error))
       Log::e("mapzones: ", error, "; keeping the zones read so far");
     }
+  // optional as well: the NPC tags of the map (T16)
+  if(fin.setEntry("game/mapnpcs")) {
+    std::string error;
+    if(!npcs.load(fin, error))
+      Log::e("mapnpcs: ", error, "; keeping the tags read so far");
+    }
   Gothic::inst().setLoadingProgress(96);
   }
 
@@ -246,6 +253,8 @@ void GameSession::save(Serialize &fout, std::string_view name, const Pixmap& scr
   pins.save(fout);
   fout.setEntry("game/mapzones");
   zones.save(fout);
+  fout.setEntry("game/mapnpcs");
+  npcs.save(fout);
   Gothic::inst().setLoadingProgress(80);
   }
 
@@ -378,6 +387,67 @@ void GameSession::updateMapFog(uint64_t dt) {
   fog.reveal(wrld->name(), pos, MapFog::RevealRadius);
   // map zones the hero stands in are discovered at the same pace (T15)
   zones.discover(wrld->name(), pos.x, pos.z);
+  }
+
+// --- map NPC tags (T16, D-021) ---
+
+void GameSession::tagTalkedNpc(Npc& player, Npc& npc, const std::vector<GameScript::DlgChoice>& choices) {
+  // a dialog of the hero with another NPC; mobsi and self dialogs (player == npc) are not tags
+  if(wrld == nullptr || &player == &npc || !player.isPlayer() || npc.isPlayer())
+    return;
+  MapNpcs::DialogFacts facts;
+  facts.hostile = npc.isEnemy(player);
+  for(auto& ch : choices) {
+    facts.trade |= ch.isTrade;
+    auto info = ch.handle != nullptr ? vm->findSymbol(ch.handle->symbol_index()) : nullptr;
+    if(info != nullptr && MapNpcs::isTeachInfo(info->name()))
+      facts.teach = true;
+    }
+  if(auto sym = vm->findSymbol(npc.instanceSymbol()))
+    npcs.tag(wrld->name(), sym->name(), MapNpcs::classify(facts));
+  }
+
+void GameSession::tagFocusedNpc(Npc& npc) {
+  // enemies: hostile humans the hero targets. Monsters and orcs share their instance (every "Wolf" is one), so a
+  // tag by instance name would mark all of them.
+  auto pl = wrld != nullptr ? wrld->player() : nullptr;
+  if(pl == nullptr || &npc == pl || npc.isDead() || !npc.isHuman() || !npc.isEnemy(*pl))
+    return;
+  if(auto sym = vm->findSymbol(npc.instanceSymbol()))
+    npcs.tag(wrld->name(), sym->name(), MapNpcs::Kind::Enemy);
+  }
+
+auto GameSession::mapNpcMarkers() -> std::vector<MapNpcMarker> {
+  std::vector<MapNpcMarker> ret;
+  if(wrld == nullptr)
+    return ret;
+  auto& tags = npcs.tags(wrld->name());
+  if(tags.empty())
+    return ret;
+  // one pass over the NPCs of the world: instance symbol -> tag
+  std::unordered_map<size_t, size_t> bySymbol;
+  ret.resize(tags.size());
+  for(size_t i = 0; i < tags.size(); ++i) {
+    ret[i].tag      = &tags[i];
+    const size_t id = vm->findSymbolIndex(tags[i].instance);
+    if(id != size_t(-1))
+      bySymbol.emplace(id, i);
+    }
+  for(uint32_t i = 0; i < wrld->npcCount(); ++i) {
+    auto npc = wrld->npcById(i);
+    if(npc == nullptr || npc->isPlayer())
+      continue;
+    auto it = bySymbol.find(npc->instanceSymbol());
+    if(it == bySymbol.end())
+      continue;
+    // the first living NPC with that instance; a dead one only if none lives (its marker is hidden)
+    auto& m = ret[it->second];
+    if(m.npc == nullptr || (!m.shown && !npc->isDead())) {
+      m.npc   = npc;
+      m.shown = !npc->isDead();
+      }
+    }
+  return ret;
   }
 
 void GameSession::setTimeMultiplyer(float t) {

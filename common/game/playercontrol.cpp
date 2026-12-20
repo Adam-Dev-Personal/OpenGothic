@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "game/gamesession.h"
 #include "world/objects/npc.h"
 #include "world/objects/item.h"
 #include "world/objects/interactive.h"
@@ -272,8 +273,13 @@ void PlayerControl::drawVobRay(DbgPainter& p) const {
   }
 
 void PlayerControl::tickFocus() {
+  const Npc* prevNpc = currentFocus.npc;
   currentFocus = findFocus(&currentFocus);
   setTarget(currentFocus.npc);
+  // map NPC tags (T16): an NPC the hero newly targets
+  if(currentFocus.npc != nullptr && currentFocus.npc != prevNpc)
+    if(auto game = Gothic::inst().gameSession())
+      game->tagFocusedNpc(*currentFocus.npc);
 
   if(!ctrl[Action::ActionGeneric])
     return;

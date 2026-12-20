@@ -16,6 +16,7 @@
 #include "debuginterface/debugmanifest.h"
 #include "debuginterface/debugprotocol.h"
 #include "debuginterface/wscodec.h"
+#include "game/mapnpcs.h"
 #include "game/mappins.h"
 #include "game/mapzones.h"
 #include "ui/mapprojection.h"
@@ -546,6 +547,13 @@ static void testManifest() {
   auto& mapZones = m["dataSchema"]["properties"]["mapZones"];
   CHECK(mapZones.IsObject() && mapZones["properties"].HasMember("count") && mapZones["properties"].HasMember("total") &&
         mapZones["properties"].HasMember("discovered"));
+  auto& mapNpcs = m["dataSchema"]["properties"]["mapNpcs"];
+  CHECK(mapNpcs.IsObject() && mapNpcs["properties"].HasMember("count") && mapNpcs["properties"].HasMember("shown") &&
+        mapNpcs["properties"].HasMember("tags"));
+  auto& npcTag = mapNpcs["properties"]["tags"]["items"]["properties"];
+  CHECK(npcTag.HasMember("instance") && npcTag.HasMember("kind") && npcTag.HasMember("world") &&
+        npcTag.HasMember("x") && npcTag.HasMember("z") && npcTag.HasMember("shown"));
+  CHECK(npcTag["kind"]["enum"].Size() == size_t(MapNpcs::Kind::Count));
   for(auto& [id, states] : states2) {
     if(id == "add_map_pin" || id == "remove_map_pin")
       CHECK(states == std::vector<std::string>({"in_world", "document"}));
@@ -1037,6 +1045,118 @@ static void testMapZones() {
   CHECK(full.count("newworld.zen") == 0);
   }
 
+// T16: NPC tags on the map (D-021)
+static void testMapNpcs() {
+  using K = MapNpcs::Kind;
+
+  // ids
+  for(size_t i = 0; i < size_t(K::Count); ++i) {
+    K k = K::Count;
+    CHECK(MapNpcs::kindFromId(MapNpcs::kindId(K(i)), k) && k == K(i));
+    }
+  K unknown = K::Enemy;
+  CHECK(!MapNpcs::kindFromId("boss", unknown) && unknown == K::Enemy);
+
+  // merge: upgrades only, trader + trainer = both
+  CHECK(MapNpcs::merge(K::Enemy, K::Friendly) == K::Friendly);
+  CHECK(MapNpcs::merge(K::Friendly, K::Enemy) == K::Friendly);
+  CHECK(MapNpcs::merge(K::Friendly, K::Trader) == K::Trader && MapNpcs::merge(K::Trader, K::Friendly) == K::Trader);
+  CHECK(MapNpcs::merge(K::Trainer, K::Enemy) == K::Trainer && MapNpcs::merge(K::Friendly, K::Trainer) == K::Trainer);
+  CHECK(MapNpcs::merge(K::Trader, K::Trainer) == K::TraderTrainer);
+  CHECK(MapNpcs::merge(K::Trainer, K::Trader) == K::TraderTrainer);
+  CHECK(MapNpcs::merge(K::TraderTrainer, K::Friendly) == K::TraderTrainer);
+  CHECK(MapNpcs::merge(K::TraderTrainer, K::Enemy) == K::TraderTrainer);
+
+  // classification of a dialog start
+  CHECK(MapNpcs::classify({}) == K::Friendly);
+  CHECK(MapNpcs::classify({true, false, false}) == K::Enemy);
+  CHECK(MapNpcs::classify({false, true, false}) == K::Trader);
+  CHECK(MapNpcs::classify({false, false, true}) == K::Trainer);
+  CHECK(MapNpcs::classify({false, true, true}) == K::TraderTrainer);
+  CHECK(MapNpcs::classify({true, true, false}) == K::Trader);
+
+  // teaching infos by name (Gothic II naming), case-insensitive; other infos are not
+  for(auto n : {"DIA_Harad_TEACH", "DIA_Addon_Cavalorn_WannaLearn", "DIA_Carl_Lernen", "DIA_MiltenOW_Lehren",
+             "DIA_Dobar_beibringen", "DIA_Ruga_Train", "DIA_Bosper_TeachHunting", "dia_lee_canteach"})
+    CHECK(MapNpcs::isTeachInfo(n));
+  for(auto n : {"DIA_Harad_EXIT", "DIA_Bosper_Trade", "DIA_Harad_Lehrling", "DIA_Thorben_Hallo", ""})
+    CHECK(!MapNpcs::isTeachInfo(n));
+
+  // store: add, upgrade, no downgrade, per world, names in upper case
+  MapNpcs  npcs;
+  uint64_t rev = npcs.revision();
+  CHECK(npcs.tag("NewWorld.zen", "Vlk_407_Hakon", K::Friendly));
+  CHECK(npcs.revision() != rev);
+  CHECK(npcs.find("newworld.zen", "VLK_407_HAKON") != nullptr &&
+        npcs.tags("newworld.zen")[0].instance == "VLK_407_HAKON");
+  rev = npcs.revision();
+  CHECK(!npcs.tag("newworld.zen", "VLK_407_HAKON", K::Friendly) &&
+        !npcs.tag("newworld.zen", "VLK_407_HAKON", K::Enemy));
+  CHECK(npcs.revision() == rev && npcs.find("newworld.zen", "vlk_407_hakon")->kind == K::Friendly);
+  CHECK(npcs.tag("newworld.zen", "VLK_407_HAKON", K::Trader) &&
+        npcs.find("newworld.zen", "VLK_407_HAKON")->kind == K::Trader);
+  CHECK(npcs.tag("newworld.zen", "VLK_407_HAKON", K::Trainer) &&
+        npcs.find("newworld.zen", "VLK_407_HAKON")->kind == K::TraderTrainer);
+  CHECK(npcs.tag("newworld.zen", "BDT_1013_BANDIT_L", K::Enemy) &&
+        npcs.tag("newworld.zen", "BDT_1013_BANDIT_L", K::Friendly));
+  CHECK(npcs.find("newworld.zen", "BDT_1013_BANDIT_L")->kind == K::Friendly);
+  CHECK(npcs.tag("oldworld.zen", "VLK_407_HAKON", K::Enemy) &&
+        npcs.find("oldworld.zen", "VLK_407_HAKON")->kind == K::Enemy);
+  CHECK(npcs.count("newworld.zen") == 2 && npcs.count("oldworld.zen") == 1 && npcs.count("addonworld.zen") == 0);
+  CHECK(npcs.find("addonworld.zen", "VLK_407_HAKON") == nullptr);
+
+  // invalid names, worlds and kinds are refused
+  CHECK(!npcs.tag("newworld.zen", "", K::Friendly) && !npcs.tag("newworld.zen", "BAD NAME", K::Friendly));
+  CHECK(!npcs.tag("newworld.zen", std::string(MapNpcs::MaxName + 1, 'A'), K::Friendly));
+  CHECK(npcs.tag("newworld.zen", std::string(MapNpcs::MaxName, 'A'), K::Friendly));
+  CHECK(!npcs.tag("", "VLK_1", K::Friendly) && !npcs.tag("newworld.zen", "VLK_1", K::Count));
+  CHECK(!MapNpcs::isValidName("VLK\xC4") && MapNpcs::isValidName("pc_hero"));
+
+  // save / load round trip
+  TestStream s;
+  npcs.save(s);
+  MapNpcs     loaded;
+  std::string err;
+  CHECK(loaded.load(s, err) && err.empty());
+  CHECK(loaded.count("newworld.zen") == 3 && loaded.count("oldworld.zen") == 1);
+  CHECK(loaded.find("newworld.zen", "VLK_407_HAKON")->kind == K::TraderTrainer);
+  CHECK(loaded.find("oldworld.zen", "VLK_407_HAKON")->kind == K::Enemy);
+  CHECK(loaded.tags("newworld.zen")[1].instance == "BDT_1013_BANDIT_L");
+
+  // truncated entry: keeps what was read, reports the error; an empty entry loads nothing
+  TestStream cut;
+  cut.buf = s.buf.substr(0, s.buf.size() - 3);
+  MapNpcs partial;
+  CHECK(!partial.load(cut, err) && !err.empty());
+  CHECK(partial.count("newworld.zen") + partial.count("oldworld.zen") >= 2);
+  TestStream empty;
+  MapNpcs    none;
+  CHECK(!none.load(empty, err) && none.count("newworld.zen") == 0);
+  // an old save has no entry: the store stays empty
+  MapNpcs oldSave;
+  CHECK(oldSave.count("newworld.zen") == 0 && oldSave.tags("newworld.zen").empty());
+
+  // unknown kinds load as friendly, invalid names are dropped, duplicates merged, worlds in lower case
+  TestStream odd;
+  odd.write(uint32_t(1), std::string("NewWorld.ZEN"), uint32_t(5), std::string("VLK_1"), uint8_t(200),
+            std::string("bad name"), uint8_t(1), std::string("vlk_2"), uint8_t(2), std::string("VLK_2"), uint8_t(3),
+            std::string("VLK_3"), uint8_t(0));
+  MapNpcs oddNpcs;
+  CHECK(oddNpcs.load(odd, err) && oddNpcs.count("newworld.zen") == 3);
+  CHECK(oddNpcs.find("newworld.zen", "VLK_1")->kind == K::Friendly);
+  CHECK(oddNpcs.find("newworld.zen", "VLK_2")->kind == K::TraderTrainer);
+  CHECK(oddNpcs.find("newworld.zen", "VLK_3")->kind == K::Enemy);
+
+  // at most MaxPerWorld names per world; existing tags can still be upgraded
+  MapNpcs full;
+  for(size_t i = 0; i < MapNpcs::MaxPerWorld; ++i)
+    CHECK(full.tag("newworld.zen", "NPC_" + std::to_string(i), K::Enemy));
+  CHECK(!full.tag("newworld.zen", "ONE_MORE", K::Friendly) && full.count("newworld.zen") == MapNpcs::MaxPerWorld);
+  CHECK(full.tag("newworld.zen", "NPC_0", K::Trader) && full.tag("oldworld.zen", "ONE_MORE", K::Friendly));
+  full.clear();
+  CHECK(full.count("newworld.zen") == 0 && full.count("oldworld.zen") == 0);
+  }
+
 int main() {
   testSha1Base64();
   testEncode();
@@ -1056,6 +1176,7 @@ int main() {
   testMapView();
   testMapPins();
   testMapZones();
+  testMapNpcs();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

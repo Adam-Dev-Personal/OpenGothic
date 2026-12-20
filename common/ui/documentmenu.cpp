@@ -61,6 +61,7 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   hoverZone      = -1;
   hoverPlaceZone = -1;
   hoverPlace     = -1;
+  hoverNpc.clear();
   update();
   }
 
@@ -74,6 +75,7 @@ void DocumentMenu::close() {
   hoverZone      = -1;
   hoverPlaceZone = -1;
   hoverPlace     = -1;
+  hoverNpc.clear();
 
   if(document.mapView)
     return;
@@ -191,6 +193,7 @@ void DocumentMenu::mouseDragEvent(MouseEvent& e) {
     hoverZone      = -1;
     hoverPlaceZone = -1;
     hoverPlace     = -1;
+    hoverNpc.clear();
     }
   if(!dragging) {
     e.ignore(); // below the threshold: hover as usual (mouseMoveEvent)
@@ -358,11 +361,12 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
                   h - mgr.yMargin(),
                   i.text, Tempest::AlignLeft);
 
-    // overlays per page: zone shading, fog, zones, own pins, hero arrow
+    // overlays per page: zone shading, fog, zones, NPC tags, own pins, hero arrow
     drawZoneShade(p, viewR, pg.rect, *back);
     if(document.mapView && document.fog)
       drawFog(p, sr);
     drawZones(p, viewR, pg.rect);
+    drawNpcs(p, viewR, pg.rect);
     drawPins(p, viewR, pg.rect);
     drawPlayer(p, viewR, pg.rect);
     }
@@ -867,8 +871,9 @@ void DocumentMenu::pinHover(const Point& pos) {
   hoverPin    = pin;
   if(hoverPin >= 0)
     update();
-  // zones under the pointer (not over the picker); places only where no pin is
-  zoneHover(pos, cell < 0, cell < 0 && pin < 0);
+  // NPC tags where no pin is (T16); zones under the pointer (not over the picker); places only where no pin or NPC is
+  npcHover(pos, cell < 0 && pin < 0);
+  zoneHover(pos, cell < 0, cell < 0 && pin < 0 && hoverNpc.empty());
   }
 
 bool DocumentMenu::pointerAt(float u, float v, Event::MouseButton button) {
@@ -1052,6 +1057,16 @@ void DocumentMenu::drawTooltip(Painter& p) {
     if(!pin.label.empty())
       text += ": " + MapPins::labelToCp1252(pin.label);
     }
+  else if(!hoverNpc.empty()) {
+    // a tagged NPC (T16): its name, and what it offers
+    static const char* const suffix[] = {" (Feind)", "", " (H\xE4ndler)", " (Lehrer)", " (H\xE4ndler, Lehrer)"};
+    static_assert(sizeof(suffix) / sizeof(suffix[0]) == size_t(MapNpcs::Kind::Count));
+    for(auto& m : npcMarkers())
+      if(m.instance == hoverNpc)
+        text = std::string(m.name) + suffix[size_t(m.kind)];
+    if(text.empty())
+      return;
+    }
   else {
     // a notable place of a discovered zone (T15)
     auto all = MapZones::all();
@@ -1088,6 +1103,21 @@ static void drawSegment(Painter& p, const PointF& a, const PointF& b, float widt
   // same winding as fillCircle(): the painter drops triangles of the other winding
   const PointF q[4] = {a - n, b - n, b + n, a + n};
   fillPolygon(p, q, 4, cl);
+  }
+
+// a capsule around a text rectangle, grown by pad; one convex polygon, so overlapping parts are not drawn twice
+static void drawHalo(Painter& p, const Rect& rect, float pad, const Color& cl) {
+  const float r  = float(rect.h) * 0.5f + pad;
+  const float cy = float(rect.y) + float(rect.h) * 0.5f;
+  const float x0 = float(rect.x) + float(rect.h) * 0.5f, x1 = float(rect.x + rect.w) - float(rect.h) * 0.5f;
+  PointF      pt[18];
+  // same winding as fillCircle(): right half from the top down, then the left half from the bottom up
+  for(size_t i = 0; i < 9; ++i) {
+    const float a = -1.5707963f + float(i) * 3.1415927f / 8.f;
+    pt[i]         = PointF(std::max(x0, x1) + r * std::cos(a), cy + r * std::sin(a));
+    pt[i + 9]     = PointF(std::min(x0, x1) - r * std::cos(a), cy - r * std::sin(a));
+    }
+  fillPolygon(p, pt, 18, cl);
   }
 
 // the page on the screen, clipped to the view (pins and zones draw inside it)
@@ -1303,8 +1333,10 @@ void DocumentMenu::drawZones(Painter& p, const MapView::RectF& viewR, const Rect
   std::sort(order.begin(), order.end());
   const auto& fnt =
       Resources::font("font_10_book.tga", Resources::FontType::Normal, scale * MapView::labelScale(view.zoom));
-  const int         gap = int(2.f * scale);
-  std::vector<Rect> used;
+  const int                                 gap  = int(2.f * scale);
+  const float                               halo = 2.f * scale * MapView::labelScale(view.zoom);
+  std::vector<Rect>                         used;
+  std::vector<std::pair<Rect, std::string>> names;
   for(auto& [key, i] : order) {
     PointF c;
     if(!zoneScreenPos(viewR, page, all[i].label, c))
@@ -1320,7 +1352,144 @@ void DocumentMenu::drawZones(Painter& p, const MapView::RectF& viewR, const Rect
     if(!free)
       continue;
     used.push_back(rect);
+    names.emplace_back(rect, text);
+    }
+  // a light halo under the dark book font, so names stay readable on fog and dark parts of the map: the font's
+  // glyphs are dark, so a tinted copy cannot be light; a soft light capsule behind each name is used instead
+  for(auto& [rect, text] : names) {
+    drawHalo(p, rect, halo * 1.8f, Color(1.f, 0.97f, 0.88f, 0.25f));
+    drawHalo(p, rect, halo, Color(1.f, 0.97f, 0.88f, 0.45f));
+    }
+  for(auto& [rect, text] : names)
     fnt.drawText(p, rect.x, rect.y + fnt.pixelSize(), text);
+  p.popState();
+  }
+
+// --- map NPC tags (T16, D-021) ---
+
+bool DocumentMenu::hasNpcs() const {
+  auto world = Gothic::inst().world();
+  return active && !pinWorld.empty() && Gothic::inst().gameSession() != nullptr && world != nullptr &&
+         MapNpcs::key(world->name()) == pinWorld;
+  }
+
+auto DocumentMenu::npcMarkers() const -> std::vector<NpcMarker> {
+  std::vector<NpcMarker> ret;
+  if(!hasNpcs())
+    return ret;
+  // only NPCs that are alive and in the current world; the tags of the others stay in the store
+  for(auto& m : Gothic::inst().gameSession()->mapNpcMarkers()) {
+    if(!m.shown)
+      continue;
+    const auto pos = m.npc->position();
+    ret.push_back(NpcMarker{m.tag->instance, m.npc->displayName(), m.tag->kind, pos.x, pos.z});
+    }
+  // enemies first, traders and trainers last, so the more useful markers are drawn on top
+  std::stable_sort(ret.begin(), ret.end(), [](const NpcMarker& a, const NpcMarker& b) { return a.kind < b.kind; });
+  return ret;
+  }
+
+float DocumentMenu::npcRadius() const {
+  // a little smaller than pins, scaled with the zoom the same way
+  return 6.f * Gothic::interfaceScale(this) * MapView::pinScale(view.zoom);
+  }
+
+bool DocumentMenu::npcScreenPos(const MapView::RectF& viewR, const Rect& page, const NpcMarker& m, PointF& out) const {
+  // as pinScreenPos(): on the page and in the view
+  PointF l;
+  if(!MapProjection::worldToPage(projRect(page), projRect(document.wbounds), m.x, m.z, l.x, l.y) ||
+     !MapProjection::inPage(projRect(page), l.x, l.y))
+    return false;
+  view.toScreen(viewR, l.x, l.y, out.x, out.y);
+  return inRectF(viewR, out.x, out.y);
+  }
+
+int DocumentMenu::npcAt(const Point& pos, const std::vector<NpcMarker>& list) const {
+  // the nearest marker within the hit radius; markers drawn later win ties
+  const float hit   = npcRadius() + 4.f * Gothic::interfaceScale(this);
+  float       best  = hit * hit;
+  int         ret   = -1;
+  auto        pgs   = pageLayout();
+  const auto  viewR = viewRect(pgs);
+  for(auto& pg : pgs)
+    for(size_t i = 0; i < list.size(); ++i) {
+      PointF c;
+      if(!npcScreenPos(viewR, pg.rect, list[i], c))
+        continue;
+      const float dx = c.x - float(pos.x), dy = c.y - float(pos.y);
+      if(dx * dx + dy * dy <= best) {
+        best = dx * dx + dy * dy;
+        ret  = int(i);
+        }
+      }
+  return ret;
+  }
+
+void DocumentMenu::npcHover(const Point& pos, bool enabled) {
+  std::string hover;
+  if(enabled && !dragging && hasNpcs()) {
+    const auto list = npcMarkers();
+    const int  i    = npcAt(pos, list);
+    if(i >= 0)
+      hover = list[size_t(i)].instance;
+    }
+  if(hover != hoverNpc)
+    update();
+  hoverNpc = std::move(hover);
+  }
+
+void DocumentMenu::drawNpcIcon(Painter& p, float cx, float cy, float r, MapNpcs::Kind kind, bool highlight) const {
+  const Color dark(0.08f, 0.06f, 0.04f, 1.f);
+  const Color green(0.25f, 0.68f, 0.3f, 1.f);
+  const float o = std::max(1.f, r * 0.22f); // outline width
+  if(highlight)
+    fillCircle(p, cx, cy, r + o * 2.5f, Color(1.f, 1.f, 0.85f, 0.85f));
+
+  if(kind == MapNpcs::Kind::Enemy) {
+    // red diamond
+    const float e = r * 0.8f;
+    const PointF out[4] = {PointF(cx, cy - e - o * 1.4f), PointF(cx + e + o * 1.4f, cy), PointF(cx, cy + e + o * 1.4f),
+                       PointF(cx - e - o * 1.4f, cy)};
+    const PointF in[4]  = {PointF(cx, cy - e), PointF(cx + e, cy), PointF(cx, cy + e), PointF(cx - e, cy)};
+    fillPolygon(p, out, 4, dark);
+    fillPolygon(p, in, 4, Color(0.88f, 0.16f, 0.1f, 1.f));
+    return;
+    }
+  if(kind == MapNpcs::Kind::Friendly) {
+    // small green dot
+    fillCircle(p, cx, cy, r * 0.6f + o, dark);
+    fillCircle(p, cx, cy, r * 0.6f, green);
+    return;
+    }
+  // traders and trainers: a green disc with a gold coin, a blue book, or both side by side
+  fillCircle(p, cx, cy, r + o, dark);
+  fillCircle(p, cx, cy, r, green);
+  const bool  both = kind == MapNpcs::Kind::TraderTrainer;
+  const float s    = both ? r * 0.42f : r * 0.62f;
+  if(MapNpcs::isTrader(kind)) {
+    const float x = both ? cx - r * 0.4f : cx;
+    fillCircle(p, x, cy, s + o * 0.6f, dark);
+    fillCircle(p, x, cy, s, Color(0.95f, 0.76f, 0.18f, 1.f));
+    }
+  if(MapNpcs::isTrainer(kind)) {
+    const float x = both ? cx + r * 0.4f : cx;
+    fillBox(p, x - s - o * 0.6f, cy - s * 0.8f - o * 0.6f, x + s + o * 0.6f, cy + s * 0.8f + o * 0.6f, dark);
+    fillBox(p, x - s, cy - s * 0.8f, x + s, cy + s * 0.8f, Color(0.25f, 0.45f, 0.95f, 1.f));
+    fillBox(p, x - o * 0.3f, cy - s * 0.8f, x + o * 0.3f, cy + s * 0.8f, Color(0.9f, 0.9f, 1.f, 1.f));
+    }
+  }
+
+void DocumentMenu::drawNpcs(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  const auto list = npcMarkers();
+  if(list.empty())
+    return;
+  const float r = npcRadius();
+  p.pushState();
+  p.setScissor(pageClip(view, viewR, page));
+  for(auto& m : list) {
+    PointF c;
+    if(npcScreenPos(viewR, page, m, c))
+      drawNpcIcon(p, c.x, c.y, r, m.kind, m.instance == hoverNpc);
     }
   p.popState();
   }

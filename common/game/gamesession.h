@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "gametime.h"
 #include "mapfog.h"
+#include "mapnpcs.h"
 #include "mappins.h"
 #include "mapzones.h"
 
@@ -82,6 +83,19 @@ class GameSession final {
     MapZones&       mapZones() { return zones; }
     const MapZones& mapZones() const { return zones; }
 
+    // map NPC tags (T16, D-021): the hooks record NPCs the hero talked to or targeted
+    struct MapNpcMarker {
+      const MapNpcs::Tag* tag   = nullptr;
+      Npc*                npc   = nullptr; // first NPC of the current world with that instance, null if none
+      bool                shown = false;   // npc is set and alive
+      };
+    MapNpcs&       mapNpcs() { return npcs; }
+    const MapNpcs& mapNpcs() const { return npcs; }
+
+    void tagTalkedNpc(Npc& player, Npc& npc, const std::vector<GameScript::DlgChoice>& choices);
+    void tagFocusedNpc(Npc& npc);
+    auto mapNpcMarkers() -> std::vector<MapNpcMarker>;
+
   private:
     struct ChWorld {
       std::string zen, wp;
@@ -115,6 +129,7 @@ class GameSession final {
     MapFog                         fog;
     MapPins                        pins;
     MapZones                       zones;
+    MapNpcs                        npcs;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;
