@@ -43,6 +43,13 @@ auto MapPins::list(std::string_view world, size_t index) -> std::vector<Pin>* {
   return &it->second;
   }
 
+size_t MapPins::total() const {
+  size_t n = 0;
+  for(auto& [name, list] : worlds)
+    n += list.size();
+  return n;
+  }
+
 int MapPins::add(std::string_view world, const Pin& pin) {
   if(world.empty() || !isValid(pin))
     return -1;

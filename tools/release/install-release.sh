@@ -12,7 +12,7 @@
 #   2. checks the sha256, the bundle id, the version and the signature,
 #   3. prints the plan and asks for confirmation (y/N),
 #   4. backs up the current OpenGothic.app (ditto) and copies save_slot_*.sav,
-#      Saves/ and Gothic.ini of the data dir into <backups>/<timestamp>/
+#      the map files (*.ogmap), Saves/ and Gothic.ini into <backups>/<timestamp>/
 #      (copies only: the data dir is never changed),
 #   5. replaces OpenGothic.app.
 #
@@ -131,6 +131,9 @@ new_backup_dir() {
 save_files() {   # data entries to back up, relative to $1
   local f
   for f in "$1"/save_slot_*.sav(N.); do print -- "${f:t}"; done
+  # map sidecars and shared pins (D-024): save_slot_<n>.ogmap, playthrough_<id>.ogmap, kept .stale/.damaged copies
+  for f in "$1"/save_slot_*.ogmap(N.) "$1"/save_slot_*.ogmap.stale(N.) \
+           "$1"/playthrough_*.ogmap(N.) "$1"/playthrough_*.ogmap.damaged(N.); do print -- "${f:t}"; done
   [[ -d "$1/Saves" ]] && print -- "Saves"
   [[ -f "$1/Gothic.ini" ]] && print -- "Gothic.ini"
   return 0

@@ -43,6 +43,7 @@ class MapPins final {
     bool     setLabel(std::string_view world, size_t index, std::string_view label);
     auto     pins(std::string_view world) const -> const std::vector<Pin>&;
     size_t   count(std::string_view world) const { return pins(world).size(); }
+    size_t   total() const; // pins of all worlds
     bool     isFull(std::string_view world) const { return count(world) >= MaxPerWorld; }
     uint64_t revision() const { return rev; }
     void     clear();

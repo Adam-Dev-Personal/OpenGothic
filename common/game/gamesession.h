@@ -12,6 +12,10 @@
 #include "mappins.h"
 #include "mapzones.h"
 #include "mapchests.h"
+#include "maphints.h"
+#include "mapopeneditems.h"
+#include "mapstorage.h"
+#include "mapwaypoint.h"
 
 class World;
 class WorldView;
@@ -29,10 +33,14 @@ class GameSession final {
     GameSession()=delete;
     GameSession(const GameSession&)=delete;
     GameSession(std::string file);
-    GameSession(Serialize&  fin);
+    // slot: the save file being loaded, for its map sidecar and playthrough file (D-024); empty: none
+    GameSession(Serialize&  fin, std::string_view slot = {});
     ~GameSession();
 
     void         save(Serialize& fout, std::string_view name, const Tempest::Pixmap &screen);
+    // Atomic save into a slot (D-024): the save game goes to <slot>.tmp, the map sidecar and the playthrough file
+    // are written, then the temp file replaces the slot. If anything fails before that, the old slot stays.
+    void         saveSlot(std::string_view slot, std::string_view name, const Tempest::Pixmap& screen);
     void         setupSettings();
 
     void         setWorld(std::unique_ptr<World> &&w);
@@ -102,6 +110,24 @@ class GameSession final {
     MapChests&       mapChests() { return chests; }
     const MapChests& mapChests() const { return chests; }
 
+    // L15 stores (D-024): the waypoint is shared by the saves of a playthrough, the others are per save
+    MapWaypoint&          mapWaypoint() { return waypoint; }
+    const MapWaypoint&    mapWaypoint() const { return waypoint; }
+    MapOpenedItems&       mapOpenedItems() { return openedItems; }
+    const MapOpenedItems& mapOpenedItems() const { return openedItems; }
+    MapHints&             mapHints() { return hints; }
+    const MapHints&       mapHints() const { return hints; }
+
+    // where the map data of this session came from (debug interface, D-024)
+    struct MapStorageStatus {
+      std::string sidecar;     // MapStorage::stateId, or "new" for a new game
+      std::string playthrough; // playthrough id
+      std::string pinSource;   // MapStorage::pinSourceId
+      std::string seedSlot;    // legacy seed: the save the pins came from
+      uint32_t    revision = 0;
+      };
+    const MapStorageStatus& mapStorageStatus() const { return mapStatus; }
+
   private:
     struct ChWorld {
       std::string zen, wp;
@@ -131,6 +157,8 @@ class GameSession final {
     auto         implChangeWorld(std::unique_ptr<GameSession> &&game, std::string_view world, std::string_view wayPoint) -> std::unique_ptr<GameSession>;
     auto         findStorage(std::string_view name) -> const WorldStateStorage&;
     void         updateQuestNpcs(const std::vector<MapNpcMarker>& markers);
+    void         applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave);
+    void         flushMapShared();
 
     Tempest::SoundDevice           sound;
 
@@ -148,7 +176,14 @@ class GameSession final {
     MapZones                       zones;
     MapNpcs                        npcs;
     MapChests                      chests;
+    MapWaypoint                      waypoint;
+    MapOpenedItems                   openedItems;
+    MapHints                         hints;
     QuestNpcCache                  questNpcs;
+    MapStorage::Playthrough          mapPlaythrough;
+    std::vector<MapSidecar::Section> mapSidecarKeep;
+    uint64_t                         mapPinsRev = 0, mapWaypointRev = 0;
+    MapStorageStatus                 mapStatus;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;

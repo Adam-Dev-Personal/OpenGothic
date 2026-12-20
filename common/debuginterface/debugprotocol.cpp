@@ -416,8 +416,17 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
     return true;
     }
   if(id == "remove_map_pin") {
-    return !unknownKeys(doc, {"index"}, what, error) &&
-           intArg(doc, {"index"}, out.index, 0, int(MapPins::MaxPerWorld) - 1, true, what, error);
+    if(unknownKeys(doc, {"index", "all"}, what, error))
+      return false;
+    if(auto v = member(doc, {"all"})) {
+      if(!v->IsBool() || !v->GetBool() || member(doc, {"index"}) != nullptr) {
+        error = what + ": parameter \"all\" must be true and comes without \"index\"";
+        return false;
+        }
+      out.all = true;
+      return true;
+      }
+    return intArg(doc, {"index"}, out.index, 0, int(MapPins::MaxPerWorld) - 1, true, what, error);
     }
   if(id == "map_click") {
     if(unknownKeys(doc, {"u", "v", "button"}, what, error))

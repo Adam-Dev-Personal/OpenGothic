@@ -16,6 +16,7 @@
 #include "debuginterface/debugmanifest.h"
 #include "debuginterface/debugprotocol.h"
 #include "debuginterface/wscodec.h"
+#include "mapstoragetests.h"
 #include "game/mapnpcs.h"
 #include "game/mapquestnpcs.h"
 #include "game/mappins.h"
@@ -387,6 +388,8 @@ static void testActions() {
   CHECK(!ac("add_map_pin", R"({"x":0,"z":0,"type":"note","colour":"red"})") && err.find("colour") != std::string::npos);
   CHECK(ac("remove_map_pin", R"({"index":3})") && act.index == 3);
   CHECK(!ac("remove_map_pin", R"({"index":200})") && !ac("remove_map_pin", "{}"));
+  CHECK(ac("remove_map_pin", R"({"all":true})") && act.all);
+  CHECK(!ac("remove_map_pin", R"({"all":false})") && !ac("remove_map_pin", R"({"all":true,"index":1})"));
   CHECK(ac("map_click", R"({"u":0.5,"v":0.25})") && act.u == 0.5f && act.v == 0.25f && act.button == 1);
   CHECK(ac("map_click", R"({"u":0,"v":1,"button":"right"})") && act.button == 2);
   CHECK(ac("map_click", R"({"u":1.2,"v":-0.1,"button":"none"})") && act.button == 0);
@@ -1333,6 +1336,7 @@ int main() {
   testMapNpcs();
   testMapQuestNpcs();
   testMapChests();
+  failures += runMapStorageTests();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

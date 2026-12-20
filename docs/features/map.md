@@ -65,7 +65,7 @@ Details on this page may change while the feature is built; the page is updated 
 - Pins are small on the whole map and grow as you zoom in (up to a little larger than before T14 at 4x), so they do not cover the map when you see all of it. *(T14)*
 - Pins are drawn above the fog and below your arrow. They show in the map view (M) and in map items of the same world, for example the Khorinis map from the cartographer, always at the same place in the world.
 - Each world (Khorinis, the Valley of Mines, Jharkendar) has its own pins, up to 200 per world. With 200 pins a click places nothing; delete a pin first.
-- Pins are stored in the save game, so each save has its own pins. Saves made before this feature have none.
+- Pins belong to your playthrough, not to a single save: every save of the same game shows the same pins, and a pin you set or delete is kept at once, even if you load an older save afterwards without saving. See [Saves and pins](#saves-and-pins).
 
 ### Phase 3: automatic markers
 
@@ -84,6 +84,19 @@ Details on this page may change while the feature is built; the page is updated 
   - Only running quests count: notes in the log and finished, failed or obsolete quests do not. When a quest is done, its ring goes away.
   - Point at a ringed marker: the tooltip shows the name and, after a dash, the quest.
   - Ringed markers are drawn above the other people markers.
+
+## Saves and pins
+
+*(L15-T2, OpenGothic fork 1.0.6)*
+
+- **Pins are shared by the saves of a playthrough.** Load any save of the same game and you see the same pins. Loading an older save never takes your pins away, and a pin you set is kept even if you quit without saving.
+- A **New Game** starts with no pins; its pins are separate from your other playthroughs.
+- **Saves from before 1.0.6** count as one playthrough. The first time you load one, the game takes the pins of your most-played old save (the one with the longest play time that has pins). Nothing on disk changes until you set a pin or save.
+- Everything else on the map stays with the save: fog, discovered zones, people you have met, chests, map items you have opened and hints you have unlocked. Loading an older save shows the map as it was then.
+- **Safer saves:** a save is written to a temporary file first and only then replaces the old one. If the game crashes or the disk is full while saving, the previous save in that slot stays intact.
+- The map data sits next to the saves: `save_slot_<n>.ogmap` per save and `playthrough_<id>.ogmap` for the pins. Keep them together with the `.sav` files when you copy saves. The installer backs them up with the saves.
+
+**Going back to 1.0.5 (rollback):** 1.0.5 still loads every save made with 1.0.6 and still shows your pins, fog, zones, people and chests. It ignores the `.ogmap` files, so while you play 1.0.5 you do not see the waypoint, opened map items or unlocked hints, and pins you change there count for that save only. Back on 1.0.6, the files are used again: the waypoint, map items and hints come back for the saves that had them, and pin changes made in 1.0.5 are taken over when you load a save that 1.0.5 wrote over a 1.0.6 save of the same game. A save 1.0.5 wrote into an empty slot counts as a save from before 1.0.6 (see above).
 
 ## Controls
 
@@ -125,6 +138,8 @@ None yet.
 - With a map item, M may do nothing in situations where the hero cannot use items (for example while swimming), as in the original game.
 - Gothic I: unchanged; M only opens the world map item, as before. Pins work only on maps that show your position, so Gothic I and worlds without a map get no pins.
 - Saves with pins can still be loaded by OpenGothic builds without this feature; those builds ignore the pins, and saving there drops them.
+- Gothic saves do not record which hero they belong to, so all saves made before 1.0.6 share one set of pins, even if they come from different games. Start a New Game in 1.0.6 to get a separate set.
+- Pins you delete are deleted for every save of the playthrough; loading an older save does not bring them back.
 - At most 200 pins per world.
 - Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
 - Holding Backspace does not repeat; press it once per character.
@@ -138,4 +153,4 @@ None yet.
 - Saves with NPC tags can still be loaded by OpenGothic builds without this feature; those builds ignore the tags, and saving there drops them.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves).
