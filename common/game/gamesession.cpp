@@ -1,4 +1,5 @@
 #include "gamesession.h"
+#include "mapquestnpcs.h"
 #include "savegameheader.h"
 
 #include <Tempest/Log>
@@ -455,7 +456,55 @@ auto GameSession::mapNpcMarkers() -> std::vector<MapNpcMarker> {
       m.shown = !npc->isDead();
       }
     }
+  // quest NPCs (T17, D-023): the quest log is scanned only when the cache key changes; positions stay live
+  updateQuestNpcs(ret);
+  for(size_t i = 0; i < ret.size() && i < questNpcs.topic.size(); ++i)
+    if(ret[i].shown && !questNpcs.topic[i].empty()) {
+      ret[i].quest      = true;
+      ret[i].questTopic = questNpcs.topic[i];
+      }
   return ret;
+  }
+
+void GameSession::updateQuestNpcs(const std::vector<MapNpcMarker>& markers) {
+  const QuestLog& log = vm->questLog();
+  auto&           c   = questNpcs;
+  if(c.valid && c.world == wrld.get() && c.worldName == wrld->name() && c.npcCount == wrld->npcCount() &&
+     c.questRev == log.revision() && c.tagRev == npcs.revision())
+    return;
+  c.world     = wrld.get();
+  c.worldName = wrld->name();
+  c.npcCount  = wrld->npcCount();
+  c.questRev  = log.revision();
+  c.tagRev    = npcs.revision();
+  c.valid     = true;
+  c.topic.assign(markers.size(), std::string());
+
+  // display name -> NPCs of the world with it: a name several NPCs share is not matched
+  std::unordered_map<std::string_view, size_t> names;
+  for(uint32_t i = 0; i < wrld->npcCount(); ++i) {
+    auto npc = wrld->npcById(i);
+    if(npc != nullptr && !npc->isPlayer())
+      ++names[npc->displayName()];
+    }
+  for(size_t i = 0; i < markers.size(); ++i) {
+    if(markers[i].npc == nullptr)
+      continue;
+    const std::string_view name = markers[i].npc->displayName();
+    if(!MapQuestNpcs::isMatchableName(name, names[name]))
+      continue;
+    // the first running mission whose title or one of its entries names the NPC; notes and closed quests not
+    for(size_t q = 0; q < log.questCount() && c.topic[i].empty(); ++q) {
+      auto& quest = log.quest(q);
+      if(quest.section != QuestLog::Mission || quest.status != QuestLog::Status::Running)
+        continue;
+      bool hit = MapQuestNpcs::containsName(quest.name, name);
+      for(size_t e = 0; !hit && e < quest.entry.size(); ++e)
+        hit = MapQuestNpcs::containsName(quest.entry[e], name);
+      if(hit)
+        c.topic[i] = quest.name;
+      }
+    }
   }
 
 void GameSession::setTimeMultiplyer(float t) {

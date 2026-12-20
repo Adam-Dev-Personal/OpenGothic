@@ -89,6 +89,8 @@ class GameSession final {
       const MapNpcs::Tag* tag   = nullptr;
       Npc*                npc   = nullptr; // first NPC of the current world with that instance, null if none
       bool                shown = false;   // npc is set and alive
+      bool                quest = false;   // shown, and its name is in an open quest (T17, D-023)
+      std::string         questTopic;      // the first such quest, cp1252
       };
     MapNpcs&       mapNpcs() { return npcs; }
     const MapNpcs& mapNpcs() const { return npcs; }
@@ -105,6 +107,16 @@ class GameSession final {
       std::string zen, wp;
       };
 
+    // quest NPCs (T17, D-023): the quest topic per tag of the current world, valid while the key matches
+    struct QuestNpcCache {
+      const World*             world = nullptr;
+      std::string              worldName;
+      uint32_t                 npcCount = 0;
+      uint64_t                 questRev = 0, tagRev = 0;
+      bool                     valid = false;
+      std::vector<std::string> topic; // per tag index, empty = no open quest names the NPC
+      };
+
     struct HeroStorage {
       void                 save(Npc& npc);
       void                 putToWorld(World &owner, std::string_view wayPoint) const;
@@ -118,6 +130,7 @@ class GameSession final {
     void         initScripts(bool firstTime);
     auto         implChangeWorld(std::unique_ptr<GameSession> &&game, std::string_view world, std::string_view wayPoint) -> std::unique_ptr<GameSession>;
     auto         findStorage(std::string_view name) -> const WorldStateStorage&;
+    void         updateQuestNpcs(const std::vector<MapNpcMarker>& markers);
 
     Tempest::SoundDevice           sound;
 
@@ -135,6 +148,7 @@ class GameSession final {
     MapZones                       zones;
     MapNpcs                        npcs;
     MapChests                      chests;
+    QuestNpcCache                  questNpcs;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;

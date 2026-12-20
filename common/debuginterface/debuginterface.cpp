@@ -1409,14 +1409,18 @@ auto DebugInterface::buildData() -> std::string {
   key(w, "mapNpcs");
   if(world != nullptr && g.gameSession() != nullptr) {
     const auto markers = g.gameSession()->mapNpcMarkers();
-    size_t     shown   = 0;
-    for(auto& m : markers)
+    size_t     shown = 0, quest = 0;
+    for(auto& m : markers) {
       shown += m.shown ? 1 : 0;
+      quest += m.quest ? 1 : 0;
+      }
     w.StartObject();
     key(w, "count");
     w.Uint64(markers.size());
     key(w, "shown");
     w.Uint64(shown);
+    key(w, "quest");
+    w.Uint64(quest);
     key(w, "tags");
     w.StartArray();
     for(auto& m : markers) {
@@ -1444,6 +1448,13 @@ auto DebugInterface::buildData() -> std::string {
         w.Null();
       key(w, "shown");
       w.Bool(m.shown);
+      key(w, "quest");
+      w.Bool(m.quest);
+      key(w, "questTopic");
+      if(m.quest)
+        str(w, m.questTopic);
+      else
+        w.Null();
       w.EndObject();
       }
     w.EndArray();

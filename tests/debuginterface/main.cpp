@@ -17,6 +17,7 @@
 #include "debuginterface/debugprotocol.h"
 #include "debuginterface/wscodec.h"
 #include "game/mapnpcs.h"
+#include "game/mapquestnpcs.h"
 #include "game/mappins.h"
 #include "game/mapchests.h"
 #include "game/mapzones.h"
@@ -555,6 +556,8 @@ static void testManifest() {
   CHECK(npcTag.HasMember("instance") && npcTag.HasMember("kind") && npcTag.HasMember("world") &&
         npcTag.HasMember("x") && npcTag.HasMember("z") && npcTag.HasMember("shown"));
   CHECK(npcTag["kind"]["enum"].Size() == size_t(MapNpcs::Kind::Count));
+  CHECK(mapNpcs["properties"].HasMember("quest") && npcTag.HasMember("quest") && npcTag.HasMember("questTopic"));
+  CHECK(isStr(npcTag["quest"]["type"], "boolean") && npcTag["questTopic"]["type"].IsArray());
   auto& mapChests = m["dataSchema"]["properties"]["mapChests"];
   CHECK(mapChests.IsObject() && mapChests["properties"].HasMember("count") &&
         mapChests["properties"].HasMember("total") && mapChests["properties"].HasMember("chests"));
@@ -1161,6 +1164,76 @@ static void testMapNpcs() {
   CHECK(full.count("newworld.zen") == 0 && full.count("oldworld.zen") == 0);
   }
 
+// T17: quest NPCs on the map (D-023), names in quest texts; cp1252 bytes as in the game data
+static void testMapQuestNpcs() {
+  using namespace MapQuestNpcs;
+
+  // whole words, case-insensitive
+  CHECK(containsName("Hakon will mehr Geld.", "Hakon"));
+  CHECK(containsName("Ich soll mit hakon reden", "Hakon"));
+  CHECK(containsName("TALK TO LARES", "Lares"));
+  CHECK(containsName("Lares", "Lares"));
+  CHECK(!containsName("Laresto is far away", "Lares"));
+  CHECK(!containsName("Talk to Ylares", "Lares"));
+  CHECK(!containsName("Hakons Laden", "Hakon"));
+
+  // punctuation, digits and line breaks are boundaries; an English possessive still names the NPC
+  CHECK(containsName("Hakon, der H\xE4ndler", "Hakon"));
+  CHECK(containsName("(Hakon)", "Hakon"));
+  CHECK(containsName("Vatras' tablets", "Vatras"));
+  CHECK(containsName("Bring it to Vatras's temple", "Vatras"));
+  CHECK(containsName("2Hakon3", "Hakon"));
+  CHECK(containsName("first line\nHakon", "Hakon"));
+
+  // cp1252 umlauts and sharp s are letters and fold
+  CHECK(containsName("Ich soll J\xF6rgen finden.", "J\xF6rgen"));
+  CHECK(containsName("J\xD6RGEN wartet", "J\xF6rgen"));
+  CHECK(!containsName("J\xF6rgens Boot", "J\xF6rgen"));
+  CHECK(!containsName("\xC4hakon", "Hakon"));
+  CHECK(!containsName("Hakon\xFC", "Hakon"));
+  CHECK(containsName("Wo ist Gro\xDF?", "Gro\xDF"));
+  CHECK(!containsName("Gro\337e Freude", "Gro\xDF"));
+
+  // multi-word names match as a sequence, single words alone do not
+  CHECK(containsName("Ich soll zu Lord Hagen gehen.", "Lord Hagen"));
+  CHECK(containsName("LORD  HAGEN", "Lord Hagen"));
+  CHECK(containsName("Lord\nHagen", "Lord Hagen"));
+  CHECK(!containsName("Hagen ist ein Lord.", "Lord Hagen"));
+  CHECK(!containsName("Lord Andre and Hagen", "Lord Hagen"));
+  CHECK(!containsName("Ich soll zu Lord", "Lord Hagen"));
+  CHECK(containsName("Lord Andre, Lord Hagen", "Lord Hagen"));
+
+  // empty strings
+  CHECK(!containsName("", "Hakon"));
+  CHECK(!containsName("Hakon", ""));
+  CHECK(!containsName("", ""));
+  CHECK(!containsName("Hakon", "..."));
+
+  // minimum length
+  CHECK(!isMatchableName("Ole", 1) && !matches("Ole is here", "Ole", 1));
+  CHECK(isMatchableName("Lee's", 1) && isMatchableName("Lord Hagen", 1));
+  CHECK(isMatchableName("Hakon", 1) && isMatchableName("Hakon", 0));
+  CHECK(!isMatchableName("", 1));
+
+  // stop list, German and English, case-insensitive
+  static constexpr std::string_view generic[] = {
+      "Bauer",      "S\xF6ldner", "Wache",   "J\xE4ger", "Sch\xFCrfer", "Novize",   "Wirt",
+      "H\xE4ndler", "B\xFCrger",  "Magier",  "Paladin",  "Schatten",    "Knecht",   "Lehrling",
+      "Arbeiter",   "Sklave",     "Gardist", "Diener",   "Bandit",      "Pirat",    "W\344chter",
+      "Farmer",     "Mercenary",  "Guard",   "Pirate",   "Hunter",      "Digger",   "Novice",
+      "Trader",     "Citizen",    "Mage",    "Shadow",   "City Guard",  "Fire Mage"};
+  for(auto g : generic)
+    CHECK(isGenericName(g) && !isMatchableName(g, 1));
+  CHECK(isGenericName("WACHE") && isGenericName("s\xD6ldner") && isGenericName("guard"));
+  CHECK(!isGenericName("Hakon") && !isGenericName("Wachen") && !isGenericName("Guardian"));
+  CHECK(!matches("Talk to the guard", "Guard", 1));
+
+  // names several NPCs of the world share
+  CHECK(!isMatchableName("Hakon", 2) && !matches("Hakon will mehr Geld.", "Hakon", 2));
+  CHECK(matches("Hakon will mehr Geld.", "Hakon", 1));
+  CHECK(!matches("Laresto", "Lares", 1));
+  }
+
 // T18: chests the hero touched (D-022)
 static void testMapChests() {
   // visibility: locked or holding items
@@ -1258,6 +1331,7 @@ int main() {
   testMapPins();
   testMapZones();
   testMapNpcs();
+  testMapQuestNpcs();
   testMapChests();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
