@@ -1406,6 +1406,53 @@ auto DebugInterface::buildData() -> std::string {
     w.Null();
     }
 
+  key(w, "mapNpcs");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    const auto markers = g.gameSession()->mapNpcMarkers();
+    size_t     shown   = 0;
+    for(auto& m : markers)
+      shown += m.shown ? 1 : 0;
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(markers.size());
+    key(w, "shown");
+    w.Uint64(shown);
+    key(w, "tags");
+    w.StartArray();
+    for(auto& m : markers) {
+      w.StartObject();
+      key(w, "instance");
+      str(w, m.tag->instance);
+      key(w, "kind");
+      str(w, MapNpcs::kindId(m.tag->kind));
+      key(w, "world");
+      str(w, MapNpcs::key(world->name()));
+      key(w, "name");
+      if(m.npc != nullptr)
+        str(w, m.npc->displayName());
+      else
+        w.Null();
+      key(w, "x");
+      if(m.npc != nullptr)
+        w.Int(int(std::lround(m.npc->position().x)));
+      else
+        w.Null();
+      key(w, "z");
+      if(m.npc != nullptr)
+        w.Int(int(std::lround(m.npc->position().z)));
+      else
+        w.Null();
+      key(w, "shown");
+      w.Bool(m.shown);
+      w.EndObject();
+      }
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
   key(w, "mapChests");
   if(world != nullptr && g.gameSession() != nullptr) {
     const auto list  = Interactive::mapChests(*world);

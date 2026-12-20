@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cassert>
 
+#include "game/gamesession.h"
 #include "utils/gthfont.h"
 #include "utils/string_frm.h"
 #include "world/objects/npc.h"
@@ -278,6 +279,8 @@ bool DialogMenu::hasContent() const {
 
 bool DialogMenu::onStart(Npc &p, Npc &ot) {
   choice         = ot.dialogChoices(p,except,state==State::PreStart);
+  if(auto game = Gothic::inst().gameSession())
+    game->tagTalkedNpc(p, ot, choice); // map NPC tags (T16)
   state          = State::Active;
   depth          = 0;
   curentIsPl     = true;

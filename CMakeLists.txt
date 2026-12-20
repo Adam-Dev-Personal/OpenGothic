@@ -266,6 +266,7 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
     common/debuginterface/wscodec.cpp
     common/debuginterface/debugprotocol.cpp
     common/debuginterface/debugmanifest.cpp
+    common/game/mapnpcs.cpp
     common/game/mappins.cpp
     common/game/mapchests.cpp
     common/game/mapzones.cpp

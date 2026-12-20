@@ -4,6 +4,7 @@
 #include <Tempest/Texture2d>
 #include <Tempest/Timer>
 
+#include "game/mapnpcs.h"
 #include "game/mappins.h"
 #include "game/mapchests.h"
 #include "game/mapzones.h"
@@ -151,6 +152,23 @@ class DocumentMenu : public Tempest::Widget {
                        const Tempest::Texture2d& back);
     void drawZones    (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
 
+    // map NPC tags (T16, D-021): tagged NPCs of the pin world at their live position, with the pin condition
+    struct NpcMarker {
+      std::string_view instance; // MapNpcs::Tag::instance
+      std::string_view name;     // Npc::displayName()
+      MapNpcs::Kind    kind = MapNpcs::Kind::Friendly;
+      float            x = 0, z = 0;
+      };
+    bool  hasNpcs() const;
+    auto  npcMarkers() const -> std::vector<NpcMarker>;
+    bool  npcScreenPos(const MapView::RectF& viewR, const Tempest::Rect& page, const NpcMarker& m,
+                       Tempest::PointF& out) const;
+    int   npcAt(const Tempest::Point& pos, const std::vector<NpcMarker>& list) const;
+    float npcRadius() const;
+    void  npcHover(const Tempest::Point& pos, bool enabled);
+    void  drawNpcs(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+    void  drawNpcIcon(Tempest::Painter& p, float cx, float cy, float r, MapNpcs::Kind kind, bool highlight) const;
+
     // chests (T18): touched chests of the pin world that are still locked or hold items, state read live
     bool hasChests() const;
     void syncChests();
@@ -208,5 +226,7 @@ class DocumentMenu : public Tempest::Widget {
     int hoverZone      = -1; // index into MapZones::all(), a discovered zone of pinWorld
     int hoverPlaceZone = -1; // place under the pointer: zone index and place index
     int hoverPlace     = -1;
+
+    std::string hoverNpc; // instance name of the NPC marker under the pointer (T16), empty if none
   };
 

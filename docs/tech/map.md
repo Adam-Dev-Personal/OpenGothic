@@ -9,6 +9,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T2c: own map pins with icons and labels | done (this page) |
 | T14: zoom and pan, zoom-scaled pins, fog masked by the map texture | done ([this page](#zoom-and-pan-t14)) |
 | T15: zones (discovered areas, outlines, hover highlight, notable places) | done ([this page](#zones-t15)) |
+| T16: NPC tags (talked-to and targeted NPCs, trader and trainer icons), zone-name halo | done ([this page](#npc-tags-t16)) |
 
 ## Map key flow
 
@@ -275,6 +276,63 @@ Zones show on the same documents as pins (`hasZones()`: `pinWorld` set, so the m
 ### Debug interface
 
 `data.mapZones` = `{count, total, discovered: [id]}` for the current world (null without a world or session); `map_click` results carry `zone` (the hovered zone id or null). See [debug-interface.md](debug-interface.md).
+
+## NPC tags (T16)
+
+NPCs the hero has met are tagged on the map at their live position: friendly NPCs after a dialog, enemies after targeting them; traders and trainers get their own icons. Zone names get a light halo. Decision: [D-021](decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus).
+
+### Store (`MapNpcs`)
+
+[`common/game/mapnpcs.h`](../../common/game/mapnpcs.h), owned by `GameSession` (`mapNpcs()`), no Tempest or game code, unit-tested:
+
+- Per world (lower case, as `MapPins::key()`) an ordered list of `{instance, kind}`: the NPC's script instance name in upper case (letters, digits, `_`, 1 to 64 characters, e.g. `VLK_407_HAKON`) and a kind `enemy`, `friendly`, `trader`, `trainer` or `trader_trainer`.
+- `tag(world, instance, kind)` adds a tag or upgrades one: `merge()` never lowers a kind (enemy < friendly < trader, trainer < trader_trainer), and a trader seen as trainer (or the other way round) becomes `trader_trainer`, drawn with both icons. A talked-to enemy becomes friendly; a friendly NPC that later turns hostile stays friendly. At most `MaxPerWorld` = 1024 names per world; existing tags can still be upgraded in a full world. `revision()` changes with every change.
+- `classify(DialogFacts{hostile, trade, teach})`: trade and teach win (both = `trader_trainer`), otherwise hostile NPCs are enemies and the rest friendly. `isTeachInfo()` is the teacher heuristic below.
+- The store holds names only. `GameSession::mapNpcMarkers()` resolves the tags of the current world to NPCs: the instance symbol of each tag (`GameScript::findSymbolIndex`) and one pass over the world's NPCs; per tag the first living NPC with that instance (a dead one only if none lives).
+
+### Hooks
+
+| Event | Where | Rule |
+| --- | --- | --- |
+| Talked | `DialogMenu::onStart()` -> `GameSession::tagTalkedNpc(player, npc, choices)` | every time the choice list of a dialog is built (dialog start, and back at the top after an info), only for the hero with another NPC (no mobsi or self dialogs). Facts from the offered choices: `DlgChoice::isTrade` (`C_Info.trade`), `isTeachInfo()` on each choice's info instance name, `Npc::isEnemy(hero)`. |
+| Targeted | `PlayerControl::tickFocus()` -> `GameSession::tagFocusedNpc(npc)` | when the focus moves to another NPC (the name shown over its head): alive, human (`Npc::isHuman()`: guild below the human separator) and hostile (`Npc::isEnemy(hero)`: `GameScript::personAttitude` is `ATT_HOSTILE`, the NPC's own attitude or else the guild attitude). |
+
+Neither hook changes gameplay: they read the choice list and the focus that the game computes anyway. **Enemy** has no extra definition in the focus display (the name is drawn for every focused NPC), so the hooks use the engine's own `isEnemy()`. Monsters and orcs are not tagged as enemies: they share their instance (every wolf is `Wolf`), so a tag by instance name would mark all of them.
+
+**Teacher heuristic** (`MapNpcs::isTeachInfo()`): the engine has no teach flag (only `C_Info.trade`). An offered info counts as teaching when its instance name contains `TEACH`, `LEARN`, `LERN`, `LEHREN`, `BEIBRINGEN` or `TRAIN` (case-insensitive). Checked against Gothic II NotR's `GOTHIC.DAT` (4034 infos, 153 match): it finds the teachers' `DIA_<npc>_TEACH...`, `..._LEARN`, `..._LERNEN`, `..._TRAIN` infos, and also their offer steps (`WANNALEARN`, `CANTEACH`, `PRETEACH...`, `ASKTEACHER`), so a teacher is tagged when the teaching is first offered. Limits: an NPC whose info only talks about learning elsewhere is tagged as trainer (in NotR: `DIA_Kardif_Lernen`, the innkeeper who sells hints about teachers); `..._LEHRLING` (apprentice) infos are not teaching; mods with other naming find fewer teachers. The choice text is not used: it is localised (the dev game data is English) and questions such as "Who can teach me something here?" are asked of NPCs who teach nothing. Infos are checked only while offered (their condition holds), so a teacher who teaches only after a quest is tagged once the teaching info shows up.
+
+### Save entry `game/mapnpcs`
+
+Written at the end of `GameSession::save()`, right after `game/mapzones`:
+
+| Field | Type |
+| --- | --- |
+| world count | `uint32` |
+| per world: name | `std::string` |
+| per world: tag count | `uint32` |
+| per world, per tag: instance | `std::string` (upper case) |
+| per world, per tag: kind | `uint8` (0 enemy, 1 friendly, 2 trader, 3 trainer, 4 trader_trainer) |
+
+Read only `if(fin.setEntry("game/mapnpcs"))`: older saves load with no tags. A truncated entry keeps the tags read so far and logs `mapnpcs: ...`. Unknown kinds load as friendly, invalid names are dropped, duplicates merged, at most 1024 per world. `Serialize::Version` is unchanged (55); older builds ignore the entry.
+
+### View (`DocumentMenu`)
+
+Tags show on the same documents as pins and zones (`hasNpcs()`: `pinWorld` set and equal to the current world, so the map view and map items of the hero's world), through `MapProjection` and `MapView` like pins:
+
+- **Dead or removed NPCs:** a tag is drawn only while its NPC is in the current world and alive (`MapNpcMarker::shown`). Dead NPCs, NPCs removed from the world and NPCs of other worlds are hidden; their tags stay in the store, so a marker comes back if the NPC does (for example an NPC that a script inserts again).
+- **Position:** the NPC's live `position()` x/z every frame, so markers follow the NPCs' routines; off the page (for example NPCs parked outside the map) they are not drawn.
+- **Fog:** as pins, markers are drawn above the fog and are not hidden by it (the hero has met the NPC).
+- **Icons** (`drawNpcIcon()`, radius `npcRadius()` = 6 px × UI scale × `MapView::pinScale(zoom)`, flat shapes with a dark outline, the painter's winding as `fillCircle()`): enemy = red diamond; friendly = small green dot; trader = green disc with a gold coin; trainer = green disc with a blue book; trader and trainer = green disc with coin and book side by side. Drawn after the zones and the chests ([T18](#chests-t18)) and before the pins (own pins stay on top), enemies first and traders and trainers last.
+- **Hover:** `npcHover()` (from `pinHover()`, where no pin and no picker cell is under the pointer) keeps the instance name of the nearest marker within its radius plus 4 px (`hoverNpc`); the marker gets the light highlight ring and the tooltip shows the NPC's display name, with "(Feind)", "(Händler)", "(Lehrer)" or "(Händler, Lehrer)". Places are not hovered under a marker.
+- Separate parts for later layers (T17 quest highlights): the kind (store), the marker list (`npcMarkers()`) and the drawing (`drawNpcIcon(..., highlight)`) are independent, so another highlighted state can be added without changing the save format.
+
+### Zone-name halo
+
+The zone names (T15) are drawn over a light halo: per name two soft capsules (warm white, 25 % and 45 % alpha, grown by 3.6 and 2 px × UI scale × `labelScale(zoom)`) under the text, all halos before all names. The book font's glyphs are dark in the texture and the painter only multiplies the brush colour, so a light-tinted copy of the text (the usual outline) is not possible; the capsule is the nearest equivalent and costs two convex polygons per name.
+
+### Debug interface
+
+`data.mapNpcs` = `{count, shown, tags: [{instance, kind, world, name, x, z, shown}]}` for the current world ([debug-interface.md](debug-interface.md)); there is no action to tag NPCs.
 
 ## Chests (T18)
 

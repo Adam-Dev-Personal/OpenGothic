@@ -2,7 +2,7 @@
 
 ## Status
 
-**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, the map can be zoomed (T14) and shows the areas you have visited (T15):
+**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, the map can be zoomed (T14), shows the areas you have visited (T15) and the people you have met (T16):
 
 | Phase | Part | Status | Adds |
 | --- | --- | --- | --- |
@@ -12,7 +12,8 @@
 | 2 | T14 | done | zoom and drag the map; smaller pins that grow when zooming in; fog only on the parchment |
 | 2 | T15 | done | zones: areas you have visited are named on the map; pointing at one outlines it |
 | 2 | T18 | done | chests you have used stay marked while they are locked or not empty |
-| 3 | | planned | automatic trader, teacher and point-of-interest markers |
+| 3 | T16 | done | people you have met: tags for NPCs you talked to or targeted, with trader and teacher icons; zone names easier to read |
+| 3 | | planned | quest highlights (T17) |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
 
@@ -68,8 +69,17 @@ Details on this page may change while the feature is built; the page is updated 
 
 ### Phase 3: automatic markers
 
-- Traders, teachers and other points of interest are marked automatically.
-- Markers appear only when your hero owns the map item for that world.
+- **People you have met** are marked on the map *(T16)*:
+  - someone you have talked to: a small **green dot**;
+  - an enemy you have targeted (pointed at, so that the name shows over the head): a **red diamond**. This applies to hostile people (bandits, for example), not to monsters or orcs;
+  - a **trader** (someone who offered to trade in a dialog): a green disc with a **gold coin**;
+  - a **teacher** (someone who offered to teach you, or whom you could ask about it): a green disc with a **blue book**; someone who does both shows the coin and the book.
+- A marker only gets better: someone you talked to stays marked as friendly, a trader stays a trader. Talking to someone you first met as an enemy marks them as friendly.
+- Markers show where the person is **right now** and move with them over the day. Someone who has died, or who is not in this world, is not shown (the tag comes back if the person does).
+- Point at a marker to see the person's name, and whether they trade or teach.
+- Markers are drawn above the fog and the chests, below your own pins and your arrow, and grow a little when zooming in. They show in the map view (M) and in map items of the world you are in, and are saved with your game for each world; saves made before this feature have none.
+- Zone names have a light glow behind them, so they can be read on the fog and on dark parts of the map. *(T16)*
+- Quest highlights are planned.
 
 ## Controls
 
@@ -89,6 +99,7 @@ Details on this page may change while the feature is built; the page is updated 
 | Pointing at a pin | tooltip with type and label | 2 |
 | Pointing at a discovered zone | outline the zone, darken the rest of the map slightly | T15 |
 | Pointing at a place dot | tooltip with the place's name | T15 |
+| Pointing at a person's marker | tooltip with the name, and trader / teacher | T16 |
 | Delete or Backspace | delete the selected pin, or the pin under the pointer | 2 |
 | Typing, Return (icon bar open) | write the pin's label; Return keeps it | 2 |
 | Esc | while typing a label: discard the change; with the icon bar open: close the bar; otherwise close the map | 1, 2 |
@@ -118,5 +129,8 @@ None yet.
 - Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
 - Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly; neighbouring zones may overlap a little along their borders. Some areas belong to no zone. Zones end at the edge of the parchment. Zone and place names are German.
 - Saves with discovered zones can still be loaded by OpenGothic builds without this feature; those builds ignore the zones, and saving there drops them.
+- Teachers are recognised from how the game's dialogs are named, so a few people are marked as teachers who only tell you where to learn (in the original game: Kardif in the harbour tavern), and mods may show fewer teachers. Traders are recognised reliably.
+- Someone marked as friendly keeps the green marker even if they attack you later. People who look alike and share one name in the game's scripts get one marker.
+- Saves with NPC tags can still be loaded by OpenGothic builds without this feature; those builds ignore the tags, and saving there drops them.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live).
