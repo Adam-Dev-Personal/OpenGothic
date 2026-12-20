@@ -2,7 +2,7 @@
 
 ## Status
 
-**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, the map can be zoomed (T14), shows the areas you have visited (T15) and the people you have met (T16):
+**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, the map can be zoomed (T14), shows the areas you have visited (T15), the people you have met (T16) and which of them your running quests are about (T17):
 
 | Phase | Part | Status | Adds |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@
 | 2 | T15 | done | zones: areas you have visited are named on the map; pointing at one outlines it |
 | 2 | T18 | done | chests you have used stay marked while they are locked or not empty |
 | 3 | T16 | done | people you have met: tags for NPCs you talked to or targeted, with trader and teacher icons; zone names easier to read |
-| 3 | | planned | quest highlights (T17) |
+| 3 | T17 | done | quest people: people you have met who are named in a running quest get a gold ring |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
 
@@ -79,7 +79,11 @@ Details on this page may change while the feature is built; the page is updated 
 - Point at a marker to see the person's name, and whether they trade or teach.
 - Markers are drawn above the fog and the chests, below your own pins and your arrow, and grow a little when zooming in. They show in the map view (M) and in map items of the world you are in, and are saved with your game for each world; saves made before this feature have none.
 - Zone names have a light glow behind them, so they can be read on the fog and on dark parts of the map. *(T16)*
-- Quest highlights are planned.
+- **Quest people** get a **gold ring** around their marker *(T17)*: someone you have met whose name appears in one of your running quests (the quest title or one of its log entries). It happens by itself; you do nothing.
+  - Only people you have already met are highlighted, so the map gives nothing away about people you have not found yet.
+  - Only running quests count: notes in the log and finished, failed or obsolete quests do not. When a quest is done, its ring goes away.
+  - Point at a ringed marker: the tooltip shows the name and, after a dash, the quest.
+  - Ringed markers are drawn above the other people markers.
 
 ## Controls
 
@@ -132,5 +136,6 @@ None yet.
 - Teachers are recognised from how the game's dialogs are named, so a few people are marked as teachers who only tell you where to learn (in the original game: Kardif in the harbour tavern), and mods may show fewer teachers. Traders are recognised reliably.
 - Someone marked as friendly keeps the green marker even if they attack you later. People who look alike and share one name in the game's scripts get one marker.
 - Saves with NPC tags can still be loaded by OpenGothic builds without this feature; those builds ignore the tags, and saving there drops them.
+- Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live).

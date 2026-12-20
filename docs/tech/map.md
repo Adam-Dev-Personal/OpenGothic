@@ -1,6 +1,6 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live).
 
 | Part | Status |
 | --- | --- |
@@ -10,6 +10,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T14: zoom and pan, zoom-scaled pins, fog masked by the map texture | done ([this page](#zoom-and-pan-t14)) |
 | T15: zones (discovered areas, outlines, hover highlight, notable places) | done ([this page](#zones-t15)) |
 | T16: NPC tags (talked-to and targeted NPCs, trader and trainer icons), zone-name halo | done ([this page](#npc-tags-t16)) |
+| T17: quest NPCs (tagged NPCs named in running missions get a gold ring) | done ([this page](#quest-npcs-t17)) |
 
 ## Map key flow
 
@@ -324,7 +325,7 @@ Tags show on the same documents as pins and zones (`hasNpcs()`: `pinWorld` set a
 - **Fog:** as pins, markers are drawn above the fog and are not hidden by it (the hero has met the NPC).
 - **Icons** (`drawNpcIcon()`, radius `npcRadius()` = 6 px × UI scale × `MapView::pinScale(zoom)`, flat shapes with a dark outline, the painter's winding as `fillCircle()`): enemy = red diamond; friendly = small green dot; trader = green disc with a gold coin; trainer = green disc with a blue book; trader and trainer = green disc with coin and book side by side. Drawn after the zones and the chests ([T18](#chests-t18)) and before the pins (own pins stay on top), enemies first and traders and trainers last.
 - **Hover:** `npcHover()` (from `pinHover()`, where no pin and no picker cell is under the pointer) keeps the instance name of the nearest marker within its radius plus 4 px (`hoverNpc`); the marker gets the light highlight ring and the tooltip shows the NPC's display name, with "(Feind)", "(Händler)", "(Lehrer)" or "(Händler, Lehrer)". Places are not hovered under a marker.
-- Separate parts for later layers (T17 quest highlights): the kind (store), the marker list (`npcMarkers()`) and the drawing (`drawNpcIcon(..., highlight)`) are independent, so another highlighted state can be added without changing the save format.
+- Separate parts for later layers ([T17 quest highlights](#quest-npcs-t17)): the kind (store), the marker list (`npcMarkers()`) and the drawing (`drawNpcIcon(..., highlight)`) are independent, so another highlighted state can be added without changing the save format.
 
 ### Zone-name halo
 
@@ -332,7 +333,42 @@ The zone names (T15) are drawn over a light halo: per name two soft capsules (wa
 
 ### Debug interface
 
-`data.mapNpcs` = `{count, shown, tags: [{instance, kind, world, name, x, z, shown}]}` for the current world ([debug-interface.md](debug-interface.md)); there is no action to tag NPCs.
+`data.mapNpcs` = `{count, shown, quest, tags: [{instance, kind, world, name, x, z, shown, quest, questTopic}]}` for the current world (`quest`/`questTopic`: [T17](#quest-npcs-t17)) ([debug-interface.md](debug-interface.md)); there is no action to tag NPCs.
+
+## Quest NPCs (T17)
+
+Tagged NPCs whose name appears in a running mission of the quest log get a gold ring on both map views, found automatically. Decision: [D-023](decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live).
+
+### Candidates
+
+Only tags ([T16](#npc-tags-t16)) of the current world whose NPC is shown (in the world and alive): option A of D-023. NPCs the hero has not met never appear, the fog is untouched. Open quests are `QuestLog::Quest` with `section == Mission` and `status == Running`; notes and successful, failed or obsolete quests do not count. A quest names the NPC if its title (`name`) or one of its `entry` texts contains the NPC's `displayName()`; the marker's topic is the title of the first such quest in quest-log order.
+
+### Matching (`MapQuestNpcs`)
+
+[`common/game/mapquestnpcs.h`](../../common/game/mapquestnpcs.h), pure functions, no Tempest or game code, unit-tested (`testMapQuestNpcs`):
+
+- `containsName(text, name)`: whole-word, case-insensitive. Text and names are cp1252, as the game data. Letters are ASCII letters and `ä ö ü Ä Ö Ü ß` (bytes `E4 F6 FC C4 D6 DC DF`), folded by hand (no locale `tolower` on bytes above 127); any other byte is a word boundary (spaces, punctuation, digits, apostrophes, line breaks). "Lares" does not match "Laresto"; "Hakon, der Händler" and "Vatras' tablets" match. A multi-word name ("Lord Hagen") must appear as the same word sequence, with any non-letters between the words; its single words alone do not count.
+- `isMatchableName(name, count)`: names shorter than `MinName` (4) bytes, names on the stop list (`isGenericName()`), and names `count` > 1 NPCs of the world share are not matched.
+- **Stop list** (`genericNames` in the .cpp, folded cp1252, compared case-insensitively with the whole name): German Arbeiter, Bandit, Bauer, Bäuerin, Bettler, Buddler, Bürger(in), Dieb, Diener, Drachenjäger, Feuermagier, Fischer, Frau, Fremder, Gardist, Gast, Handwerker, Händler, Jäger, Junge, Kind, Knecht, Koch, Lehrling, Leibwächter, Magd, Magier, Mann, Matrose, Miliz, Milizsoldat, Novize, Paladin, Pirat, Ritter, Schatten, Schmied, Schmuggler, Schürfer, Schwarzmagier, Seemann, Sklave, Soldat, Söldner, Stadtwache, Templer, Torwache, Wache, Waldläufer, Wassermagier, Wächter, Wirt; English Apprentice, Beggar, Blacksmith, Bodyguard, Child, Citizen, City Guard, Cook, Craftsman, Digger, Dragon Hunter, Farmer, Farmhand, Fire Mage, Fisherman, Gate Guard, Girl, Guard, Guest, Hunter, Innkeeper, Knight, Laborer, Landlord, Mage, Magician, Mercenary, Merchant, Militia, Militiaman, Novice, Peasant, Pirate, Ranger, Sailor, Servant, Shadow, Slave, Smith, Smuggler, Soldier, Stranger, Templar, Thief, Trader, Warrior, Watchman, Water Mage, Woman, Worker. Ork, Orc and other names under 4 characters fail the length rule.
+- `matches(text, name, count)` = `isMatchableName && containsName`.
+
+### Cache (`GameSession`)
+
+`GameSession::mapNpcMarkers()` resolves the tags as before and then calls `updateQuestNpcs()`, which refills `QuestNpcCache` (one topic string per tag index, empty = none) only when its key changes: the world (pointer and name), `World::npcCount()` (NPCs inserted by scripts), `QuestLog::revision()` and `MapNpcs::revision()`. A refill does one pass over the world's NPCs (display name -> count, player excluded) for the uniqueness rule and then, per resolved tag with a matchable name, scans the open quests until one matches. Every other frame only copies the cached flag and topic onto the shown markers (`MapNpcMarker::quest`, `questTopic`); positions stay live. `QuestLog::revision()` is a counter bumped in `add`, `setStatus`, `addEntry` and `load`; it is not saved (no save-format change, `Serialize::Version` unchanged, nothing new in the save: the quest log is already saved).
+
+### View (`DocumentMenu`)
+
+`NpcMarker` carries `quest` and `questTopic` from `npcMarkers()`. Quest markers sort after all other NPC markers, so they are drawn on top. `drawNpcs()` draws, behind the icon, `drawQuestGlow()`: a soft gold disc (radius `r + o × 3.5`, `Color(1, 0.78, 0.15, 0.55)`) and a thin solid gold ring (outer radius `r + o × 2.2`, width `o`, `strokeCircle()`: quads with the winding of `fillCircle()`), with `o` the icon's outline width. The pale hover ring is drawn on top of it as before, so hover and quest stay distinguishable. The icons and kinds are unchanged. **Tooltip:** `Name (kind) - <quest topic>`.
+
+### Debug interface
+
+Each `data.mapNpcs.tags[]` entry has `quest` (bool) and `questTopic` (title of the first running mission naming the NPC, `null` if none); `data.mapNpcs.quest` counts them ([debug-interface.md](debug-interface.md)).
+
+### Limits
+
+- Quests that name the NPC only by a title, a nickname ("the innkeeper"), a German genitive ("Hakons Laden") or another spelling find nobody; an English possessive ("Hakon's", "Vatras'") does match.
+- Matching uses the language of the game data: quest texts and display names are both localised, so they agree, but the stop list only knows German and English.
+- A name several NPCs of the world share is never matched, also when the quest means one of them. A display name changed by a script after the last refill is matched on the next refill (quest log or tag change).
 
 ## Chests (T18)
 

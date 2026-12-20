@@ -39,10 +39,12 @@ class QuestLog final {
 
     size_t questCount() const { return quests.size(); }
     auto   quest(size_t i) const -> const Quest& { return quests[i]; }
-
+    // bumped on every change, for caches of derived data (quest NPCs on the map, T17); not saved
+    uint64_t revision() const { return rev; }
 
   private:
     Quest* find(std::string_view name);
 
     std::vector<Quest> quests;
+    uint64_t           rev = 0;
   };

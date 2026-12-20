@@ -1064,8 +1064,12 @@ void DocumentMenu::drawTooltip(Painter& p) {
     static const char* const suffix[] = {" (Feind)", "", " (H\xE4ndler)", " (Lehrer)", " (H\xE4ndler, Lehrer)"};
     static_assert(sizeof(suffix) / sizeof(suffix[0]) == size_t(MapNpcs::Kind::Count));
     for(auto& m : npcMarkers())
-      if(m.instance == hoverNpc)
+      if(m.instance == hoverNpc) {
         text = std::string(m.name) + suffix[size_t(m.kind)];
+        // quest NPCs (T17): the quest that names them
+        if(m.quest)
+          text += " - " + m.questTopic;
+        }
     if(text.empty())
       return;
     }
@@ -1427,10 +1431,12 @@ auto DocumentMenu::npcMarkers() const -> std::vector<NpcMarker> {
     if(!m.shown)
       continue;
     const auto pos = m.npc->position();
-    ret.push_back(NpcMarker{m.tag->instance, m.npc->displayName(), m.tag->kind, pos.x, pos.z});
+    ret.push_back(
+        NpcMarker{m.tag->instance, m.npc->displayName(), m.tag->kind, pos.x, pos.z, m.quest, std::move(m.questTopic)});
     }
-  // enemies first, traders and trainers last, so the more useful markers are drawn on top
-  std::stable_sort(ret.begin(), ret.end(), [](const NpcMarker& a, const NpcMarker& b) { return a.kind < b.kind; });
+  // enemies first, traders and trainers last, quest NPCs (T17) after all others, so the more useful markers are on top
+  auto order = [](const NpcMarker& a, const NpcMarker& b) { return a.quest != b.quest ? b.quest : a.kind < b.kind; };
+  std::stable_sort(ret.begin(), ret.end(), order);
   return ret;
   }
 
@@ -1483,6 +1489,24 @@ void DocumentMenu::npcHover(const Point& pos, bool enabled) {
   hoverNpc = std::move(hover);
   }
 
+// a ring between radius r - width and r; quads with the winding of fillCircle(): the painter drops the other one
+static void strokeCircle(Painter& p, float cx, float cy, float r, float width, const Color& cl) {
+  const float in = std::max(0.f, r - width);
+  auto        at = [cx, cy](float rad, float a) { return PointF(cx + rad * std::cos(a), cy + rad * std::sin(a)); };
+  for(size_t i = 0; i < 24; ++i) {
+    const float a0 = float(i) * 6.2831853f / 24.f, a1 = float(i + 1) * 6.2831853f / 24.f;
+    const PointF q[4] = {at(r, a0), at(r, a1), at(in, a1), at(in, a0)};
+    fillPolygon(p, q, 4, cl);
+    }
+  }
+
+// quest NPCs (T17, D-023): a soft gold glow with a thin gold ring behind the icon, unlike the pale hover ring
+static void drawQuestGlow(Painter& p, float cx, float cy, float r) {
+  const float o = std::max(1.f, r * 0.22f); // the outline width of drawNpcIcon()
+  fillCircle(p, cx, cy, r + o * 3.5f, Color(1.f, 0.78f, 0.15f, 0.55f));
+  strokeCircle(p, cx, cy, r + o * 2.2f, o, Color(1.f, 0.78f, 0.15f, 1.f));
+  }
+
 void DocumentMenu::drawNpcIcon(Painter& p, float cx, float cy, float r, MapNpcs::Kind kind, bool highlight) const {
   const Color dark(0.08f, 0.06f, 0.04f, 1.f);
   const Color green(0.25f, 0.68f, 0.3f, 1.f);
@@ -1533,8 +1557,11 @@ void DocumentMenu::drawNpcs(Painter& p, const MapView::RectF& viewR, const Rect&
   p.setScissor(pageClip(view, viewR, page));
   for(auto& m : list) {
     PointF c;
-    if(npcScreenPos(viewR, page, m, c))
-      drawNpcIcon(p, c.x, c.y, r, m.kind, m.instance == hoverNpc);
+    if(!npcScreenPos(viewR, page, m, c))
+      continue;
+    if(m.quest)
+      drawQuestGlow(p, c.x, c.y, r);
+    drawNpcIcon(p, c.x, c.y, r, m.kind, m.instance == hoverNpc);
     }
   p.popState();
   }

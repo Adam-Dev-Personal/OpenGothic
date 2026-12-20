@@ -158,6 +158,8 @@ class DocumentMenu : public Tempest::Widget {
       std::string_view name;     // Npc::displayName()
       MapNpcs::Kind    kind = MapNpcs::Kind::Friendly;
       float            x = 0, z = 0;
+      bool             quest = false; // named in an open quest (T17, D-023): gold ring
+      std::string      questTopic;
       };
     bool  hasNpcs() const;
     auto  npcMarkers() const -> std::vector<NpcMarker>;

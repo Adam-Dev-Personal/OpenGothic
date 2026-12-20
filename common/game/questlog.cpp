@@ -5,6 +5,7 @@ QuestLog::QuestLog() {
   }
 
 QuestLog::Quest &QuestLog::add(std::string_view name, Section s) {
+  ++rev;
   if(auto m = find(name))
     return *m;
   Quest q;
@@ -20,11 +21,14 @@ void QuestLog::setStatus(std::string_view name, QuestLog::Status s) {
     return;
   auto& q  = add(name,Mission);
   q.status = s;
+  ++rev;
   }
 
 void QuestLog::addEntry(std::string_view name, std::string_view entry) {
-  if(auto m = find(name))
+  if(auto m = find(name)) {
     m->entry.emplace_back(entry);
+    ++rev;
+    }
   }
 
 QuestLog::Quest *QuestLog::find(std::string_view name) {
@@ -44,6 +48,7 @@ void QuestLog::save(Serialize &fout) {
 
 void QuestLog::load(Serialize &fin) {
   uint32_t sz=0;
+  ++rev;
   fin.read(sz);
   quests.resize(sz);
 
