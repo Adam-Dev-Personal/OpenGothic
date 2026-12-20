@@ -17,6 +17,7 @@
 #include "debuginterface/wscodec.h"
 #include "game/mappins.h"
 #include "ui/mapprojection.h"
+#include "ui/mapview.h"
 
 static int failures = 0;
 
@@ -386,6 +387,11 @@ static void testActions() {
   CHECK(ac("map_click", R"({"u":1.2,"v":-0.1,"button":"none"})") && act.button == 0);
   CHECK(!ac("map_click", R"({"u":3,"v":0})") && !ac("map_click", R"({"u":0.5})"));
   CHECK(!ac("map_click", R"({"u":0.5,"v":0.5,"button":"middle"})"));
+  CHECK(ac("map_zoom", R"({"level":2.5})") && act.level == 2.5f && act.u == 0.5f && act.v == 0.5f);
+  CHECK(ac("map_zoom", R"({"level":4,"centerU":0.25,"centerV":1})") && act.level == 4.f && act.u == 0.25f &&
+        act.v == 1.f);
+  CHECK(!ac("map_zoom", "{}") && !ac("map_zoom", R"({"level":5})") && !ac("map_zoom", R"({"level":0.5})"));
+  CHECK(!ac("map_zoom", R"({"level":2,"centerU":1.5})") && !ac("map_zoom", R"({"level":2,"u":0.5})"));
 
   CHECK(DebugProtocol::saveFile(0) == "save_slot_0.sav");
   CHECK(DebugProtocol::saveFile(7) == "save_slot_7.sav");
@@ -473,17 +479,17 @@ static void testManifest() {
     CHECK(states.count(j.GetString()) == 1);
 
   const auto states2 = DebugProtocol::actionStates(json);
-  CHECK(states2.size() == 17);
+  CHECK(states2.size() == 18);
   for(auto& [id, in] : states2)
     if(id == "close_inventory")
       CHECK(in.size() == 1 && in[0] == "inventory");
 
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 17);
+  CHECK(actions.size() == 18);
   std::set<std::string> actionSet(actions.begin(), actions.end());
   for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
                  "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
-                 "add_map_pin", "remove_map_pin", "map_click"})
+                 "add_map_pin", "remove_map_pin", "map_click", "map_zoom"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -538,7 +544,7 @@ static void testManifest() {
   for(auto& [id, states] : states2) {
     if(id == "add_map_pin" || id == "remove_map_pin")
       CHECK(states == std::vector<std::string>({"in_world", "document"}));
-    if(id == "map_click")
+    if(id == "map_click" || id == "map_zoom")
       CHECK(states == std::vector<std::string>({"document"}));
     }
   for(auto& st : m["states"].GetArray())
@@ -595,7 +601,8 @@ static void testReleaseReview() {
     }
   static const char* expected[] = {"menu/main",        "menu/status",      "world/start-xardas", "world/khorinis-market",
                               "inventory/player", "map/fog-start",     "map/fog-explored",   "map/pins",
-                              "map/pin-picker",   "map/real-map-pins", "document/letter",    "dialog/xardas-choices"};
+                              "map/pin-picker",   "map/zoomed",        "map/real-map-pins",  "document/letter",
+                              "dialog/xardas-choices"};
   for(auto id : expected)
     CHECK(scenarios.count(id) == 1);
   CHECK(clips >= 1);
@@ -743,6 +750,89 @@ struct TestStream {
   void read(A&... a) { (take(a), ...); }
   };
 
+// T14: zoom and pan of map documents (D-019)
+static void testMapView() {
+  auto eq = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+  const MapView::RectF view{100, 50, 800, 600};
+  float sx = 0, sy = 0, lx = 0, ly = 0;
+
+  // zoom 1 is the identity: the whole map, as before T14
+  MapView v;
+  CHECK(!v.isZoomed());
+  v.toScreen(view, 300, 200, sx, sy);
+  CHECK(eq(sx, 300) && eq(sy, 200));
+  const auto page = v.toScreen(view, view);
+  CHECK(eq(page.x, 100) && eq(page.y, 50) && eq(page.w, 800) && eq(page.h, 600));
+  // no panning at zoom 1: the map already fills the view
+  v.panBy(view, 50, -30);
+  CHECK(eq(v.cu, 0.5f) && eq(v.cv, 0.5f));
+
+  // zooming around the pointer keeps the map point under it in place, both ways
+  v.toLayout(view, 250, 500, lx, ly);
+  v.zoomAt(view, 250, 500, 2.f);
+  CHECK(v.isZoomed() && eq(v.zoom, 2.f));
+  v.toScreen(view, lx, ly, sx, sy);
+  CHECK(eq(sx, 250) && eq(sy, 500));
+  float bx = 0, by = 0;
+  v.toLayout(view, sx, sy, bx, by);
+  CHECK(eq(bx, lx) && eq(by, ly));
+  const auto zp = v.toScreen(view, view);
+  CHECK(eq(zp.w, 1600) && eq(zp.h, 1200));
+
+  // the zoomed map always covers the view: no empty space past its edges
+  auto covers = [&](const MapView& m) {
+    const auto r = m.toScreen(view, view);
+    return r.x <= view.x + 0.01f && r.y <= view.y + 0.01f && r.x + r.w >= view.x + view.w - 0.01f &&
+           r.y + r.h >= view.y + view.h - 0.01f;
+  };
+  CHECK(covers(v));
+  v.panBy(view, 5000, 5000); // far to the bottom right: the top-left corner of the map is shown
+  CHECK(covers(v) && eq(v.cu, 0.25f) && eq(v.cv, 0.25f));
+  v.toScreen(view, 100, 50, sx, sy);
+  CHECK(eq(sx, 100) && eq(sy, 50));
+  v.panBy(view, -100000, -100000);
+  CHECK(covers(v) && eq(v.cu, 0.75f) && eq(v.cv, 0.75f));
+  // zooming at a corner of the view keeps that corner on the map edge
+  v.reset();
+  v.zoomAt(view, 100, 50, 3.f);
+  CHECK(covers(v));
+  v.toScreen(view, 100, 50, sx, sy);
+  CHECK(eq(sx, 100) && eq(sy, 50));
+
+  // limits 1..4; zooming out to 1 restores the whole map
+  v.zoomAt(view, 500, 300, 100.f);
+  CHECK(eq(v.zoom, MapView::MaxZoom) && covers(v));
+  v.zoomAt(view, 500, 300, 0.1f);
+  CHECK(eq(v.zoom, MapView::MinZoom) && eq(v.cu, 0.5f) && eq(v.cv, 0.5f));
+  v.setCenter(2.f, 0.f, 1.f);
+  CHECK(eq(v.zoom, 2.f) && eq(v.cu, 0.25f) && eq(v.cv, 0.75f));
+  v.setCenter(std::nanf(""), 0.5f, 0.5f);
+  CHECK(!v.isZoomed() && eq(v.cu, 0.5f));
+  v.zoomAt(MapView::RectF{}, 0, 0, 2.f); // empty view: unchanged
+  CHECK(!v.isZoomed());
+
+  // wheel: 1.25 per notch of 120, proportional for trackpads
+  CHECK(eq(MapView::wheelFactor(120), 1.25f) && eq(MapView::wheelFactor(-120), 0.8f));
+  CHECK(eq(MapView::wheelFactor(240), 1.5625f) && eq(MapView::wheelFactor(0), 1.f));
+
+  // pins: 60 % at zoom 1, growing with the square root of the zoom, at most 120 %
+  CHECK(eq(MapView::pinScale(1.f), 0.6f));
+  CHECK(eq(MapView::pinScale(2.f), 0.6f * std::sqrt(2.f)));
+  CHECK(eq(MapView::pinScale(4.f), 1.2f) && eq(MapView::pinScale(10.f), 1.2f));
+  CHECK(eq(MapView::pinScale(0.5f), 0.6f));
+  CHECK(MapView::pinScale(1.5f) < MapView::pinScale(3.f));
+
+  // layout -> world through MapProjection after the zoom: the pointer picks the world point under it
+  MapView z;
+  const MapProjection::Rect pageR{100, 50, 800, 600};
+  const MapProjection::Rect world{-28000, 50500, 123500, -93000};
+  z.zoomAt(view, 500, 350, 4.f);
+  z.toLayout(view, 500, 350, lx, ly);
+  float wx = 0, wz = 0;
+  CHECK(MapProjection::pageToWorld(pageR, world, lx, ly, wx, wz));
+  CHECK(std::fabs(wx - 33750.f) < 2.f && std::fabs(wz - 4000.f) < 2.f);
+  }
+
 static void testMapPins() {
   MapPins pins;
   using T = MapPins::Type;
@@ -839,6 +929,7 @@ int main() {
   testReleaseReview();
   testUtf8();
   testMapProjection();
+  testMapView();
   testMapPins();
   if(failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

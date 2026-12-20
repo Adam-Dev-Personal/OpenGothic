@@ -1,12 +1,13 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture).
 
 | Part | Status |
 | --- | --- |
 | T2a: map key opens the current world's map (no item needed) | done (this page) |
 | T2b: fog of war, visited areas in the save game | done (this page) |
 | T2c: own map pins with icons and labels | done (this page) |
+| T14: zoom and pan, zoom-scaled pins, fog masked by the map texture | done ([this page](#zoom-and-pan-t14)) |
 
 ## Map key flow
 
@@ -53,12 +54,13 @@ The texture and coordinates of the map view are read from the scripts at run tim
 | `Show::showPlayer`, `Show::wbounds` | set by `Doc_SetLevel` / `Doc_SetLevelCoords`; the hero arrow is drawn when `showPlayer` is set |
 | `Show::mapView` | the document is the map view opened by the map key, not by an item or script |
 | `Show::fog`, `Show::fogRegions` | map view only: cover unexplored cells with fog; world rectangles of partial maps shown despite the fog |
-| `drawFog()`, `updateFog()` | draw the fog texture on one page rectangle; rebuild it when the fog store changed |
+| `drawFog()`, `updateFog()`, `loadFogMask()` | draw the fog texture on one page rectangle on the screen; rebuild it when the fog store changed; read the alpha of the page texture once per texture |
 | `drawPlayer()` | draws the hero arrow on one page rectangle from position and rotation; overlays such as fog and pins are drawn per page before it |
-| `pageLayout()` | the page rectangles (and backgrounds) in widget pixels; used by painting and by the mouse handlers, so both agree ([own pins](#own-map-pins-t2c)) |
+| `pageLayout()` | the page rectangles (and backgrounds) in widget pixels at zoom 1 (the **layout**); used by painting and by the mouse handlers, so both agree ([own pins](#own-map-pins-t2c)); their union is the view of the [zoom](#zoom-and-pan-t14) |
+| `isMap()`, `view` | the open document is a map (map view, or world bounds from `Doc_SetLevelCoords`); its zoom and pan (`MapView`) |
 | `close()` | for item and script documents ends the hero's map/reading interaction (`setInteraction(nullptr)`); the map view set none and skips it |
 
-Closing: Esc, the Inventory action and the Map action on key press; right mouse button (`mouseDownEvent()`). Other clicks are swallowed while the view is open. This applies to every document, not only the map view. On maps with pins, the pin UI takes some input first: right click on a pin, Esc while the picker or the label editor is open ([own pins](#own-map-pins-t2c)).
+Closing: Esc, the Inventory action and the Map action on key press; right mouse button (`mouseDownEvent()`). Other clicks are swallowed while the view is open; on maps the mouse wheel zooms, elsewhere it still goes to the camera. This applies to every document, not only the map view. On maps with pins, the pin UI takes some input first: right click on a pin, Esc while the picker or the label editor is open ([own pins](#own-map-pins-t2c)).
 
 `wbounds` keeps the script's orientation: G2 maps pass `top > bottom`, so `wbounds.h` is negative and the arrow math works with it.
 
@@ -122,9 +124,11 @@ Regions come from each item's use function (`Doc_SetLevelCoords` in `GOTHIC.DAT`
 
 `DocumentMenu::paintEvent()` calls `drawFog()` per page, after the page's background and text and before `drawPlayer()`, when `mapView && fog` is set:
 
-- `updateFog()` builds a small RGBA texture with one texel per cell that intersects `wbounds` (about 124 × 93 for Khorinis), oriented like the page (rows follow `wbounds.h`, which is negative in G2). It only runs when the document was shown again or `MapFog::revision()` changed, so there is no per-pixel work per frame.
-- Explored cells and cells in a partial map region are transparent. Unexplored cells are dark parchment (RGB 41, 31, 20) with alpha up to 0.88; cells next to explored ones get less alpha, and bilinear sampling of the stretched texture blurs the cell edges, so the border fades over about two cells.
-- The texture is drawn as one rectangle over the page with texel coordinates computed from `wbounds`, so the grid is clipped exactly to the page.
+- `updateFog()` computes a fog value per cell that intersects `wbounds` (about 124 × 93 cells for Khorinis). Explored cells and cells in a partial map region are 0. Unexplored cells are dark parchment (RGB 41, 31, 20) with alpha up to 0.88; cells next to explored ones get less alpha.
+- From these it builds an RGBA texture over the **page**, not over the cell grid (T14): texel (i, j) is the page fraction ((i + 0.5) / w, (j + 0.5) / h), mapped to world x/z with `wbounds` (rows follow `wbounds.h`, negative in G2). Its alpha is the fog interpolated bilinearly between the four nearest cell centres, so the border to explored areas fades over about two cells as before, **times the alpha of the page texture**.
+- The page texture's alpha (`loadFogMask()`) is read from its compiled texture (`NAME.TGA` -> `NAME-C.TEX`, decoded with `zenkit::Texture::as_rgba8()`, DXT included), from the first mip level of at most 1024 texels per side, and kept until a document with another texture opens. The texture has the size of the mask; without a compiled texture it has four texels per cell (at most 1024) and no mask.
+- Why: `Doc_SetLevelCoords` maps the world rectangle to the whole page, so the fog already matched the world bounds exactly; what spilled out of the map was the page texture's transparent, torn parchment border, which a rectangle of fog covered too. With the mask the fog follows the parchment's edge.
+- It only runs when the document was shown again or `MapFog::revision()` changed (0.26 M texels for a 512 × 512 texture, a few milliseconds), so there is no per-pixel work per frame. The texture is drawn as one rectangle over the page on the screen (zoomed, see below), with `ClampToEdge`.
 
 ## Own map pins (T2c)
 
@@ -171,10 +175,50 @@ On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mappins"
 
 Input order:
 
-- Left click: a picker cell (6 types, `Aa` = label, `X` = delete) acts on the selected pin; otherwise an open picker closes (a label being typed is kept) and the click selects a pin within the hit radius (pin radius 7 px plus 4 px, times the UI scale) or, with no picker open before, places a new pin at the clicked world position if the point is inside a page and the world bounds. A full world (200) places nothing.
+- Left click (on maps: on release, unless the press became a [pan](#zoom-and-pan-t14)): a picker cell (6 types, `Aa` = label, `X` = delete) acts on the selected pin; otherwise an open picker closes (a label being typed is kept) and the click selects a pin within the hit radius (pin radius plus 4 px, times the UI scale; the radius is 7 px × `MapView::pinScale(zoom)`, see [zoom](#zoom-and-pan-t14)) or, with no picker open before, places a new pin at the clicked world position if the point is inside a page and the world bounds. A full world (200) places nothing.
 - Right click: on a pin deletes it; with the picker open closes the picker; otherwise closes the document as before (T2a).
 - Keys (`keyDownEvent()`): the label editor takes every key (Return commits, Esc cancels, Backspace deletes, whitelisted characters from `KeyEvent::code` are added). With the picker open, Esc closes it, and Return or a label character starts the editor. Delete or Backspace removes the selected pin, else the hovered one. Everything else behaves as before (Esc, Inventory and Map close the document).
 
 ### Draw order
 
-Per page in `paintEvent()`: background, text, fog (`drawFog()`, map view only), pins (`drawPins()`, clipped to the page), hero arrow (`drawPlayer()`). After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
+Per page in `paintEvent()`: background, text, fog (`drawFog()`, map view only), pins (`drawPins()`, clipped to the page and the view), hero arrow (`drawPlayer()`); zoomed in, all of it is clipped to the view. After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
+
+## Zoom and pan (T14)
+
+### View transform (`MapView`)
+
+[`common/ui/mapview.h`](../../common/ui/mapview.h), header only, no Tempest or game code, unit-tested in `tests/debuginterface` ([D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture)):
+
+- **Layout** pixels are the page rectangles of `pageLayout()` at zoom 1; their union is the **view** (`DocumentMenu::viewRect()`), the screen area the map always occupies.
+- State: `zoom` (1 to 4) and the centre `(cu, cv)`, the point of the view (as a fraction from its top-left corner) shown in the middle. `clamp()` keeps `cu`, `cv` in `[0.5 / zoom, 1 - 0.5 / zoom]`, so the zoomed pages always cover the view; non-finite values reset.
+- `toScreen()` / `toLayout()`: `sx = view.x + view.w / 2 + (lx - view.x - cu * view.w) * zoom` and its inverse; `toScreen(view, rect)` for a page rectangle. At zoom 1 both are the identity.
+- `zoomAt(view, sx, sy, level)` keeps the layout point under the screen pixel in place; `panBy(view, dx, dy)` moves the map with the pointer; `setCenter()` for the debug interface.
+- `wheelFactor(delta)` = 1.25^(delta / 120); `pinScale(zoom)` = min(0.6 × √zoom, 1.2).
+
+Layers map world x/z to layout pixels with `MapProjection::worldToPage()` on the layout page, then to the screen with `MapView::toScreen()`; mouse positions go the other way (`toLayout()`, then `pageToWorld()`). Later map layers (zones, markers) should do the same, so drawing and hit tests agree at every zoom.
+
+### Input (`DocumentMenu`)
+
+Only on map documents (`isMap()`: the map view, or a document with world bounds); other documents behave as before.
+
+| Input | Handler | Effect |
+| --- | --- | --- |
+| Mouse wheel | `mouseWheelEvent()` | `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
+| `+` or `=`, `-` (by `KeyEvent::code`) | `keyDownEvent()` | zoom by 1.25 around the middle of the view; after the label editor and picker keys, so typing a label is not affected |
+| Home | `keyDownEvent()` | `view.reset()` |
+| Left press | `mouseDownEvent()` | remembers the position (`leftDown`); nothing happens yet |
+| Drag with the left button | `mouseDragEvent()` | past `DragThreshold` = 4 px (and not started on a picker cell) the press becomes a pan: `panBy()` with the pointer movement, no hover meanwhile. Below the threshold the event is ignored, so `mouseMoveEvent()` hovers as before |
+| Left release | `mouseUpEvent()` | without a pan: `leftClick()` -> `pinPress()` as the T2c click |
+| Double click on an empty spot | `leftClick()` | a second click within `DoubleClickMs` = 400 ms and 8 px of a first click that hit no pin and no picker cell resets the zoom; the pin the first click placed is removed again if the store did not change since (`LastClick`) |
+
+Right clicks still act on press (delete a pin, close the picker or the document). The picker stays anchored to its pin while zooming and panning. `show()` resets the view, so the zoom is never saved and every document opens with the whole map.
+
+Hit tests use the screen positions: `pinScreenPos()` (layout position on the page, through the zoom, inside the view), `pinAt()` with the scaled radius, `pickerLayout()` next to the pin's screen position; a new pin is placed only inside the view.
+
+### Drawing
+
+`paintEvent()` sets a scissor to the view when zoomed in, draws each page background with `drawRect()` on its screen rectangle (texel coordinates of the whole texture, clipped by the scissor), then fog, pins (scissor: screen page ∩ view) and the hero arrow at their screen positions. The picker and the tooltip are drawn afterwards without the clip and keep their size. Pin icons use `pinRadius()` = 7 px × UI scale × `pinScale(zoom)`: 4.2 px at zoom 1, 8.4 px at zoom 4.
+
+### Debug interface
+
+`map_zoom {level, centerU, centerV}` (`setMapZoom()`) sets the zoom and centre directly, so a screenshot can show a zoomed map; result `{zoom, centerU, centerV}` after clamping. `map_click` keeps taking fractions of the first layout page, which is the visible map area, so zoomed in they address what is on screen ([debug-interface.md](debug-interface.md)).

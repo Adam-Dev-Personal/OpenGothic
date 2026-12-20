@@ -2,13 +2,14 @@
 
 ## Status
 
-**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done:
+**In progress** (task T2, after the [mouse cursor](mouse-cursor.md)). Built in three phases; phases 1 (T2a, T2b) and 2 (T2c) are done, and the map can be zoomed (T14):
 
 | Phase | Part | Status | Adds |
 | --- | --- | --- | --- |
 | 1 | T2a | done | M opens the map of the current world with your position, even without a map item |
 | 1 | T2b | done | fog of war over unexplored areas |
 | 2 | T2c | done | own pins with icons and labels |
+| 2 | T14 | done | zoom and drag the map; smaller pins that grow when zooming in; fog only on the parchment |
 | 3 | | planned | automatic trader, teacher and point-of-interest markers |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
@@ -26,6 +27,15 @@ Details on this page may change while the feature is built; the page is updated 
 - Maps of other worlds do not help: in the Valley of Mines with only the Khorinis map, M shows the valley with fog. *(T2b)*
 - The explored areas are saved with your game, separately for each world. Each save has its own fog; saves made before this feature start with an empty fog (only the area around your hero is revealed again). *(T2b)*
 - Opening the map changes nothing in your inventory. *(T2a)*
+- The fog covers only the map itself: the torn edges of the parchment and the world behind it stay clear. *(T14)*
+
+### Zoom and drag
+
+- Turn the mouse wheel over the map to zoom in and out around the pointer, from the whole map up to 4x (about 1.25x per notch). **+** and **-** zoom around the middle of the map. *(T14)*
+- Hold the left mouse button and drag to move the zoomed map. The map always fills the parchment; you cannot drag it past its edges. *(T14)*
+- **Home**, or a double click on an empty spot, shows the whole map again. *(T14)*
+- Each time you open a map it starts with the whole map; the zoom is not saved. *(T14)*
+- Works on the map view (M) and on map items alike. *(T14)*
 
 ### Phase 2: own pins
 
@@ -34,6 +44,7 @@ Details on this page may change while the feature is built; the page is updated 
 - **Label:** while the icon bar is open, start typing (or press Return, or click **Aa**) to give the pin a short label of up to 24 characters: letters, digits, space, '.', and the German umlauts and ß. Return keeps the label, Esc discards the change, Backspace deletes the last character. A click elsewhere also keeps it.
 - Point at a pin to see its type and label in a small tooltip.
 - Click on a pin to select it: the icon bar opens again, so you can change the icon or the label, or delete the pin with **X**.
+- Pins are small on the whole map and grow as you zoom in (up to a little larger than before T14 at 4x), so they do not cover the map when you see all of it. *(T14)*
 - Pins are drawn above the fog and below your arrow. They show in the map view (M) and in map items of the same world, for example the Khorinis map from the cartographer, always at the same place in the world.
 - Each world (Khorinis, the Valley of Mines, Jharkendar) has its own pins, up to 200 per world. With 200 pins a click places nothing; delete a pin first.
 - Pins are stored in the save game, so each save has its own pins. Saves made before this feature have none.
@@ -50,7 +61,11 @@ Details on this page may change while the feature is built; the page is updated 
 | M | open the map of the current world; press again to close it | 1 |
 | Esc, Tab (inventory key) | close the map | 1 |
 | Right click | close the map (on a pin: delete the pin; with the icon bar open: close the bar) | 1, 2 |
-| Left click on an empty spot | set a pin and open the icon bar next to it | 2 |
+| Mouse wheel | zoom in / out around the pointer (whole map up to 4x) | T14 |
+| +, - | zoom in / out around the middle of the map | T14 |
+| Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
+| Home, double click on an empty spot | show the whole map again | T14 |
+| Left click on an empty spot | set a pin and open the icon bar next to it (on release of the button) | 2 |
 | Left click on a pin | select the pin and open the icon bar (change icon, label, delete) | 2 |
 | Left click on an icon in the bar | set the pin's icon and close the bar | 2 |
 | Left click outside the bar | close the bar (keeps a typed label); no new pin | 2 |
@@ -61,7 +76,7 @@ Details on this page may change while the feature is built; the page is updated 
 
 M is the default of *Map* in *Settings -> Controls* (`keyShowMap`); a different binding works the same way. The map opens when you release the key. It does not open during a dialog or while a menu or the inventory is open. Alt/Option cannot be used for the map ([mouse cursor](mouse-cursor.md#controls)).
 
-Zoom and scrolling are not planned yet.
+A left click on the map acts when you release the button, so that dragging can move the map instead.
 
 ## Settings
 
@@ -79,5 +94,8 @@ None yet.
 - At most 200 pins per world.
 - Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
 - Holding Backspace does not repeat; press it once per character.
+- The zoom is not saved: each map opens showing the whole map.
+- The double click that resets the zoom removes the pin its first click placed. To set two pins close together, click a little more slowly.
+- Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture).

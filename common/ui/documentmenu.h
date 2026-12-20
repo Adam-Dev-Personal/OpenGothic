@@ -5,6 +5,7 @@
 #include <Tempest/Timer>
 
 #include "game/mappins.h"
+#include "ui/mapview.h"
 
 class KeyCodec;
 
@@ -65,10 +66,19 @@ class DocumentMenu : public Tempest::Widget {
     bool       pointerAt(float u, float v, Tempest::Event::MouseButton button);
     PinUiState pinUiState() const;
 
+    // zoom and pan (T14): map documents only (map view and map items), reset when a document opens
+    bool           isMap() const;
+    const MapView& zoomState() const { return view; }
+    // Debug interface (map_zoom): zoom level and centre as fractions of the visible map area
+    bool           setMapZoom(float level, float u, float v);
+
   protected:
-    void paintEvent    (Tempest::PaintEvent& e);
-    void mouseDownEvent(Tempest::MouseEvent& e);
-    void mouseMoveEvent(Tempest::MouseEvent& e);
+    void paintEvent     (Tempest::PaintEvent& e);
+    void mouseDownEvent (Tempest::MouseEvent& e);
+    void mouseUpEvent   (Tempest::MouseEvent& e);
+    void mouseDragEvent (Tempest::MouseEvent& e);
+    void mouseMoveEvent (Tempest::MouseEvent& e);
+    void mouseWheelEvent(Tempest::MouseEvent& e);
 
   private:
     struct PageRect {
@@ -82,14 +92,26 @@ class DocumentMenu : public Tempest::Widget {
     static constexpr int PickerDelete = PickerLabel + 1;
     static constexpr int PickerCells  = PickerDelete + 1;
 
+    // pointer drag threshold (pixels) between a click and a pan; double click time for the zoom reset
+    static constexpr int      DragThreshold = 4;
+    static constexpr uint64_t DoubleClickMs = 400;
+
     auto pageLayout() const -> std::vector<PageRect>;
 
-    void drawPlayer(Tempest::Painter& p, const Tempest::Rect& page);
-    void drawFog   (Tempest::Painter& p, const Tempest::Rect& page);
+    // zoom and pan: the layout rectangle of all pages is the view, see MapView
+    static auto viewRect(const std::vector<PageRect>& pgs) -> MapView::RectF;
+    void        zoomBy(float factor, const Tempest::Point& at);
+    void        leftClick(const Tempest::Point& pos);
+
+    void drawPlayer(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+    void drawFog   (Tempest::Painter& p, const MapView::RectF& page);
     void updateFog ();
+    void loadFogMask();
 
     MapPins* pinStore() const;
     bool     pinPos(const Tempest::Rect& page, const MapPins::Pin& pin, Tempest::PointF& out) const;
+    bool     pinScreenPos(const MapView::RectF& viewR, const Tempest::Rect& page, const MapPins::Pin& pin,
+                          Tempest::PointF& out) const;
     int      pinAt(const Tempest::Point& pos, int* page = nullptr) const;
     bool     pickerLayout(Tempest::Rect& panel, int& cell) const;
     int      pickerCellAt(const Tempest::Point& pos) const;
@@ -105,7 +127,7 @@ class DocumentMenu : public Tempest::Widget {
     void     commitLabelEdit();
     bool     labelKey(Tempest::KeyEvent& e);
 
-    void drawPins   (Tempest::Painter& p, const Tempest::Rect& page);
+    void drawPins   (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawPinIcon(Tempest::Painter& p, float cx, float cy, float r, MapPins::Type type, bool highlight) const;
     void drawPicker (Tempest::Painter& p);
     void drawTooltip(Tempest::Painter& p);
@@ -115,10 +137,25 @@ class DocumentMenu : public Tempest::Widget {
     const Tempest::Texture2d* cursor = nullptr;
     bool                      active = false;
 
-    Tempest::Texture2d        fogTex;
-    float                     fogUv[4] = {}; // page edges in texels of fogTex: left, top, right, bottom
+    Tempest::Texture2d        fogTex;            // one texel per mask texel, covering the page
     uint64_t                  fogRevision = 0;
     bool                      fogValid    = false;
+    std::string               maskName;          // page texture the mask belongs to
+    std::vector<uint8_t>      maskAlpha;         // alpha of the page texture, empty = none (fog on the whole page)
+    uint32_t                  maskW = 0, maskH = 0;
+
+    struct LastClick {
+      uint64_t       time     = 0;
+      Tempest::Point pos;
+      bool           empty    = false; // on the map, not on a pin or the picker
+      int            placed   = -1;    // pin the click placed, -1 = none
+      uint64_t       revision = 0;     // pin store revision right after placing it
+      };
+    MapView                   view;              // zoom and pan of map documents (T14)
+    bool                      leftDown = false;
+    bool                      dragging = false;
+    Tempest::Point            pressPos, dragPos;
+    LastClick                 lastClick;
 
     std::string               pinWorld;          // world of the hero when the document opened, empty = no pins
     uint64_t                  pinRevision  = 0;  // store revision the pin UI state belongs to

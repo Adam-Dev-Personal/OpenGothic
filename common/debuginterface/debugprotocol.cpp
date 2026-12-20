@@ -439,6 +439,14 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
       }
     return true;
     }
+  if(id == "map_zoom") {
+    out.u = 0.5f;
+    out.v = 0.5f;
+    return !unknownKeys(doc, {"level", "centerU", "centerV"}, what, error) &&
+           numberArg(doc, "level", out.level, 1, 4, true, what, error) &&
+           numberArg(doc, "centerU", out.u, 0, 1, false, what, error) &&
+           numberArg(doc, "centerV", out.v, 0, 1, false, what, error);
+    }
   if(id == "new_game") {
     if(unknownKeys(doc, {"intro"}, what, error))
       return false;
