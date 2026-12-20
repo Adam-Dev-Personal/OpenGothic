@@ -266,7 +266,9 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
     common/debuginterface/wscodec.cpp
     common/debuginterface/debugprotocol.cpp
     common/debuginterface/debugmanifest.cpp
-    common/game/mappins.cpp)
+    common/game/mappins.cpp
+    common/game/mapzones.cpp
+    common/game/mapzonedata.cpp)
   if(NOT MSVC)
     target_compile_options(DebugInterfaceTests PRIVATE -Wall -Wconversion -Werror)
   endif()

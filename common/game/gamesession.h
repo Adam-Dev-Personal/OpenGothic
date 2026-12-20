@@ -9,6 +9,7 @@
 #include "gametime.h"
 #include "mapfog.h"
 #include "mappins.h"
+#include "mapzones.h"
 
 class World;
 class WorldView;
@@ -78,6 +79,9 @@ class GameSession final {
     MapPins&       mapPins() { return pins; }
     const MapPins& mapPins() const { return pins; }
 
+    MapZones&       mapZones() { return zones; }
+    const MapZones& mapZones() const { return zones; }
+
   private:
     struct ChWorld {
       std::string zen, wp;
@@ -110,6 +114,7 @@ class GameSession final {
     std::vector<WorldStateStorage> visitedWorlds;
     MapFog                         fog;
     MapPins                        pins;
+    MapZones                       zones;
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;

@@ -5,6 +5,7 @@
 #include <Tempest/Timer>
 
 #include "game/mappins.h"
+#include "game/mapzones.h"
 #include "ui/mapview.h"
 
 class KeyCodec;
@@ -65,6 +66,11 @@ class DocumentMenu : public Tempest::Widget {
     // code as the mouse. button: ButtonLeft / ButtonRight, ButtonNone = move only (hover).
     bool       pointerAt(float u, float v, Tempest::Event::MouseButton button);
     PinUiState pinUiState() const;
+
+    // map zones (T15): discovered zones of the pin world, with the same condition as pins
+    bool hasZones() const;
+    // id of the zone under the pointer, empty if none
+    std::string_view hoveredZoneId() const;
 
     // zoom and pan (T14): map documents only (map view and map items), reset when a document opens
     bool           isMap() const;
@@ -127,6 +133,23 @@ class DocumentMenu : public Tempest::Widget {
     void     commitLabelEdit();
     bool     labelKey(Tempest::KeyEvent& e);
 
+    // map zones (T15)
+    MapZones*             zoneStore() const;
+    const MapZones::Zone* hoveredZone() const;
+    bool                  isZoneShown(const MapZones::Zone& zone) const;
+    bool                  pointToWorld(const Tempest::Point& pos, float& wx, float& wz) const;
+    int                   zoneAt(const Tempest::Point& pos) const;
+    bool                  placeAt(const Tempest::Point& pos, int& zone, int& place) const;
+    float                 placeRadius() const;
+    void                  zoneHover(const Tempest::Point& pos, bool zones, bool places);
+
+    bool zoneScreenPos(const MapView::RectF& viewR, const Tempest::Rect& page, const MapZones::Point& pt,
+                       Tempest::PointF& out) const;
+
+    void drawZoneShade(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page,
+                       const Tempest::Texture2d& back);
+    void drawZones    (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+
     void drawPins   (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawPinIcon(Tempest::Painter& p, float cx, float cy, float r, MapPins::Type type, bool highlight) const;
     void drawPicker (Tempest::Painter& p);
@@ -168,5 +191,9 @@ class DocumentMenu : public Tempest::Widget {
     std::string               editText;          // UTF-8
     MapPins::Type             lastType     = MapPins::Type::Note;
     Tempest::Point            mousePos;
+
+    int hoverZone      = -1; // index into MapZones::all(), a discovered zone of pinWorld
+    int hoverPlaceZone = -1; // place under the pointer: zone index and place index
+    int hoverPlace     = -1;
   };
 

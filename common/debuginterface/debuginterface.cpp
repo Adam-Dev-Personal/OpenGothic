@@ -697,6 +697,11 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     w.Bool(st.picker);
     key(w, "editing");
     w.Bool(st.editing);
+    key(w, "zone");
+    if(const auto zone = ui.document.hoveredZoneId(); !zone.empty())
+      str(w, zone);
+    else
+      w.Null();
     key(w, "cells");
     w.StartArray();
     for(auto& [cid, uv] : st.cells) {
@@ -1369,6 +1374,30 @@ auto DebugInterface::buildData() -> std::string {
     w.StartArray();
     for(size_t i = 0; i < list.size(); ++i)
       mapPin(w, i, list[i]);
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "mapZones");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    auto&      list  = g.gameSession()->mapZones().discovered(world->name());
+    const auto wkey  = MapZones::key(world->name());
+    size_t     total = 0;
+    for(auto& z : MapZones::all())
+      if(z.world == wkey)
+        ++total;
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(list.size());
+    key(w, "total");
+    w.Uint64(total);
+    key(w, "discovered");
+    w.StartArray();
+    for(auto& id : list)
+      str(w, id);
     w.EndArray();
     w.EndObject();
     }
