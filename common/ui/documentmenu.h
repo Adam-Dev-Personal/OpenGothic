@@ -5,6 +5,7 @@
 #include <Tempest/Timer>
 
 #include "game/mappins.h"
+#include "game/mapchests.h"
 #include "game/mapzones.h"
 #include "ui/mapview.h"
 
@@ -150,6 +151,11 @@ class DocumentMenu : public Tempest::Widget {
                        const Tempest::Texture2d& back);
     void drawZones    (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
 
+    // chests (T18): touched chests of the pin world that are still locked or hold items, state read live
+    bool hasChests() const;
+    void syncChests();
+    void drawChests(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+
     void drawPins   (Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawPinIcon(Tempest::Painter& p, float cx, float cy, float r, MapPins::Type type, bool highlight) const;
     void drawPicker (Tempest::Painter& p);
@@ -191,6 +197,13 @@ class DocumentMenu : public Tempest::Widget {
     std::string               editText;          // UTF-8
     MapPins::Type             lastType     = MapPins::Type::Note;
     Tempest::Point            mousePos;
+
+    struct ChestMark {
+      float x = 0, z = 0;
+      };
+    std::vector<ChestMark> chestCache;        // visible chests of the pin world, rebuilt when the map opens
+    uint64_t               chestRevision = 0; // MapChests revision the cache belongs to
+    bool                   chestValid    = false;
 
     int hoverZone      = -1; // index into MapZones::all(), a discovered zone of pinWorld
     int hoverPlaceZone = -1; // place under the pointer: zone index and place index

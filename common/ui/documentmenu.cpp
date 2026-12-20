@@ -61,6 +61,7 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   hoverZone      = -1;
   hoverPlaceZone = -1;
   hoverPlace     = -1;
+  chestValid     = false; // the chests may have changed since the map was last open
   update();
   }
 
@@ -363,6 +364,7 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     if(document.mapView && document.fog)
       drawFog(p, sr);
     drawZones(p, viewR, pg.rect);
+    drawChests(p, viewR, pg.rect);
     drawPins(p, viewR, pg.rect);
     drawPlayer(p, viewR, pg.rect);
     }
@@ -1250,6 +1252,49 @@ void DocumentMenu::drawZoneShade(Painter& p, const MapView::RectF& viewR, const 
       std::swap(tv[1], tv[2]);
       }
     p.drawTriangle(sx[0], sy[0], tu[0], tv[0], sx[1], sy[1], tu[1], tv[1], sx[2], sy[2], tu[2], tv[2]);
+    }
+  p.popState();
+  }
+
+bool DocumentMenu::hasChests() const {
+  return active && !pinWorld.empty() && Gothic::inst().gameSession() != nullptr && Gothic::inst().world() != nullptr;
+  }
+
+void DocumentMenu::syncChests() {
+  // The containers are only searched when the map opens or the store changes, never per frame.
+  const auto rev = Gothic::inst().gameSession()->mapChests().revision();
+  if(chestValid && rev == chestRevision)
+    return;
+  chestValid    = true;
+  chestRevision = rev;
+  chestCache.clear();
+  for(auto& c : Interactive::mapChests(*Gothic::inst().world()))
+    if(c.live && MapChests::isVisible(c.locked, c.items))
+      chestCache.push_back(ChestMark{c.x, c.z});
+  }
+
+void DocumentMenu::drawChests(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  if(!hasChests())
+    return;
+  syncChests();
+  if(chestCache.empty())
+    return;
+  // a small chest: light outline, brown body, darker lid with a line below it and a gold lock
+  const float r = pinRadius() * 0.85f;
+  const float o = std::max(1.f, r * 0.2f);
+  p.pushState();
+  p.setScissor(pageClip(view, viewR, page));
+  for(auto& c : chestCache) {
+    PointF s;
+    if(!zoneScreenPos(viewR, page, MapZones::Point{c.x, c.z}, s))
+      continue;
+    const float hw = r, hh = r * 0.7f;
+    fillBox(p, s.x - hw - o, s.y - hh - o, s.x + hw + o, s.y + hh + o, Color(0.96f, 0.92f, 0.8f, 1.f));
+    fillBox(p, s.x - hw, s.y - hh, s.x + hw, s.y + hh, Color(0.45f, 0.27f, 0.1f, 1.f));
+    fillBox(p, s.x - hw, s.y - hh, s.x + hw, s.y - hh * 0.2f, Color(0.33f, 0.19f, 0.06f, 1.f));
+    fillBox(p, s.x - hw, s.y - hh * 0.2f, s.x + hw, s.y - hh * 0.2f + std::max(1.f, r * 0.12f),
+            Color(0.15f, 0.08f, 0.02f, 1.f));
+    fillBox(p, s.x - r * 0.18f, s.y - hh * 0.35f, s.x + r * 0.18f, s.y + hh * 0.25f, Color(0.95f, 0.76f, 0.18f, 1.f));
     }
   p.popState();
   }

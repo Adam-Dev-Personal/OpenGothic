@@ -267,6 +267,7 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
     common/debuginterface/debugprotocol.cpp
     common/debuginterface/debugmanifest.cpp
     common/game/mappins.cpp
+    common/game/mapchests.cpp
     common/game/mapzones.cpp
     common/game/mapzonedata.cpp)
   if(NOT MSVC)

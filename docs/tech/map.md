@@ -275,3 +275,40 @@ Zones show on the same documents as pins (`hasZones()`: `pinWorld` set, so the m
 ### Debug interface
 
 `data.mapZones` = `{count, total, discovered: [id]}` for the current world (null without a world or session); `map_click` results carry `zone` (the hovered zone id or null). See [debug-interface.md](debug-interface.md).
+
+## Chests (T18)
+
+Containers (`oCMobContainer`) the hero has used are marked while they are still locked or still hold items ([D-022](decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live)).
+
+### Store (`MapChests`)
+
+[`common/game/mapchests.h`](../../common/game/mapchests.h), owned by `GameSession` (`mapChests()`), no Tempest or game code, unit-tested: per world (lower-case key) the touched chests `{id, x, z}` in touch order; `touch(world, id, x, z)` (true if new; idempotent; valid ids of 1 to 64 printable ASCII characters, finite positions, at most `MaxPerWorld` = 512 per world), `isTouched()`, `chests()`, `count()`, `revision()`, `clear()`; static `isVisible(locked, items)` (`locked || items > 0`) and `makeId()`.
+
+**Id:** `name:<lower-case vob name>` when the name is non-empty and unique among the world's containers, else `pos:x:y:z` (rounded). See D-022 for the reasoning and limits.
+
+### Save entry `game/mapchests`
+
+Written at the end of `GameSession::save()`, right after `game/mapzones`:
+
+| Field | Type |
+| --- | --- |
+| world count | `uint32` |
+| per world: name | `std::string` |
+| per world: chest count | `uint32` |
+| per chest: id | `std::string` |
+| per chest: x, z | `float`, `float` |
+
+Read only `if(fin.setEntry("game/mapchests"))`: older saves load with no chests. A truncated entry keeps the chests read so far and logs `mapchests: ...`; invalid, duplicate and non-finite entries are dropped. `Serialize::Version` is unchanged; older builds ignore the entry. Lock and items are **not** in this entry: the world save holds them (`Interactive::save/load`).
+
+### Hook and live state
+
+- **Touch:** at the end of `Interactive::attach(Npc&, Pos&)`, where the attach succeeded (`to.attachMode = true`): `npc.isPlayer() && isContainer()` calls `mapChests().touch(world.name(), mapChestId(), x, z)`. A locked chest is touched as well: `onKeyInput` only checks `needToLockpick()` after the hero is attached.
+- **Live state:** `Interactive::isLockedNow()` (`!(pickLockStr.empty() || isLockCracked)`, ignores keys in the hero's inventory), `Interactive::itemCount()`, and `Interactive::mapChests(World&)`, which does one pass over the world's containers (`mobsiById`), computes their ids and returns each touched chest with `live`, `locked`, `items` and the live x/z. The map and the debug interface both use it.
+
+### View (`DocumentMenu`)
+
+`hasChests()` is the zone/pin condition (`pinWorld` set: the map view and map items of the hero's world), so both views show chests, only those of the current world. `syncChests()` builds `chestCache` (visible chests, x/z) when the document opens (`chestValid` is reset in `open`) or the store `revision()` changes; nothing searches the world per frame. `drawChests()` runs per page before `drawPins()`: `MapProjection::worldToPage` + `inPage`, `MapView::toScreen`, scissor to the page (`pageClip`). The icon is painter boxes (light outline, brown body, darker lid with a line, gold lock) sized from `pinRadius()` × 0.85, so it follows `MapView::pinScale(zoom)`. No tooltip or label.
+
+### Debug interface
+
+`data.mapChests` = `{count, total, chests: [{id, x, z, locked, items}]}` for the current world: `count` chests shown on the map, `total` touched; `locked` and `items` are `null` when the container was not found. `null` without a world or session. See [debug-interface.md](debug-interface.md).
