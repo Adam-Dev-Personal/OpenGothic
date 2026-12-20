@@ -7,7 +7,10 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -442,6 +445,112 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(lines[0], '# opengothic-hints v1 gothic_dat_sha256=' + 'ef' * 32)
         self.assertEqual(lines[1], 'hint_id\tsource\tworld\ttargets')
         self.assertEqual(lines[2], 'A_01\tdialog\tnewworld.zen\tzone:x\tnpc:Y')
+
+
+
+class SafetyTests(unittest.TestCase):
+    """Review fixes: atomic writes, strict ids and keys, no output over an input, clean sheet decisions."""
+
+    def setUp(self):
+        self.tmpd = tempfile.TemporaryDirectory()
+        self.tmp = self.tmpd.name
+
+    def tearDown(self):
+        self.tmpd.cleanup()
+
+    def test_atomic_write_keeps_old_file_on_failure(self):
+        p = os.path.join(self.tmp, 'hints.tsv')
+        gh.write_table(p, 'ab' * 32, [('A_01', 'dialog', 'newworld.zen', ['zone:x'])])
+        before = read(p, 'ascii')
+        self.assertEqual(os.listdir(self.tmp), ['hints.tsv'])            # no .tmp left behind
+        with self.assertRaises(ValueError):                              # invalid row: nothing written
+            gh.write_table(p, 'ab' * 32, [('A_01', 'dialog', 'mars.zen', ['zone:x'])])
+        self.assertEqual(read(p, 'ascii'), before)
+        real_replace = gh.os.replace
+        gh.os.replace = lambda *a: (_ for _ in ()).throw(OSError('simulated crash'))
+        try:
+            with self.assertRaises(OSError):
+                gh.write_table(p, 'cd' * 32, [('B_01', 'log', 'oldworld.zen', ['wp:X'])])
+        finally:
+            gh.os.replace = real_replace
+        self.assertEqual(read(p, 'ascii'), before)                       # the old table is intact
+
+    def test_strict_keys_ids_sources_worlds(self):
+        self.assertTrue(gh.KEY_RE.fullmatch('place:city/old_dock'))
+        for bad in ('zone:x\n', 'zone:x ', 'zone:\u00e9', 'npc:abc', 'monster:A@', 'item:A\tB', 'zone:x\tnpc:Y'):
+            self.assertIsNone(gh.KEY_RE.fullmatch(bad), bad)
+        self.assertIsNone(gh.ID_RE.fullmatch('DIA_A_01\n'))
+        self.assertIsNone(gh.ID_RE.fullmatch('DIA_\u00c4_01'))
+        keys = [['zone:x', 'newworld.zen', 'X'], ['zone:y', 'mars.zen', 'Y']]
+        rows = [dict(id='A_01', source='dialog', home_world=None, proposed=[]),
+                dict(id='B_01', source='Dia log', home_world=None, proposed=[]),
+                dict(id='C_01', source='dialog', home_world=None, proposed=[]),
+                dict(id='D_01\n', source='dialog', home_world=None, proposed=[])]
+        dec = {'A_01': dict(decision='accept', targets=[dict(key='zone:x', world='newworld.zen')]),
+               'B_01': dict(decision='accept', targets=[dict(key='zone:x', world='newworld.zen')]),
+               'C_01': dict(decision='accept', targets=[dict(key='zone:y', world='mars.zen')]),
+               'D_01\n': dict(decision='accept', targets=[dict(key='zone:x', world='newworld.zen')])}
+        out, problems = gh.build_rows(dict(keys=keys, rows=rows), dec)
+        self.assertEqual(out, [('A_01', 'dialog', 'newworld.zen', ['zone:x'])])
+        self.assertEqual(sorted({x.split(':')[0] for x in problems}), ["'D_01\\n'", 'B_01', 'C_01'])
+        p = os.path.join(self.tmp, 't.tsv')
+        with open(p, 'w', encoding='ascii') as f:
+            f.write(gh.table_header('ab' * 32) + 'A_01\tdialog\tmars.zen\tzone:x\n')
+        with self.assertRaises(ValueError):
+            gh.read_table(p)
+        with self.assertRaises(ValueError):
+            gh.table_text('AB' * 32, [])
+
+    def test_refuse_output_over_input(self):
+        f = Fixture(self.tmp)
+        cpath = f.write_candidates()
+        review = os.path.join(self.tmp, 'r.json')
+        run_quiet(gh.cmd_merge, SimpleNamespace(candidates=cpath, ai=None, out=review))
+        link = os.path.join(self.tmp, 'link.json')
+        os.symlink(cpath, link)
+        size = os.path.getsize(cpath)
+        batch = os.path.join(self.tmp, 'batch-001.jsonl')
+        with open(batch, 'w', encoding='utf-8') as fh:
+            fh.write('{}\n')
+        cases = [
+            (gh.cmd_merge, SimpleNamespace(candidates=cpath, ai=None, out=cpath)),
+            (gh.cmd_merge, SimpleNamespace(candidates=cpath, ai=None, out=link)),          # same file through a link
+            (gh.cmd_review_sheet, SimpleNamespace(input=review, out=review)),
+            (gh.cmd_build_table, SimpleNamespace(review=review, decisions=review, out=review, force=False)),
+            (gh.cmd_ai_batch, SimpleNamespace(input=cpath, out=cpath, size=40)),
+            (gh.cmd_ai_batch, SimpleNamespace(input=batch, out=self.tmp, size=40)),                 # would delete its input
+            (gh.cmd_extract, SimpleNamespace(gamedata=self.tmp, out=self.tmp, dumps=None, zones=None, gothic_dat=None, ou=None)),
+        ]
+        for fn, args in cases:
+            with self.assertRaises(SystemExit, msg=fn.__name__) as cm:
+                run_quiet(fn, args)
+            self.assertIn('refusing to write', str(cm.exception))
+        self.assertEqual(os.path.getsize(cpath), size)
+
+    def test_dat_sha(self):
+        p = os.path.join(self.tmp, 'GOTHIC.DAT')
+        with open(p, 'wb') as f:
+            f.write(make_script())
+        out = run_quiet(gh.cmd_dat_sha, SimpleNamespace(gamedata=self.tmp, gothic_dat=p))
+        import hashlib
+        self.assertEqual(out.strip(), hashlib.sha256(make_script()).hexdigest())
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_cleans_decisions(self):
+        js = re.search(r'// <clean-decisions>.*?// </clean-decisions>', gh.REVIEW_HTML, re.S).group(0)
+        raw = {'A': {'decision': 'accept', 'targets': ['zone:x newworld.zen', 5, 'bad', {'key': 'k'}]},
+               'B': {'decision': 'reject'}, 'C': {'decision': ''}, 'D': {'decision': 'maybe'},
+               'E': {'decision': 1}, 'F': 'accept', 'G': None, 'H': {'targets': []}}
+        prog = js + '\nprocess.stdout.write(JSON.stringify(cleanDecisions(JSON.parse(process.argv[1]))));' \
+                    '\nprocess.stdout.write("|" + JSON.stringify(cleanDecisions([1])) + JSON.stringify(cleanDecisions("x")));'
+        res = subprocess.run(['node', '-e', prog, json.dumps(raw)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        got, rest = res.stdout.split('|')
+        self.assertEqual(json.loads(got), {'A': {'decision': 'accept', 'targets': ['zone:x newworld.zen']},
+                                           'B': {'decision': 'reject'}, 'C': {'decision': ''}})
+        self.assertEqual(rest, '{}{}')
+        self.assertIn('cleanDecisions(JSON.parse(localStorage', gh.REVIEW_HTML)
+        self.assertIn('Object.assign(dec, cleanDecisions(conv))', gh.REVIEW_HTML)
 
 
 if __name__ == '__main__':

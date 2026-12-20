@@ -51,6 +51,8 @@ python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json --de
 
 Python 3 standard library only; `-I` keeps the game-data directory out of the import path. `extract` takes about 5 s.
 
+Every output is written to `<file>.tmp` and then renamed over the target, so an interrupted run never leaves half a file. Every subcommand refuses to start when an output path (after resolving links) is one of its inputs, e.g. `merge --out` = `--candidates`, or `ai-batch --in` pointing at a batch file it would delete. `dat-sha --gamedata <dir>` prints the SHA-256 of the `GOTHIC.DAT` that `extract` would read (used by `make-release.sh`).
+
 **Inputs of `extract`:**
 
 - `--gamedata`: the game dir. `GOTHIC.DAT` and `Ou.lsc` come from `_work/Data/Scripts/_compiled/` and `_work/Data/Scripts/content/CUTSCENE/` (case-insensitive), else from the `Data/*.vdf` archives; `--gothic-dat` and `--ou` name the files directly. `Ou.bin` (binary output units) is not supported.
@@ -104,7 +106,7 @@ The exact prompt is the `AI_PROMPT` and `LEAD_PROMPT` text in `gen-hints.py` (wr
 
 Keyboard: `j`/`k` or arrow keys move, `a` accept, `Enter` accept and go to the next row, `r` reject, `u` undo, `e` add a target (`Enter` in the target search picks the highlighted hit, `Escape` leaves it), `Backspace` remove the last target, `/` text search.
 
-Decisions are kept in the browser's `localStorage` (key `og-hints-decisions:<GOTHIC.DAT sha256>`) and exported with **Export hints-decisions.json** as a download; **Import** loads such a file back (asking first if it is for another `GOTHIC.DAT`).
+Only the decision values `accept`, `reject` and empty (undecided) are taken from `localStorage` or an imported file, with `<key> <world>` targets; anything else is dropped. Decisions are kept in the browser's `localStorage` (key `og-hints-decisions:<GOTHIC.DAT sha256>`) and exported with **Export hints-decisions.json** as a download; **Import** loads such a file back (asking first if it is for another `GOTHIC.DAT`).
 
 ```json
 {"schema": 1, "kind": "hints-decisions", "gothic_dat_sha256": "<64 hex>",
@@ -115,7 +117,7 @@ A decision without `targets` takes the row's proposed targets; bare key strings 
 
 ### `build-table`
 
-Writes `hints.tsv` from the accepted decisions only. It refuses when the decisions' `gothic_dat_sha256` differs from the review's (`--force` overrides) and skips, with a message, targets that are not valid keys of the given world and accepted hints left without a target.
+Writes `hints.tsv` from the accepted decisions only. It refuses when the decisions' `gothic_dat_sha256` differs from the review's (`--force` overrides) and skips, with a message, targets that are not valid keys of the given world, worlds other than the three game worlds and `*`, sources other than `[a-z_]+`, ids other than `[A-Z0-9_]+` and accepted hints left without a target. Keys, ids and sources are matched in full and ASCII only (a trailing newline or a non-ASCII letter fails), and the table text is checked again before it is written.
 
 ## Keys
 

@@ -79,6 +79,27 @@ class Sym:
         return 'Sym(%d, %r)' % (self.idx, self.name)
 
 
+# ============================================================================================ output safety
+
+def write_atomic(path, text, encoding='utf-8'):
+    """Write the whole file to <path>.tmp, then rename it over <path>: a crash never leaves half a file."""
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding=encoding, newline='\n') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def refuse_overwrite(outputs, inputs):
+    """Exit if an output path is one of the inputs (same file or dir after resolving links)."""
+    real_in = {}
+    for p in inputs:
+        if p:
+            real_in[os.path.realpath(os.path.expanduser(p))] = p
+    for o in outputs:
+        if o and os.path.realpath(os.path.expanduser(o)) in real_in:
+            sys.exit('gen-hints: refusing to write %s: it is the input %s' % (o, real_in[os.path.realpath(os.path.expanduser(o))]))
+
+
 def parse_dat(data):
     """Parse GOTHIC.DAT bytes into (symbols, code)."""
     p = 1  # version byte
@@ -897,6 +918,11 @@ def make_candidates(ex, ou, lookup):
 
 def cmd_extract(a):
     gd = os.path.expanduser(a.gamedata)
+    out = os.path.expanduser(a.out)
+    dumps = os.path.expanduser(a.dumps) if a.dumps else os.path.join(out, 'dumps')
+    path = os.path.join(out, 'hint-candidates.json')
+    zones_path = a.zones or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'game', 'mapzonedata.cpp')
+    refuse_overwrite([out, path], [a.gamedata, a.dumps, zones_path, a.gothic_dat, a.ou])
     dat, dat_src = (open(a.gothic_dat, 'rb').read(), a.gothic_dat) if a.gothic_dat else \
         find_game_file(gd, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
     if dat is None:
@@ -905,11 +931,8 @@ def cmd_extract(a):
         find_game_file(gd, 'Scripts/content/CUTSCENE/OU.LSC', 'OU.LSC')
     if lsc is None:
         sys.exit('gen-hints: Ou.lsc not found under %s; pass --ou (the binary ou.bin is not supported yet)' % gd)
-    zones_path = a.zones or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'game', 'mapzonedata.cpp')
     with open(zones_path, encoding='utf-8') as f:
         zones = parse_zones(f.read())
-    out = os.path.expanduser(a.out)
-    dumps = os.path.expanduser(a.dumps) if a.dumps else os.path.join(out, 'dumps')
     points, item_vobs = read_dumps(dumps)
     if not points:
         print('gen-hints: warning: no world dumps in %s; waypoints, homes, spawns and item places stay unknown' % dumps)
@@ -921,12 +944,10 @@ def cmd_extract(a):
     lookup = build_lookup(ex, zones, points, item_vobs)
     cands, stats = make_candidates(ex, ou, lookup)
     os.makedirs(out, exist_ok=True)
-    path = os.path.join(out, 'hint-candidates.json')
     doc = dict(schema=SCHEMA, kind='hint-candidates', gothic_dat_sha256=sha, gothic_dat=dat_src, ou=ou_src,
                note='LOCAL ONLY: contains game text. Never commit, attach or publish this file (D111 #10).',
                candidates=cands, lookup=lookup)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(doc, f, ensure_ascii=False, indent=None, separators=(',', ':'))
+    write_atomic(path, json.dumps(doc, ensure_ascii=False, separators=(',', ':')))
     print('gen-hints: GOTHIC.DAT sha256 %s (%d symbols), %d output units' % (sha, len(script.syms), len(ou)))
     print('gen-hints: %d dialog lines (%d NPC), %d log entries, %d infos, %d choices' % (
         len(ex['lines']), stats['npc lines'], len(ex['logs']), len(ex['infos']), len(ex['choices'])))
@@ -974,13 +995,16 @@ Look up keys you need in keys.tsv. Do not write any other file, do not copy text
 
 
 def cmd_ai_batch(a):
+    out = os.path.expanduser(a.out)
+    fixed = [os.path.join(out, x) for x in ('keys.tsv', 'PROMPT.md', 'README.txt')]
+    refuse_overwrite([out] + fixed + glob.glob(os.path.join(out, 'batch-*.jsonl')), [a.input])
     doc = load_json(a.input, 'hint-candidates')
     cands, lookup = doc['candidates'], doc['lookup']
     idx = target_index(lookup)
     labels = {}
     for (w, k), label in idx.items():
         labels.setdefault(k, (w, label))
-    out = os.path.expanduser(a.out)
+    batches = [os.path.join(out, 'batch-%03d.jsonl' % (i + 1)) for i in range((len(cands) + a.size - 1) // a.size)]
     os.makedirs(out, exist_ok=True)
     for old in glob.glob(os.path.join(out, 'batch-*.jsonl')):
         os.remove(old)
@@ -988,35 +1012,33 @@ def cmd_ai_batch(a):
     n = 0
     for i in range(0, len(cands), a.size):
         n += 1
-        with open(os.path.join(out, 'batch-%03d.jsonl' % n), 'w', encoding='utf-8') as f:
-            for c in cands[i:i + a.size]:
-                keys = []
-                for t in c['targets']:
-                    keys.append(t['key'])
-                for m in c['mentions']:
-                    if m['key']:
-                        keys.append(m['key'])
-                h = c.get('speaker_home')
-                if h and h.get('zone'):
-                    keys.append('zone:' + h['zone'])
-                if c['speaker'] and c['speaker'] != 'HERO' and ('npc:' + c['speaker']) in labels:
-                    keys.append('npc:' + c['speaker'])
-                keys = list(dict.fromkeys(k for k in keys if k in labels))
-                rec = dict(id=c['id'], source=c['source'], speaker=c['speaker_name'] or c['speaker'],
-                           speaker_home=('%s, %s' % (zname.get((h['world'], h['zone']), h['wp']), WORLD_LABELS.get(h['world'], h['world'])))
-                           if h else '', topic=c['topic'], title=c['title'], question=c['question'], text=c['text'],
-                           info_logs=c['info_logs'],
-                           keys=[dict(key=k, world=labels[k][0], label=labels[k][1]) for k in keys])
-                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
-    with open(os.path.join(out, 'keys.tsv'), 'w', encoding='utf-8') as f:
-        f.write('key\tworld\tlabel\n')
-        for (w, k), label in sorted(idx.items(), key=lambda e: (e[0][1], e[0][0] or '')):
-            f.write('%s\t%s\t%s\n' % (k, w or '', label))
-    with open(os.path.join(out, 'PROMPT.md'), 'w', encoding='utf-8') as f:
-        f.write(AI_PROMPT)
-    with open(os.path.join(out, 'README.txt'), 'w', encoding='utf-8') as f:
-        f.write('LOCAL ONLY: these files contain game text. Never commit, attach or publish them (D111 #10).\n\n'
-                'Prompt for the classifier agent:\n\n' + LEAD_PROMPT.format(dir=out, first='001', last='%03d' % n) + '\n')
+        lines = []
+        for c in cands[i:i + a.size]:
+            keys = []
+            for t in c['targets']:
+                keys.append(t['key'])
+            for m in c['mentions']:
+                if m['key']:
+                    keys.append(m['key'])
+            h = c.get('speaker_home')
+            if h and h.get('zone'):
+                keys.append('zone:' + h['zone'])
+            if c['speaker'] and c['speaker'] != 'HERO' and ('npc:' + c['speaker']) in labels:
+                keys.append('npc:' + c['speaker'])
+            keys = list(dict.fromkeys(k for k in keys if k in labels))
+            rec = dict(id=c['id'], source=c['source'], speaker=c['speaker_name'] or c['speaker'],
+                       speaker_home=('%s, %s' % (zname.get((h['world'], h['zone']), h['wp']), WORLD_LABELS.get(h['world'], h['world'])))
+                       if h else '', topic=c['topic'], title=c['title'], question=c['question'], text=c['text'],
+                       info_logs=c['info_logs'],
+                       keys=[dict(key=k, world=labels[k][0], label=labels[k][1]) for k in keys])
+            lines.append(json.dumps(rec, ensure_ascii=False) + '\n')
+        write_atomic(batches[n - 1], ''.join(lines))
+    keys = ['key\tworld\tlabel\n'] + ['%s\t%s\t%s\n' % (k, w or '', label)
+                                       for (w, k), label in sorted(idx.items(), key=lambda e: (e[0][1], e[0][0] or ''))]
+    write_atomic(fixed[0], ''.join(keys))
+    write_atomic(fixed[1], AI_PROMPT)
+    write_atomic(fixed[2], 'LOCAL ONLY: these files contain game text. Never commit, attach or publish them (D111 #10).\n\n'
+                 'Prompt for the classifier agent:\n\n' + LEAD_PROMPT.format(dir=out, first='001', last='%03d' % n) + '\n')
     print('gen-hints: %d candidates -> %d batches of up to %d in %s (+ keys.tsv with %d keys, PROMPT.md, README.txt)' % (
         len(cands), n, a.size, out, len(idx)))
 
@@ -1075,6 +1097,9 @@ def key_worlds(idx):
 
 
 def cmd_merge(a):
+    ai_dir = os.path.expanduser(a.ai) if a.ai else None
+    ai_files = glob.glob(os.path.join(ai_dir, 'answers*.json*')) if ai_dir else []
+    refuse_overwrite([a.out], [a.candidates, ai_dir] + ai_files)
     doc = load_json(a.candidates, 'hint-candidates')
     lookup = doc['lookup']
     idx = target_index(lookup)
@@ -1119,8 +1144,7 @@ def cmd_merge(a):
                note='LOCAL ONLY: contains game text. Never commit, attach or publish this file (D111 #10).',
                rows=rows, keys=[[k, w or '', labels[k]] for (w, k) in sorted(idx, key=lambda e: (e[1], e[0] or ''))])
     path = os.path.expanduser(a.out)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
+    write_atomic(path, json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     print('gen-hints: %d rows, %d AI answers matched (%d unreadable lines, %d unknown target keys dropped); proposals %s' % (
         len(rows), stats['ai answered'], bad, invalid,
         {k[9:]: v for k, v in sorted(stats.items()) if k.startswith('proposal ')}))
@@ -1187,8 +1211,22 @@ for (const [k, w, l] of KEYS) LABEL[k + ' ' + w] = l;
 const toExport = ts => ts.map(t => { const [key, world] = t.split(' '); return {key, world}; });
 const fromExport = ts => ts.map(t => typeof t === 'string' ? t : t.key + ' ' + t.world);
 const WL = {'newworld.zen': 'Khorinis', 'oldworld.zen': 'Valley of Mines', 'addonworld.zen': 'Jharkendar', '*': 'any world (live lookup)'};
+// <clean-decisions> (unit-tested in tools/dev/tests): keep only decisions "accept", "reject" or "" with
+// "<key> <world>" string targets; anything else from localStorage or an imported file is dropped.
+function cleanDecisions(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, d] of Object.entries(raw)) {
+    if (!d || typeof d !== 'object' || !['accept', 'reject', ''].includes(d.decision)) continue;
+    const c = {decision: d.decision};
+    if (Array.isArray(d.targets)) c.targets = d.targets.filter(t => typeof t === 'string' && /^\S+ \S+$/.test(t));
+    out[id] = c;
+  }
+  return out;
+}
+// </clean-decisions>
 let dec = {};
-try { dec = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { dec = {}; }
+try { dec = cleanDecisions(JSON.parse(localStorage.getItem(STORE) || '{}')); } catch (e) { dec = {}; }
 const save = () => localStorage.setItem(STORE, JSON.stringify(dec));
 const rowTargets = r => (dec[r.id] && dec[r.id].targets) ? dec[r.id].targets : r.proposed.map(t => t.key + ' ' + t.world);
 const rowWorlds = r => { const s = new Set(rowTargets(r).map(t => t.split(' ')[1])); if (!s.size && r.home_world) s.add(r.home_world); return s; };
@@ -1292,7 +1330,10 @@ document.getElementById('importBtn').onclick = () => document.getElementById('im
 document.getElementById('import').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   f.text().then(t => { const j = JSON.parse(t); if (j.gothic_dat_sha256 !== D.gothic_dat_sha256 && !confirm('Decisions are for another GOTHIC.DAT. Import anyway?')) return;
-    for (const [id, d] of Object.entries(j.decisions || {})) dec[id] = {decision: d.decision, targets: fromExport(d.targets || [])};
+    const conv = {};
+    for (const [id, d] of Object.entries(j.decisions || {}))
+      if (d && typeof d === 'object') conv[id] = {decision: d.decision, targets: Array.isArray(d.targets) ? fromExport(d.targets.filter(t => t && (typeof t === 'string' || typeof t === 'object'))) : undefined};
+    Object.assign(dec, cleanDecisions(conv));
     save(); render(); });
 };
 render();
@@ -1301,22 +1342,26 @@ render();
 
 
 def cmd_review_sheet(a):
+    refuse_overwrite([a.out], [a.input])
     doc = load_json(a.input, 'hints-review')
     data = json.dumps(dict(schema=doc['schema'], gothic_dat_sha256=doc['gothic_dat_sha256'], rows=doc['rows'], keys=doc['keys']),
                       ensure_ascii=False, separators=(',', ':'))
     data = data.replace('</', '<\\/').replace('<!--', '<\\!--')
     html = REVIEW_HTML.replace('__DATA__', data)
     path = os.path.expanduser(a.out)
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(html)
+    write_atomic(path, html)
     shown = sum(1 for r in doc['rows'] if r['proposal'] != 'none')
     print('gen-hints: wrote %s (%d rows, %d with a proposal; local file, contains game text, never publish)' % (path, len(doc['rows']), shown))
 
 
 # ============================================================================================ table
 
-KEY_RE = re.compile(r'^(zone:\w+|place:\w+/\w+|npc:[A-Z0-9_]+|monster:[A-Z0-9_]+@[A-Z0-9_]+|item:[A-Z0-9_]+|wp:[A-Z0-9_]+)$')
-ID_RE = re.compile(r'^[A-Z0-9_]+$')
+# Used with fullmatch (no trailing newline slips through); ASCII only, so \w is [A-Za-z0-9_].
+KEY_RE = re.compile(r'zone:\w+|place:\w+/\w+|npc:[A-Z0-9_]+|monster:[A-Z0-9_]+@[A-Z0-9_]+|item:[A-Z0-9_]+|wp:[A-Z0-9_]+', re.ASCII)
+ID_RE = re.compile(r'[A-Z0-9_]+', re.ASCII)
+SOURCE_RE = re.compile(r'[a-z_]+', re.ASCII)
+SHA_RE = re.compile(r'[0-9a-f]{64}', re.ASCII)
+TABLE_WORLDS = set(WORLD_LABELS) | {ANY_WORLD}
 
 
 def table_header(sha):
@@ -1346,7 +1391,7 @@ def build_rows(review, decisions):
                 ws = sorted(idx.get(t, ()))
                 t = dict(key=t, world=r.get('home_world') if r.get('home_world') in ws else ws[0] if ws else '')
             k, w = t.get('key', ''), t.get('world', '')
-            if not KEY_RE.match(k) or w not in idx.get(k, ()):
+            if not isinstance(k, str) or not KEY_RE.fullmatch(k) or w not in TABLE_WORLDS or w not in idx.get(k, ()):
                 problems.append('%s: unknown target %s in %s' % (hid, k, w or 'no world'))
                 continue
             per_world.setdefault(w, [])
@@ -1355,8 +1400,11 @@ def build_rows(review, decisions):
         if not per_world:
             problems.append('%s: accepted without a valid target' % hid)
             continue
-        if not ID_RE.match(hid):
-            problems.append('%s: hint id is not [A-Z0-9_]' % hid)
+        if not ID_RE.fullmatch(hid):
+            problems.append('%r: hint id is not [A-Z0-9_]' % hid)
+            continue
+        if not isinstance(r.get('source'), str) or not SOURCE_RE.fullmatch(r['source']):
+            problems.append('%s: source %r is not [a-z_]' % (hid, r.get('source')))
             continue
         for w, ks in per_world.items():
             rows.append((hid, r['source'], w, ks))
@@ -1364,19 +1412,29 @@ def build_rows(review, decisions):
     return rows, problems
 
 
+def table_text(sha, rows):
+    """The whole hints.tsv as one string; checks every field again, so nothing malformed is ever written."""
+    if not SHA_RE.fullmatch(sha or ''):
+        raise ValueError('GOTHIC.DAT checksum is not 64 lower-case hex digits: %r' % sha)
+    out = [table_header(sha)]
+    for hid, src, w, ks in rows:
+        if not ID_RE.fullmatch(hid) or not SOURCE_RE.fullmatch(src) or w not in TABLE_WORLDS or not ks \
+                or not all(KEY_RE.fullmatch(k) for k in ks):
+            raise ValueError('invalid table row: %r' % ((hid, src, w, ks),))
+        out.append('\t'.join([hid, src, w] + ks) + '\n')
+    return ''.join(out)
+
+
 def write_table(path, sha, rows):
-    with open(path, 'w', encoding='ascii', newline='\n') as f:
-        f.write(table_header(sha))
-        for hid, src, w, ks in rows:
-            f.write('\t'.join([hid, src, w] + ks) + '\n')
+    write_atomic(path, table_text(sha, rows), encoding='ascii')
 
 
 def read_table(path):
     """Parse a hints.tsv (the runtime contract, docs/tech/hints.md): (schema, sha, rows)."""
     with open(path, encoding='ascii') as f:
         lines = f.read().split('\n')
-    m = re.match(r'^# opengothic-hints v(\d+) gothic_dat_sha256=([0-9a-f]{64})$', lines[0])
-    if not m or lines[1] != 'hint_id\tsource\tworld\ttargets':
+    m = re.fullmatch(r'# opengothic-hints v(\d+) gothic_dat_sha256=([0-9a-f]{64})', lines[0], re.ASCII)
+    if not m or len(lines) < 2 or lines[1] != 'hint_id\tsource\tworld\ttargets':
         raise ValueError('not a hints table')
     rows = []
     for ln in lines[2:]:
@@ -1385,11 +1443,15 @@ def read_table(path):
         c = ln.split('\t')
         if len(c) < 4:
             raise ValueError('short row: ' + ln)
+        if not ID_RE.fullmatch(c[0]) or not SOURCE_RE.fullmatch(c[1]) or c[2] not in TABLE_WORLDS \
+                or not all(KEY_RE.fullmatch(k) for k in c[3:]):
+            raise ValueError('invalid row: ' + ln)
         rows.append((c[0], c[1], c[2], c[3:]))
     return int(m.group(1)), m.group(2), rows
 
 
 def cmd_build_table(a):
+    refuse_overwrite([a.out], [a.review, a.decisions])
     review = load_json(a.review, 'hints-review')
     dec = load_json(a.decisions, 'hints-decisions')
     if dec.get('gothic_dat_sha256') != review['gothic_dat_sha256'] and not a.force:
@@ -1402,6 +1464,19 @@ def cmd_build_table(a):
     write_table(path, review['gothic_dat_sha256'], rows)
     print('gen-hints: wrote %s: %d rows for %d hints (%d skipped); ids only, no text' % (
         path, len(rows), len({r[0] for r in rows}), len(problems)))
+
+
+def cmd_dat_sha(a):
+    """Print the SHA-256 of the GOTHIC.DAT that extract would read (make-release.sh compares it with hints.tsv)."""
+    gd = os.path.expanduser(a.gamedata)
+    if a.gothic_dat:
+        with open(a.gothic_dat, 'rb') as f:
+            dat = f.read()
+    else:
+        dat, _src = find_game_file(gd, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
+    if dat is None:
+        sys.exit('gen-hints: GOTHIC.DAT not found under %s' % gd)
+    print(hashlib.sha256(dat).hexdigest())
 
 
 # ============================================================================================ main
@@ -1437,6 +1512,10 @@ def main(argv=None):
     p.add_argument('--out', required=True)
     p.add_argument('--force', action='store_true', help='build even if the decisions are for another GOTHIC.DAT')
     p.set_defaults(func=cmd_build_table)
+    p = sub.add_parser('dat-sha', help='print the SHA-256 of the GOTHIC.DAT in --gamedata')
+    p.add_argument('--gamedata', required=True)
+    p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')
+    p.set_defaults(func=cmd_dat_sha)
     a = ap.parse_args(argv)
     if getattr(a, 'size', 1) < 1:
         ap.error('--size must be at least 1')

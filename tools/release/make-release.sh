@@ -10,7 +10,10 @@
 #
 # The bundle gets the locally generated hint table $OG_DEV_DIR/generated/hints.tsv
 # as Contents/Resources/hints.tsv if it exists (warning if not; the game then has
-# no dialog hints). The table is never in the repo (D-025, docs/tech/hints.md).
+# no dialog hints). The table must have a valid header, at least one row and the
+# checksum of the dev GOTHIC.DAT ($OG_DEV_DIR/gamedata), else the build stops
+# (--hints-any-dat skips the checksum comparison). The table is never in the repo
+# (D-025, docs/tech/hints.md).
 #
 # The build is a fresh Release build (CMAKE_BUILD_TYPE=Release) in a scratch
 # clone of the commit, never in a working tree (D-016, D-017):
@@ -45,6 +48,7 @@
 #   --no-rc          finals only: build without a (matching) RC, from -c or origin/master
 #   --ignore-review  finals only: build even if the hub reports open or rejected review items
 #   --no-smoke       finals only: skip the smoke start of the built app
+#   --hints-any-dat  bundle hints.tsv even if it was made for another GOTHIC.DAT than the dev one
 #   -n               dry run: run the checks (incl. the review summary), print the plan, write nothing
 #
 # Environment:
@@ -81,6 +85,7 @@ DRY=0
 NO_RC=0
 IGNORE_REVIEW=0
 SMOKE=1
+HINTS_ANY_DAT=0
 SMOKE_TIMEOUT=30   # seconds until the main menu must be up
 HUB_PORT="${WARFISH_DEV_PORT:-7430}"
 
@@ -94,8 +99,9 @@ while (( $# > 0 )); do
     --no-rc) NO_RC=1; shift ;;
     --ignore-review) IGNORE_REVIEW=1; shift ;;
     --no-smoke) SMOKE=0; shift ;;
+    --hints-any-dat) HINTS_ANY_DAT=1; shift ;;
     -n|--dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,52p' "${0:A}"; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "${0:A}"; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
@@ -234,14 +240,31 @@ info "changes    since $SINCE"
 info "output     $OUT"
 info "bundle id  $BUNDLE_ID"
 HINTS="$DEV/generated/hints.tsv"
-HINTS_MAGIC="# opengothic-hints v"
 if [[ ! -f "$HINTS" ]]; then
   HINTS=""
   warn "hints      no $DEV/generated/hints.tsv: the release has no dialog hints (docs/tech/hints.md)"
-elif [[ "$(head -n 1 "$HINTS")" != "$HINTS_MAGIC"* ]]; then
-  die "$HINTS is not a hint table (first line must start with '$HINTS_MAGIC'); rebuild it with tools/dev/gen-hints.py build-table"
 else
-  info "hints      $HINTS ($(( $(wc -l < "$HINTS") - 2 )) rows), bundled as Resources/hints.tsv"
+  # Same header rules as the game and gen-hints.py read_table (docs/tech/hints.md#table-format-hintstsv-schema-1).
+  hints_fix="rebuild it with tools/dev/gen-hints.py build-table"
+  hints_l1="$(sed -n 1p "$HINTS")"
+  hints_l2="$(sed -n 2p "$HINTS")"
+  [[ "$hints_l1" =~ '^# opengothic-hints v[0-9]+ gothic_dat_sha256=[0-9a-f]{64}$' ]] \
+    || die "$HINTS is not a hint table (line 1 must be '# opengothic-hints v<n> gothic_dat_sha256=<64 hex>'); $hints_fix"
+  [[ "$hints_l2" == $'hint_id\tsource\tworld\ttargets' ]] \
+    || die "$HINTS is not a hint table (line 2 must be the column line 'hint_id<TAB>source<TAB>world<TAB>targets'); $hints_fix"
+  hints_rows=$(tail -n +3 "$HINTS" | grep -cv -e '^#' -e '^$')
+  (( hints_rows > 0 )) || die "$HINTS has no rows; $hints_fix (or remove it to release without hints)"
+  hints_sha="${hints_l1##*gothic_dat_sha256=}"
+  dat_sha="$(python3 -I -B "$REPO/tools/dev/gen-hints.py" dat-sha --gamedata "$DEV/gamedata" 2>/dev/null)"
+  if [[ "$dat_sha" == "$hints_sha" ]]; then
+    info "hints      $HINTS ($hints_rows rows, GOTHIC.DAT checksum matches $DEV/gamedata), bundled as Resources/hints.tsv"
+  elif (( HINTS_ANY_DAT )); then
+    info "hints      $HINTS ($hints_rows rows), bundled as Resources/hints.tsv; made for GOTHIC.DAT $hints_sha, dev GOTHIC.DAT is ${dat_sha:-not found} (--hints-any-dat)"
+  elif [[ -z "$dat_sha" ]]; then
+    die "cannot read the dev GOTHIC.DAT under $DEV/gamedata to check $HINTS; fix the dev game data or pass --hints-any-dat"
+  else
+    die "$HINTS was made for GOTHIC.DAT $hints_sha, but the dev GOTHIC.DAT ($DEV/gamedata) is $dat_sha: the game would turn hints off. Regenerate the table (docs/tech/hints.md) or pass --hints-any-dat"
+  fi
 fi
 (( IS_RC )) || info "smoke      $( (( SMOKE )) && print "start once with a scratch OG_DEV_DIR, main menu within ${SMOKE_TIMEOUT}s" || print 'skipped (--no-smoke)')"
 if (( ! IS_RC )) && [[ -n "$RC_VERSION" ]] && (( ! NO_RC )); then
