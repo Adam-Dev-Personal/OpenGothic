@@ -73,7 +73,7 @@ static const char manifest[] = R"json({
  {"id": "dialog", "label": "Dialog", "group": "game",
   "description": "Conversation with an NPC, or a subtitle on screen",
   "docs": {"summary": "Dialog choices or spoken lines are on screen.",
-   "details": "Also active while only a subtitle is shown. Trading opens `inventory` with mode trade. Agents drive it with `dialog_skip` (skip the spoken line) and `dialog_choose` (pick `data.dialog.choices[index]`); `navigate in_world` with `save` or `newGame` leaves it by loading. A new game starts in Xardas' dialog.",
+   "details": "Also active while only a subtitle is shown. Trading opens `inventory` with mode trade. When a line unlocks a dialog hint (`data.hints`, L15-H2) the dialog waits after the line: the banner 'Hint unlocked' shows for 1.5 s (`data.hints.phase` banner), then the map may open (`document` with `params.hint`). Agents drive it with `dialog_skip` (skip the spoken line) and `dialog_choose` (pick `data.dialog.choices[index]`); `navigate in_world` with `save` or `newGame` leaves it by loading. A new game starts in Xardas' dialog.",
    "impacts": [{"ref": "data.questsActive", "effect": "Dialogs often start or finish quests"},
     {"ref": "data.player.xp", "effect": "Quests and learning give experience"}],
    "invariants": [{"path": "data.player", "op": "exists"}]}},
@@ -81,10 +81,13 @@ static const char manifest[] = R"json({
   "description": "A document or map is shown",
   "params": {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["document", "map"], "description": "map = map item with world coordinates; document = letter, book, recipe"},
-    "fog": {"type": "boolean", "description": "Only for kind map: true when the map view covers unexplored areas with fog of war (no map of the whole world carried, T2b)"}}},
+    "fog": {"type": "boolean", "description": "Only for kind map: true when the map view covers unexplored areas with fog of war (no map of the whole world carried, T2b)"},
+    "hint": {"type": "string", "description": "Only while the map was opened by a new dialog hint (L15-H2): its hint id. The world is paused until the map closes, then the dialog goes on"}}},
   "docs": {"summary": "Readable item (letter, book) or map item opened by script.",
+   "details": "A new dialog hint (`data.hints`) opens the map by itself after its banner when its target is in the current world and `data.settings.mapHintAutoJump` is 1: `params.hint` names it, `data.paused` is true until Esc, the map key or the inventory key closes the map (Esc closes an open context menu or dialog on the map first).",
    "impactedBy": [{"ref": "action:open_map", "effect": "Opens the map of the current world"},
-    {"ref": "action:open_document", "effect": "Uses a readable item"}],
+    {"ref": "action:open_document", "effect": "Uses a readable item"},
+    {"ref": "action:trigger_hint", "effect": "A new hint opens the map after its banner"}],
    "invariants": [{"path": "params.kind", "op": "in", "value": ["document", "map"]}]}},
  {"id": "console", "label": "Console", "group": "debug",
   "description": "Marvin developer console",
@@ -151,7 +154,12 @@ R"json("transitions": [
  {"from": "dialog", "to": "dialog", "action": "dialog_skip", "label": "skip line", "docs": {"summary": "Skips the spoken line"}},
  {"from": "dialog", "to": "video", "auto": true, "label": "cutscene", "docs": {"summary": "A dialog plays a cutscene video (e.g. Xardas at the start)"}},
  {"from": "video", "to": "dialog", "auto": true, "label": "video ends", "docs": {"summary": "The cutscene ends (or dialog_skip skips it) and the dialog goes on"}},
- {"from": "dialog", "to": "dialog", "action": "dialog_choose", "label": "choose", "docs": {"summary": "Picks a dialog choice"}}
+ {"from": "dialog", "to": "dialog", "action": "dialog_choose", "label": "choose", "docs": {"summary": "Picks a dialog choice"}},
+ {"from": "dialog", "to": "document", "auto": true, "label": "hint map", "docs": {"summary": "A line unlocked a dialog hint: after the banner the map opens and the world pauses (L15-H2)"},
+  "effects": [{"path": "data.paused", "op": "eq", "value": true}]},
+ {"from": "in_world", "to": "document", "auto": true, "label": "hint map", "docs": {"summary": "A quest log entry or trigger_hint unlocked a hint outside a dialog: banner, then the map (L15-H2)"}},
+ {"from": "document", "to": "dialog", "label": "close hint map", "docs": {"summary": "Esc, the map key or the inventory key closes the map of a hint: the world and the dialog go on (in_world when the hint came outside a dialog)"},
+  "effects": [{"path": "data.paused", "op": "eq", "value": false}]}
 ],
 )json"
 R"json("actions": [
@@ -229,7 +237,11 @@ R"json("actions": [
   "docs": {"summary": "Presses Esc or Home on the open map. Esc closes a popup first, then returns from a sub-map to the world map, else clears the zoom and selection, else closes the map. Home shows the whole world map and never closes. Result: `{open, zoom}`, zoom as data.mapZoom or null once the map is closed.", "impacts": [{"ref": "data.mapZoom", "effect": "Zoom, selection and sub-map reset"}]}},
  {"id": "map_opened_item", "label": "Mark a map item as opened", "availableIn": ["in_world", "document"],
   "params": {"type": "object", "required": ["op"], "properties": {"op": {"type": "string", "enum": ["add", "clear"]}, "item": {"type": "string", "description": "add: item instance name, e.g. ItWr_Map_NewWorld_City"}}},
-  "docs": {"summary": "Adds a map item to the set the hero has opened at least once, or clears the set (L15-T4, D111 #5): the store the game fills when the hero uses a map item from the inventory. The city map shows on a left click in the city only for an opened city map item. Result: `{items}` upper-case, saved with the next save game."}}
+  "docs": {"summary": "Adds a map item to the set the hero has opened at least once, or clears the set (L15-T4, D111 #5): the store the game fills when the hero uses a map item from the inventory. The city map shows on a left click in the city only for an opened city map item. Result: `{items}` upper-case, saved with the next save game."}},
+ {"id": "trigger_hint", "label": "Trigger dialog hint", "availableIn": ["in_world", "dialog"],
+  "params": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "Hint id from the loaded hints.tsv: an output unit name (dialog line) or LOG_<8 hex> (quest log entry)"}, "kind": {"type": "string", "enum": ["dialog", "log"], "description": "Default: log for LOG_ ids, else dialog; must match the table's source"}}},
+  "docs": {"summary": "Runs the code path a dialog line or a quest log entry takes (L15-H2, docs/tech/hints.md): stores the hint in this save and, if its targets are new, queues the 'Hint unlocked' banner and the map. Result: `{id, unlocked, alreadyUnlocked, banner}`; a second trigger of the same id changes nothing. Refused while hints are off (`data.hints.reason`) or for ids the table does not have. Disabled while hints are off.",
+   "impacts": [{"ref": "data.hints", "effect": "Id unlocked, pending hint and phase"}, {"ref": "data.mapStorage.hints", "effect": "+1"}]}}
 ],
 )json"
 R"json("flows": [
@@ -243,6 +255,12 @@ R"json("flows": [
     "expect": [{"path": "state", "op": "eq", "value": "inventory"}, {"path": "params.mode", "op": "eq", "value": "player"}]},
    {"do": "screenshot", "label": "inventory"},
    {"do": "action", "action": "close_inventory", "expect": [{"path": "state", "op": "eq", "value": "in_world"}]}]},
+ {"id": "hint-status", "name": "Dialog hints: table loaded, nothing pending", "product": "opengothic", "tags": ["hints"],
+  "description": "Loads the dev save and checks the hint runtime (L15-H2): the table is loaded (needs OG_HINTS or the app's hints.tsv with a matching GOTHIC.DAT checksum) and no hint is pending. To see the banner, run trigger_hint with an id from your local hints.tsv afterwards.",
+  "steps": [
+   {"do": "navigate", "state": "in_world", "params": {"save": 20}, "expect": [{"path": "state", "op": "eq", "value": "in_world"}]},
+   {"do": "assert", "expect": [{"path": "data.hints.phase", "op": "eq", "value": "none"}, {"path": "data.hints.queued", "op": "eq", "value": 0}]},
+   {"do": "assert", "expect": [{"path": "data.hints.loaded", "op": "eq", "value": true}], "continueOnFailure": true}]},
  {"id": "teleport-screenshot", "name": "Teleport and screenshot", "product": "opengothic", "tags": ["smoke", "world"],
   "description": "Loads the dev save, teleports the hero to a waypoint in Xardas' tower and takes a screenshot there.",
   "steps": [
@@ -457,13 +475,25 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "waypoint": {"type": ["object", "null"], "description": "The one active waypoint (shared per playthrough)", "properties": {"world": {"type": "string"}, "x": {"type": "integer"}, "z": {"type": "integer"}, "label": {"type": "string"}}},
    "openedMapItems": {"type": "array", "items": {"type": "string"}, "description": "Map items opened from the inventory at least once (per save)"},
    "hints": {"type": "integer", "description": "Unlocked dialog hints (per save)"}}},
+ "hints": {"type": ["object", "null"], "readOnly": true, "description": "Dialog hint runtime (L15-H2, docs/tech/hints.md); null without a game session", "properties": {
+   "loaded": {"type": "boolean", "description": "hints.tsv loaded; false: the feature is off"},
+   "reason": {"type": ["string", "null"], "description": "Why hints are off (no table, unreadable, bad header, unsupported schema v<n>, bad row <n>, GOTHIC.DAT unreadable, GOTHIC.DAT checksum differs from hints.tsv), null when loaded"},
+   "path": {"type": "string", "description": "The table path: OG_HINTS, else ../Resources/hints.tsv next to the executable"},
+   "rows": {"type": "integer", "description": "Table rows read"},
+   "rejected": {"type": "integer", "description": "Well-formed rows skipped because the hint store cannot hold them (id or name over 64, target over 160 characters, zone id not lower case)"},
+   "autoJump": {"type": "boolean", "description": "[GAME] mapHintAutoJump: open the map for a new hint in the current world"},
+   "unlockedCount": {"type": "integer", "description": "Hints unlocked in this save"},
+   "unlocked": {"type": "array", "items": {"type": "string"}, "description": "The last 64 unlocked hint ids, in unlock order"},
+   "phase": {"type": "string", "enum": ["none", "wait_line", "banner", "map"], "description": "wait_line: the line that unlocked it still plays; banner: 'Hint unlocked' shows; map: the map is open, the world paused"},
+   "queued": {"type": "integer", "description": "Hints waiting for their banner, the pending one included"},
+   "pending": {"type": ["object", "null"], "description": "The hint the banner or the map shows (HintRuntime::pending, the H3 hook)", "properties": {"id": {"type": "string"}, "source": {"type": "string", "enum": ["dialog", "log"]}, "world": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}, "description": "Target keys of the table row for that world"}, "inWorld": {"type": "boolean", "description": "The target is in the hero's world, so the map can open"}, "mapOpened": {"type": "boolean"}}}}},
  "questsActive": {"type": ["integer", "null"], "readOnly": true, "description": "Running quests in the quest log"},
  "dialog": {"type": ["object", "null"], "readOnly": true, "description": "Only while a dialog runs",
    "properties": {"choices": {"type": "array", "readOnly": true, "items": {"type": "string"}, "description": "Choice titles while the choice menu is shown, else empty"},
      "selected": {"type": ["integer", "null"], "readOnly": true, "description": "Highlighted choice, null while no choices are shown"}}},
  "paused": {"type": "boolean", "readOnly": true},
  "ui": {"type": "object", "readOnly": true, "properties": {"cursor": {"type": "boolean", "readOnly": true, "description": "Mouse cursor shown (MainWindow::uiCursor)"}}},
- "settings": {"type": "object", "readOnly": true, "properties": {"mouseCursorToggle": {"type": "integer", "readOnly": true, "description": "Gothic.ini [GAME] mouseCursorToggle"}}}
+ "settings": {"type": "object", "readOnly": true, "properties": {"mouseCursorToggle": {"type": "integer", "readOnly": true, "description": "Gothic.ini [GAME] mouseCursorToggle"}, "mapHintAutoJump": {"type": "integer", "readOnly": true, "description": "Gothic.ini [GAME] mapHintAutoJump (default 1): a new hint opens the map"}}}
 }}
 })json";
 

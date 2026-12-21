@@ -14,6 +14,7 @@ class Npc;
 class Interactive;
 class InventoryMenu;
 class GthFont;
+class DocumentMenu;
 
 class DialogMenu : public Tempest::Widget {
   public:
@@ -40,6 +41,15 @@ class DialogMenu : public Tempest::Widget {
     auto   choiceTitle(size_t i) const -> std::string_view { return choice[i].title; }
     size_t selectedChoice() const { return dlgSel; }
 
+    // dialog hints (L15-H2): the banner or the map of a new hint is showing; the dialog waits meanwhile
+    enum class HintPhase : uint8_t {
+      None,
+      WaitLine, // a hint is pending: the line (or the queued lines, for a log entry) plays to its end
+      Banner,   // "Hint unlocked", HintBannerTime ms
+      Map,      // the map is open for the hint, the world is paused
+      };
+    HintPhase hintPhase() const { return hint; }
+
     void print      (std::string_view msg);
     void printScreen(std::string_view msg, int x, int y, int time, const GthFont &font);
     void drawMsg    (Tempest::Painter& p, int offsetY);
@@ -64,6 +74,20 @@ class DialogMenu : public Tempest::Widget {
     size_t         choiceAt(Tempest::Point pos);
 
   private:
+    enum : uint64_t {
+      HintBannerTime  = 1500,
+      HintMapPollTime = 50,
+      };
+
+    bool hintHold() const { return hint==HintPhase::Banner || hint==HintPhase::Map; }
+    void tickHint(uint64_t dt);
+    void startHintMap();
+    void pollHintMap();
+    void endHint();
+    void resetHint();
+    void paintHint(Tempest::Painter& p);
+    DocumentMenu* documentMenu();
+
     const Tempest::Texture2d* tex    =nullptr;
     const Tempest::Texture2d* ambient=nullptr;
 
@@ -158,4 +182,9 @@ class DialogMenu : public Tempest::Widget {
     bool                                showSubtitles       = true;
     bool                                showSubtitlesPlayer = true;
     uint64_t                            choiceAnimTime      = 0;
+
+    HintPhase                           hint           = HintPhase::None;
+    uint64_t                            hintTime       = 0;
+    bool                                hintPaused     = false;
+    Tempest::Timer                      hintMapPoll;
   };

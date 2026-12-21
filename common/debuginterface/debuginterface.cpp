@@ -422,6 +422,8 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && ui.document.isMap();
     else if(id == "map_opened_item")
       on = on && world != nullptr && g.gameSession() != nullptr;
+    else if(id == "trigger_hint")
+      on = on && world != nullptr && g.gameSession() != nullptr && HintRuntime::tableStatus().loaded;
     if(!on)
       ret.push_back(id);
     }
@@ -674,6 +676,37 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     str(w, act.text);
     key(w, "output");
     w.RawValue(output.data(), output.size(), rapidjson::kArrayType);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "trigger_hint") {
+    // the path a dialog line or a log entry takes (HintRuntime::trigger); DialogMenu shows banner and map
+    auto game = g.gameSession();
+    if(world == nullptr || game == nullptr)
+      return fail(what + "no game is running");
+    const auto& st = HintRuntime::tableStatus();
+    if(!st.loaded)
+      return fail(what + "hints are off: " + st.reason + " (" + DebugProtocol::validUtf8(st.path) + ")");
+    const auto* h = HintRuntime::table()->find(act.text);
+    if(h == nullptr)
+      return fail(what + "\"" + DebugProtocol::validUtf8(act.text) + "\" is not in the hint table");
+    const auto src = act.log ? HintRuntime::Source::Log : HintRuntime::Source::Dialog;
+    if(h->source != src) {
+      const std::string kind = h->source == HintRuntime::Source::Log ? "log" : "dialog";
+      return fail(what + "\"" + DebugProtocol::validUtf8(act.text) + "\" is a " + kind + " hint");
+      }
+    const bool known  = game->mapHints().contains(act.text);
+    const bool queued = !known && game->hintRuntime().trigger(*game, act.text, src);
+    w.StartObject();
+    key(w, "id");
+    str(w, act.text);
+    key(w, "unlocked");
+    w.Bool(!known && game->mapHints().contains(act.text));
+    key(w, "alreadyUnlocked");
+    w.Bool(known);
+    key(w, "banner");
+    w.Bool(queued);
     w.EndObject();
     return success(sb.GetString());
     }
@@ -1352,6 +1385,13 @@ void DebugInterface::deriveState(DebugProtocol::Snapshot& s) {
       key(w, "fog");
       w.Bool(documentFog);
       }
+    if(ui.dialogs.hintPhase() == DialogMenu::HintPhase::Map) {
+      // the map a new dialog hint opened (L15-H2); the world is paused until it closes
+      auto game = g.gameSession();
+      auto p    = game != nullptr ? game->hintRuntime().pending() : nullptr;
+      key(w, "hint");
+      str(w, p != nullptr ? p->id : std::string());
+      }
     w.EndObject();
     s.params = sb.GetString();
     }
@@ -1761,6 +1801,82 @@ auto DebugInterface::buildData() -> std::string {
     w.Null();
     }
 
+  // dialog hints (L15-H2): the table, what this save unlocked, what the banner or the map shows
+  key(w, "hints");
+  if(g.gameSession() != nullptr) {
+    auto&       gs  = *g.gameSession();
+    const auto& st  = HintRuntime::tableStatus();
+    const auto& run = gs.hintRuntime();
+    w.StartObject();
+    key(w, "loaded");
+    w.Bool(st.loaded);
+    key(w, "reason");
+    if(st.loaded)
+      w.Null();
+    else
+      str(w, st.reason);
+    key(w, "path");
+    str(w, DebugProtocol::validUtf8(st.path));
+    key(w, "rows");
+    w.Uint64(st.rows);
+    key(w, "rejected");
+    w.Uint64(st.rejected);
+    key(w, "autoJump");
+    w.Bool(HintRuntime::autoJump());
+    const auto& list = gs.mapHints().hints();
+    key(w, "unlockedCount");
+    w.Uint64(list.size());
+    key(w, "unlocked"); // the last 64, in unlock order
+    w.StartArray();
+    for(size_t i = list.size() > 64 ? list.size() - 64 : 0; i < list.size(); ++i)
+      str(w, list[i].id);
+    w.EndArray();
+    key(w, "phase");
+    switch(ui.dialogs.hintPhase()) {
+      case DialogMenu::HintPhase::None:
+        str(w, "none");
+        break;
+      case DialogMenu::HintPhase::WaitLine:
+        str(w, "wait_line");
+        break;
+      case DialogMenu::HintPhase::Banner:
+        str(w, "banner");
+        break;
+      case DialogMenu::HintPhase::Map:
+        str(w, "map");
+        break;
+      }
+    key(w, "queued");
+    w.Uint64(run.queued());
+    key(w, "pending");
+    if(auto p = run.pending()) {
+      w.StartObject();
+      key(w, "id");
+      str(w, p->id);
+      key(w, "source");
+      str(w, p->source == HintRuntime::Source::Log ? "log" : "dialog");
+      key(w, "world");
+      str(w, p->world);
+      key(w, "targets");
+      w.StartArray();
+      for(auto& t : p->targets)
+        str(w, t);
+      w.EndArray();
+      key(w, "inWorld");
+      w.Bool(p->inWorld);
+      key(w, "mapOpened");
+      w.Bool(p->mapOpened);
+      w.EndObject();
+      }
+    else {
+      w.Null();
+      }
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
   key(w, "questsActive");
   auto quests = world != nullptr ? g.questLog() : nullptr;
   if(quests != nullptr) {
@@ -1805,6 +1921,8 @@ auto DebugInterface::buildData() -> std::string {
   w.StartObject();
   key(w, "mouseCursorToggle");
   w.Int(Gothic::settingsGetI("GAME", "mouseCursorToggle"));
+  key(w, "mapHintAutoJump");
+  w.Int(Gothic::settingsGetI("GAME", "mapHintAutoJump"));
   w.EndObject();
   w.EndObject();
   return sb.GetString();

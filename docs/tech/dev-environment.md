@@ -55,6 +55,7 @@ All arguments except `-g` are passed through; see upstream's [command-line argum
 | `OG_DEV_DIR` | `~/Dev/OpenGothic-dev` | dev dir root (`gamedata/`, `run/`) |
 | `OG_BIN` | `~/Dev/OpenGothic/build/opengothic/Gothic2Notr` | binary to start; set it to run a worktree's build |
 | `OG_STABLE_DIR` | `~/Library/Application Support/OpenGothic` | stable data dir the launcher refuses to use |
+| `OG_HINTS` | `<OG_DEV_DIR>/generated/hints.tsv` | dialog hint table the game reads ([hints.md](hints.md#runtime)); the launcher sets it only when it is unset, so a test table can be passed in. Without the file the hints are off (one `hints: off, no table (<path>)` line in `log.txt`) |
 
 The log of the last dev run is `~/Dev/OpenGothic-dev/run/log.txt`.
 

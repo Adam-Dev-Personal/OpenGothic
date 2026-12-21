@@ -1,11 +1,12 @@
 # Dialog hints: hint table and generator
 
-A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it can show "Hint unlocked" and the map with the target marked. The engine side (reading the table, the notification, the map marker) is L15-H2/H3 and not described here yet; this page covers the **hint table** and the offline tool that builds it. Decision: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat).
+A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it shows "Hint unlocked" and the map. This page covers the **hint table**, the offline tool that builds it and the engine side that reads it ([Runtime](#runtime)); the map marker is L15-H3. Decisions: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
 
 | Part | Status |
 | --- | --- |
 | H1: generator `tools/dev/gen-hints.py`, table format, release bundling | done (this page) |
-| H2/H3: runtime (load the table, "Hint unlocked", map marker) | planned |
+| H2: runtime (load the table, unlock, "Hint unlocked", open the map) | done ([Runtime](#runtime)) |
+| H3: map marker for the unlocked target | planned |
 
 ## Copyright rule
 
@@ -158,12 +159,40 @@ LOG_1A2B3C4D	log	newworld.zen	zone:<zone>
 
 **Where the engine finds the table** (first match wins):
 
-1. Dev: the environment variable `OG_HINTS` (absolute path). `tools/dev/run-dev.sh` is to set it to `$OG_DEV_DIR/generated/hints.tsv` when unset (H2 adds that; `run-dev.sh` is unchanged by H1).
+1. Dev: the environment variable `OG_HINTS` (absolute path). [`tools/dev/run-dev.sh`](../../tools/dev/run-dev.sh) sets it to `$OG_DEV_DIR/generated/hints.tsv` when it is unset; a value the caller set (a test table) is kept.
 2. Release: `<app bundle>/Contents/Resources/hints.tsv`, i.e. `../Resources/hints.tsv` relative to the executable, bundled by [`make-release.sh`](../../tools/release/make-release.sh) ([release.md](release.md#the-release-bundle)).
 
 **Binding to the game data:** the engine computes the SHA-256 of the `GOTHIC.DAT` it loaded and compares it with the header. Table missing, unreadable, other schema or a different checksum → the hint feature is off for the session and the engine writes **one** log line saying why (path and reason, e.g. `hints: off, GOTHIC.DAT checksum differs from hints.tsv`). Nothing else changes; no error dialog.
 
 **Unlocking:** when an output unit listed as a `dialog` hint is played, or a log entry whose `LOG_` id is listed is added, the hint unlocks. The player gets one notification per **target key** (a key already unlocked by an earlier hint does not notify again). Targets in another world than the current one are allowed; the marker shows on that world's map. Monster, NPC and item targets resolve their position at runtime (live NPC, spawn waypoint, item placement) where possible.
+
+## Runtime
+
+Code: [`common/game/hinttable.*`](../../common/game/hinttable.h) (pure table reader, unlock rules, SHA-256, `LOG_` ids; unit-tested), [`common/game/hintruntime.*`](../../common/game/hintruntime.h) (table path and `GOTHIC.DAT` check, queue of pending notifications, owned by `GameSession`), [`common/ui/dialogmenu.*`](../../common/ui/dialogmenu.h) (when the banner and the map show).
+
+**Loading.** The table is read once per process, on the first dialog tick with a running game (or the first debug-interface query): path as above, then the SHA-256 of the `GOTHIC.DAT` the game loaded (same lookup as the script loader: VDF archives first, then `_work/Data/Scripts/_compiled/`). The result is one log line, either `hints: on, <N> rows (<path>)` (`hints: on, <N> rows, <K> rejected (<path>)` when rows were skipped, see below) or `hints: off, <reason> (<path>)`. Reasons: `no table` (no file), `too large` (over 32 MB), `unreadable` (read error, non-ASCII text, a path that is not valid UTF-8 in `OG_HINTS` or the install path), `bad header` (magic, column line, hash not 64 lower-case hex, CRLF), `schema v<N> not supported`, `bad row <line>`, `GOTHIC.DAT unreadable`, `GOTHIC.DAT checksum differs from hints.tsv`. Any error leaves the whole table off (only rows the store cannot hold are skipped one by one, see below): no exceptions, no dialog. While off nothing is triggered, stored or shown.
+
+**Strict rows.** Like `build-table`: ids `[A-Z0-9_]+`, sources `[a-z_]+`, the three worlds or `*`, target keys as in [Keys](#keys), at least one target, LF only. Rows with an unknown source are skipped (not counted). Well-formed rows the hint store cannot hold (an id over 64 characters, a target `MapHints` cannot normalise: a name over 64 or a key over 160 characters, a zone id that is not lower case) are skipped and counted as `rejected` in the log line and `data.hints.rejected`; the rest of the table stays on. Rejected as well, since the format says "no duplicates": a (hint, world) pair twice, a target twice in one row, one id with both known sources.
+
+**Triggers.**
+
+- Dialog: `DialogMenu::aiOutput`, only when a line really starts playing (not while the previous line still runs), with the output-unit name upper-cased. The hero's own lines count too (they are output units as well); the table only lists the lines that are hints.
+- Log: `Log_AddEntry` / `B_LogEntry` (`GameScript::log_addentry`) with `LOG_` + FNV-1a 32 of the entry text. The text is hashed as the raw cp1252 bytes the script passes; the five bytes cp1252 leaves undefined (`0x81 0x8D 0x8F 0x90 0x9D`) hash as `?`, like `gen-hints.py`'s `encode("cp1252", "replace")`.
+- Without a running game session nothing happens.
+
+**Unlocking.** A hint id unlocks once per save: if the save's hint store ([map.md](map.md), T2's `MapHints`, sidecar file) already has the id, nothing happens, also for ids unlocked before the save was loaded. Otherwise one record is stored: the row of the current world if there is one, else the `*` row, else the first row; its first target, with `place:<zone>/<key>` stored as `zone:<zone>` (the store keeps zones, NPCs, items, waypoints and monster groups); world = that row's world (the current world for `*`); time = world time. The full target list stays in the table.
+
+**Notification.** One notification per target key: when every target of the new hint is already covered by an earlier unlocked hint (its table rows in the same world, or the stored record for ids no longer in the table; `*` matches any world on either side), the hint is stored silently and marked seen. Otherwise a notification is queued:
+
+1. The dialog line plays to its end. Meanwhile the dialog does not take the next line (`aiOutput`, `aiPrintScr` and `aiClose` wait), and skipping the line (`skipPhrase`) still shows the hint. Log hints wait until the current line is done. In a cutscene or video the notification waits until it is over.
+2. **"Hint unlocked"** shows for about 1.5 s (English, top centre).
+3. If the hint has a target in the world the hero is in when the banner ends (checked again then: the hero may have changed worlds while it waited) and `[GAME] mapHintAutoJump` is on (default 1): the world pauses (`Gothic::pushPause`), the map of the current world opens (`GameScript::playerWorldMap`; the pause starts only once the map is open, the map view the map key shows when the hero has no whole-world map; it needs no map item). When it closes, the pause ends and the dialog continues. Target only in another world, auto-jump off, or the map cannot open (a world without a map view such as Irdorath, Gothic I, another document already open): the banner only.
+
+The pause is released on every exit (map closed, world change, session end, menu destroyed). When the banner is done the record gets the seen flag (`MapHints::FlagSeen`, bit 0 of the record flags). The queue belongs to the session: a world change keeps it (the hint shows in the new world), and after a load or a new game the session queues once the records of the save that are not seen yet and still in the table, so a save made while a hint waited shows it again after loading. A hero who is dead gets the banner only.
+
+**H3 hook.** `GameSession::hintRuntime().pending()` returns the notification being shown (`id`, record `world`, the table `targets` of that world, `source`, `inWorld`) and `mapOpened`, which is set right before the map opens for it. While the map is open, `DialogMenu::hintPhase()` is `HintPhase::Map`. H3 reads these to mark and centre the target; H2 draws no marker.
+
+**Debug interface.** `data.hints` (state, unlocked ids, pending notification) and the action `trigger_hint {id, kind?}`, which runs the same unlock path as a dialog line or log entry: [debug-interface.md](debug-interface.md).
 
 ## Tests
 
@@ -173,4 +202,6 @@ Synthetic fixtures only (a tiny made-up script compiled into the DAT layout in t
 python3 -I -B -m unittest discover -s tools/dev/tests
 ```
 
-They cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers, review-sheet escaping and the table round trip with the checksum guard.
+The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows.
+
+The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers, review-sheet escaping and the table round trip with the checksum guard.

@@ -574,6 +574,23 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
       }
     return true;
     }
+  if(id == "trigger_hint") {
+    if(unknownKeys(doc, {"id", "kind"}, what, error) || !stringArg(doc, {"id"}, out.text, what, error))
+      return false;
+    for(auto& ch : out.text)
+      if(ch >= 'a' && ch <= 'z')
+        ch = char(ch - 'a' + 'A');
+    out.log = out.text.rfind("LOG_", 0) == 0;
+    if(auto k = member(doc, {"kind"})) {
+      const std::string_view kind = k->IsString() ? std::string_view(k->GetString(), k->GetStringLength()) : "";
+      if(kind != "dialog" && kind != "log") {
+        error = what + ": parameter \"kind\" must be dialog or log";
+        return false;
+        }
+      out.log = kind == "log";
+      }
+    return true;
+    }
   for(auto i : {"heal", "quick_save", "open_inventory", "close_inventory", "open_map", "dialog_skip"})
     if(id == i)
       return true;
