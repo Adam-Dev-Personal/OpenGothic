@@ -14,6 +14,7 @@
 
 #include "game/gamesession.h"
 #include "game/mapfog.h"
+#include "game/mapitemrects.h"
 #include "ui/mapprojection.h"
 #include "world/objects/interactive.h"
 #include "world/objects/npc.h"
@@ -49,6 +50,9 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   fogValid = false;
   // zoom and pan are not saved: every document opens showing the whole map
   view.reset();
+  clearSelection();
+  parent.reset();
+  subMap.clear();
   leftDown  = false;
   dragging  = false;
   lastClick = LastClick();
@@ -72,6 +76,9 @@ void DocumentMenu::close() {
   active=false;
   leftDown = false;
   dragging = false;
+  clearSelection();
+  parent.reset();
+  subMap.clear();
   resetPinUi();
   hoverZone      = -1;
   hoverPlaceZone = -1;
@@ -138,11 +145,12 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
     const Point    centre = Point(int(viewR.x + viewR.w * 0.5f), int(viewR.y + viewR.h * 0.5f));
     const char32_t ch     = char32_t(e.code);
     if(e.key == Event::K_Home) {
-      view.reset();
-      pinHover(mousePos);
-      update();
+      resetView();
       return;
       }
+    // Esc steps back before it closes: sub-map -> world map, zoom or selection -> whole map (L15-T4)
+    if(e.key == Event::K_ESCAPE && backStep())
+      return;
     if(ch == U'+' || ch == U'=') {
       zoomBy(MapView::Step, centre);
       return;
@@ -281,8 +289,8 @@ void DocumentMenu::leftClick(const Point& pos) {
   const Point    d     = pos - lastClick.pos;
   const int      slack = 2 * DragThreshold;
   if(lastClick.empty && now - lastClick.time <= DoubleClickMs && d.x * d.x + d.y * d.y <= slack * slack) {
-    // double click on an empty spot: show the whole map again
-    view.reset();
+    // double click on empty parchment: show the whole map again
+    resetView();
     lastClick = LastClick();
     pinHover(pos);
     return;
@@ -291,17 +299,189 @@ void DocumentMenu::leftClick(const Point& pos) {
   LastClick click;
   click.time  = now;
   click.pos   = pos;
-  click.empty = inRectF(viewRect(pageLayout()), float(pos.x), float(pos.y)) && pickerCellAt(pos) < 0 && pinAt(pos) < 0;
+  const bool onMap =
+      inRectF(viewRect(pageLayout()), float(pos.x), float(pos.y)) && pickerCellAt(pos) < 0 && pinAt(pos) < 0;
+  // only a click outside every discovered zone counts for the double click reset: a click on a zone zooms to it
+  click.empty        = onMap && zoneAt(pos) < 0;
   const bool wasOpen = pickerOpen;
   const bool handled = pinPress(pos, Event::ButtonLeft);
-  if(click.empty && !handled && !wasOpen)
+  if(onMap && !handled && !wasOpen)
     leftClickMap(pos);
   lastClick = click;
   }
 
-void DocumentMenu::leftClickMap(const Point&) {
-  // T4: click to zoom. A left click on empty parchment places no pin any more (D111 #1: pins come from the
-  // right-click menu); nothing happens here yet.
+void DocumentMenu::leftClickMap(const Point& pos) {
+  // L15-T4 (D-028): zoom to the discovered zone under the pointer and highlight it; nothing on parchment outside
+  // every zone. The zone's own map item (city map), when the hero opened it, is shown instead of the world map.
+  const int zi = zoneAt(pos);
+  if(zi < 0)
+    return;
+  const auto& zone = MapZones::all()[size_t(zi)];
+  if(zi == selectedZone && view.isZoomed())
+    return; // the selected area is already shown
+  showSubMap(zone);
+  focusOn(FocusTarget::ofZone(zone.id), true);
+  }
+
+// The zone's own map item when the hero used it once: swaps the document, keeps the world map as parent.
+bool DocumentMenu::showSubMap(const MapZones::Zone& zone) {
+  auto game  = Gothic::inst().gameSession();
+  auto world = Gothic::inst().world();
+  auto pl    = Gothic::inst().player();
+  auto item  = MapItemRects::forZone(zone);
+  if(game == nullptr || world == nullptr || pl == nullptr || item == nullptr || !isMap() || pinWorld.empty() ||
+     !game->mapOpenedItems().contains(MapOpenedItems::upper(item->item)))
+    return false;
+  const auto& wb = document.wbounds;
+  if(wb.x == item->left && wb.y == item->top && wb.w == item->right - item->left && wb.h == item->bottom - item->top)
+    return false; // this document is the sub-map already
+  Show doc;
+  if(!world->script().captureMapItem(*pl, item->item, doc) || !MapProjection::isMapBounds(projRect(doc.wbounds)) ||
+     doc.pages.empty())
+    return false;
+  if(doc.wbounds.x != item->left || doc.wbounds.y != item->top || doc.wbounds.w != item->right - item->left ||
+     doc.wbounds.h != item->bottom - item->top)
+    return false; // the script's bounds differ from the table: plain zoom is safer than a wrong zone fit
+
+  ParentMap pm;
+  pm.doc          = document;
+  pm.view         = view;
+  pm.selection    = selection;
+  pm.selectedZone = selectedZone;
+  parent          = std::move(pm);
+  subMap          = MapOpenedItems::upper(item->item);
+
+  // as show(), but the world, the pins and the hero stay
+  document = doc;
+  fogValid = false;
+  view.reset();
+  clearSelection();
+  closePopups();
+  hoverZone      = -1;
+  hoverPlaceZone = -1;
+  hoverPlace     = -1;
+  hoverNpc.clear();
+  update();
+  return true;
+  }
+
+void DocumentMenu::popSubMap() {
+  if(!parent)
+    return;
+  document     = std::move(parent->doc);
+  view         = parent->view;
+  selection    = std::move(parent->selection);
+  selectedZone = parent->selectedZone;
+  parent.reset();
+  subMap.clear();
+  fogValid = false;
+  closePopups();
+  pinHover(mousePos);
+  update();
+  }
+
+void DocumentMenu::clearSelection() {
+  selection.clear();
+  selectedZone = -1;
+  }
+
+bool DocumentMenu::backStep() {
+  if(!isMap() || (!parent && !hasSelection() && !view.isZoomed()))
+    return false;
+  if(parent) {
+    popSubMap();
+    return true;
+    }
+  clearSelection();
+  view.reset();
+  pinHover(mousePos);
+  update();
+  return true;
+  }
+
+void DocumentMenu::resetView() {
+  if(!isMap())
+    return;
+  popSubMap();
+  clearSelection();
+  view.reset();
+  pinHover(mousePos);
+  update();
+  }
+
+std::string_view DocumentMenu::selectedZoneId() const {
+  auto all = MapZones::all();
+  return selectedZone >= 0 && size_t(selectedZone) < all.size() ? all[size_t(selectedZone)].id : std::string_view();
+  }
+
+auto DocumentMenu::highlightPoly() const -> std::span<const MapZones::Point> {
+  if(!selection.empty())
+    return selection;
+  if(auto zone = hoveredZone())
+    return zone->outline;
+  return {};
+  }
+
+int DocumentMenu::highlightIndex() const {
+  return !selection.empty() ? selectedZone : hoverZone;
+  }
+
+bool DocumentMenu::focusOn(const FocusTarget& target, bool highlight) {
+  auto pgs = pageLayout();
+  if(!isMap() || pgs.empty())
+    return false;
+  std::vector<MapZones::Point> poly;
+  int                          zoneIdx = -1;
+  if(!target.zone.empty()) {
+    auto all = MapZones::all();
+    for(size_t i = 0; i < all.size(); ++i)
+      if(all[i].world == pinWorld && all[i].id == target.zone) {
+        poly.assign(all[i].outline.begin(), all[i].outline.end());
+        zoneIdx = int(i);
+        }
+    }
+  else if(std::isfinite(target.x) && std::isfinite(target.z) && std::isfinite(target.w) && std::isfinite(target.h) &&
+          target.w != 0 && target.h != 0) {
+    const float x0 = std::min(target.x, target.x + target.w), x1 = std::max(target.x, target.x + target.w);
+    const float z0 = std::min(target.z, target.z + target.h), z1 = std::max(target.z, target.z + target.h);
+    poly           = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
+    }
+  if(poly.size() < 3)
+    return false;
+
+  // bounding box on the first page, clipped to it
+  const auto page = projRect(pgs[0].rect);
+  float      bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+  bool       first = true;
+  for(auto& pt : poly) {
+    float lx = 0, ly = 0;
+    if(!MapProjection::worldToPage(page, projRect(document.wbounds), pt.x, pt.z, lx, ly))
+      return false;
+    bx0   = first ? lx : std::min(bx0, lx);
+    bx1   = first ? lx : std::max(bx1, lx);
+    by0   = first ? ly : std::min(by0, ly);
+    by1   = first ? ly : std::max(by1, ly);
+    first = false;
+    }
+  bx0 = std::max(bx0, float(page.x));
+  by0 = std::max(by0, float(page.y));
+  bx1 = std::min(bx1, float(page.x + page.w));
+  by1 = std::min(by1, float(page.y + page.h));
+  if(!(bx1 > bx0) || !(by1 > by0))
+    return false; // outside the page
+
+  closePopups();
+  if(!view.fitRect(viewRect(pgs), MapView::RectF{bx0, by0, bx1 - bx0, by1 - by0}, 0.2f))
+    return false;
+  if(highlight) {
+    selection    = std::move(poly);
+    selectedZone = zoneIdx;
+    }
+  else
+    clearSelection();
+  pinHover(mousePos);
+  update();
+  return true;
   }
 
 auto DocumentMenu::pageLayout() const -> std::vector<PageRect> {
@@ -1452,6 +1632,7 @@ void DocumentMenu::drawPopups(Painter& p) {
 
 // --- map zones (T15) ---
 
+static constexpr float SelectedShade = 0.38f; // as ZoneShade, for the area selected by a click (L15-T4)
 static constexpr float ZoneShade = 0.12f; // everything but the hovered zone gets this much darker (D-020)
 
 static void drawSegment(Painter& p, const PointF& a, const PointF& b, float width, const Color& cl) {
@@ -1643,21 +1824,22 @@ void DocumentMenu::zoneHover(const Point& pos, bool zones, bool places) {
 void DocumentMenu::drawZoneShade(Painter& p, const MapView::RectF& viewR, const Rect& page, const Texture2d& back) {
   // with a zone under the pointer, the rest of the page gets slightly darker: shade the whole page, then draw
   // the hovered zone's part of the page texture again over it. Before the fog, so the fog stays as it is.
-  auto zone = hoveredZone();
-  if(zone == nullptr)
+  const auto outline = highlightPoly();
+  if(outline.empty())
     return;
   const auto clipR = pageClip(view, viewR, page);
   const auto sp    = view.toScreen(viewR, rectF(page));
   p.pushState();
   p.setScissor(clipR);
-  fillBox(p, sp.x, sp.y, sp.x + sp.w, sp.y + sp.h, Color(0.f, 0.f, 0.f, ZoneShade));
+  // a selected area (click to zoom) darkens its surroundings more than a hovered one
+  fillBox(p, sp.x, sp.y, sp.x + sp.w, sp.y + sp.h, Color(0.f, 0.f, 0.f, selection.empty() ? ZoneShade : SelectedShade));
 
-  const auto tris = MapZones::triangulate(zone->outline);
+  const auto tris = MapZones::triangulate(outline);
   float      sx[3] = {}, sy[3] = {}, tu[3] = {}, tv[3] = {};
   p.setBrush(back);
   for(size_t t = 0; t + 2 < tris.size(); t += 3) {
     for(size_t k = 0; k < 3; ++k) {
-      const auto& v  = zone->outline[tris[t + k]];
+      const auto& v  = outline[tris[t + k]];
       float       lx = 0, ly = 0;
       MapProjection::worldToPage(projRect(page), projRect(document.wbounds), v.x, v.z, lx, ly);
       view.toScreen(viewR, lx, ly, sx[k], sy[k]);
@@ -1730,15 +1912,24 @@ void DocumentMenu::drawZones(Painter& p, const MapView::RectF& viewR, const Rect
   p.setScissor(pageClip(view, viewR, page));
 
   // the hovered zone's boundary: a light line of about 2 px
-  if(auto zone = hoveredZone()) {
+  if(const auto outline = highlightPoly(); !outline.empty()) {
+    const bool          sel   = !selection.empty();
     const float         width = 2.f * scale;
     const Color         light(1.f, 0.96f, 0.82f, 1.f);
-    std::vector<PointF> pt(zone->outline.size());
+    const Color         dark(0.12f, 0.07f, 0.03f, 0.95f);
+    std::vector<PointF> pt(outline.size());
     for(size_t i = 0; i < pt.size(); ++i) {
-      const auto& v  = zone->outline[i];
+      const auto& v  = outline[i];
       float       lx = 0, ly = 0;
       MapProjection::worldToPage(projRect(page), projRect(document.wbounds), v.x, v.z, lx, ly);
       view.toScreen(viewR, lx, ly, pt[i].x, pt[i].y);
+      }
+    if(sel) {
+      // dark outline under a bright inner edge: readable on light and dark parchment alike
+      for(size_t i = 0; i < pt.size(); ++i) {
+        drawSegment(p, pt[i], pt[(i + 1) % pt.size()], width * 2.5f, dark);
+        fillCircle(p, pt[i].x, pt[i].y, width * 1.25f, dark);
+        }
       }
     for(size_t i = 0; i < pt.size(); ++i) {
       drawSegment(p, pt[i], pt[(i + 1) % pt.size()], width, light);
@@ -1766,7 +1957,7 @@ void DocumentMenu::drawZones(Painter& p, const MapView::RectF& viewR, const Rect
   std::vector<std::pair<float, size_t>> order; // (-area, zone), the hovered zone with the lowest key
   for(size_t i = 0; i < all.size(); ++i)
     if(isZoneShown(all[i]))
-      order.emplace_back(int(i) == hoverZone ? -INFINITY : -MapZones::area(all[i].outline), i);
+      order.emplace_back(int(i) == highlightIndex() ? -INFINITY : -MapZones::area(all[i].outline), i);
   std::sort(order.begin(), order.end());
   const auto& fnt =
       Resources::font("font_10_book.tga", Resources::FontType::Normal, scale * MapView::labelScale(view.zoom));

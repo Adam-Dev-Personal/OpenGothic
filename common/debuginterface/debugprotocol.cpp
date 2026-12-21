@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 
+#include "game/mapopeneditems.h"
 #include "game/mappins.h"
+#include "game/mapzones.h"
 #include "jsondom.h"
 
 using Writer = rapidjson::Writer<rapidjson::StringBuffer>;
@@ -483,6 +485,74 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
     out.hasPos = hasX;
     return numberArg(doc, "x", out.x, -1e7, 1e7, false, what, error) &&
            numberArg(doc, "z", out.z, -1e7, 1e7, false, what, error);
+    }
+  if(id == "map_focus") {
+    // {"zone":"city_market"} or {"x":..,"z":..,"w":..,"h":..} (world rectangle), plus "highlight" (default true)
+    if(unknownKeys(doc, {"zone", "x", "z", "w", "h", "highlight"}, what, error))
+      return false;
+    if(auto v = member(doc, {"highlight"})) {
+      if(!v->IsBool()) {
+        error = what + ": parameter \"highlight\" must be a boolean";
+        return false;
+        }
+      out.highlight = v->GetBool();
+      }
+    const bool hasZone = member(doc, {"zone"}) != nullptr;
+    const bool hasRect = member(doc, {"x"}) != nullptr || member(doc, {"z"}) != nullptr ||
+                         member(doc, {"w"}) != nullptr || member(doc, {"h"}) != nullptr;
+    if(hasZone == hasRect) {
+      error = what + ": give either \"zone\" or the rectangle \"x\", \"z\", \"w\", \"h\"";
+      return false;
+      }
+    if(hasZone) {
+      if(!stringArg(doc, {"zone"}, out.text, what, error))
+        return false;
+      if(!MapZones::isValidId(out.text)) {
+        error = what + ": parameter \"zone\" is not a valid zone id";
+        return false;
+        }
+      return true;
+      }
+    return numberArg(doc, "x", out.x, -1e7, 1e7, true, what, error) &&
+           numberArg(doc, "z", out.z, -1e7, 1e7, true, what, error) &&
+           numberArg(doc, "w", out.w, -1e7, 1e7, true, what, error) &&
+           numberArg(doc, "h", out.h, -1e7, 1e7, true, what, error);
+    }
+  if(id == "map_back") {
+    // Esc (back: popups, sub-map, zoom, then closes the map) or Home (whole map, never closes)
+    out.text = "back";
+    if(unknownKeys(doc, {"op"}, what, error))
+      return false;
+    if(member(doc, {"op"}) != nullptr && !stringArg(doc, {"op"}, out.text, what, error))
+      return false;
+    if(out.text != "back" && out.text != "home") {
+      error = what + ": parameter \"op\" must be back or home";
+      return false;
+      }
+    return true;
+    }
+  if(id == "map_opened_item") {
+    // {"op":"add","item":"ItWr_Map_NewWorld_City"} or {"op":"clear"}
+    if(unknownKeys(doc, {"op", "item"}, what, error) || !stringArg(doc, {"op"}, out.text, what, error))
+      return false;
+    if(out.text != "add" && out.text != "clear") {
+      error = what + ": parameter \"op\" must be add or clear";
+      return false;
+      }
+    const bool hasItem = member(doc, {"item"}) != nullptr;
+    if(out.text == "clear" && hasItem) {
+      error = what + ": \"clear\" takes no item";
+      return false;
+      }
+    if(out.text == "add") {
+      if(!stringArg(doc, {"item"}, out.label, what, error))
+        return false;
+      if(!MapOpenedItems::isValidName(out.label)) {
+        error = what + ": parameter \"item\" is not a valid item instance name";
+        return false;
+        }
+      }
+    return true;
     }
   if(id == "map_zoom") {
     out.u = 0.5f;

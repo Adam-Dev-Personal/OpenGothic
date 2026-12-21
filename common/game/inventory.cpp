@@ -7,6 +7,7 @@
 #include "world/objects/interactive.h"
 #include "world/world.h"
 #include "game/gamescript.h"
+#include "game/gamesession.h"
 #include "serialize.h"
 #include "gothic.h"
 
@@ -899,6 +900,12 @@ bool Inventory::use(size_t cls, Npc &owner, uint8_t slotHint, bool force) {
   if(itData.on_state[0]!=0){
     auto& vm = owner.world().script();
     vm.invokeItem(&owner,uint32_t(itData.on_state[0]));
+    // a map item the hero really used counts as opened once (L15-T4, D111 #5); the M-key view never gets here
+    if(owner.isPlayer()) {
+      auto name = vm.mapItemName(cls);
+      if(!name.empty())
+        owner.world().gameSession().mapOpenedItems().add(name);
+      }
     }
 
   if(deleteLater)

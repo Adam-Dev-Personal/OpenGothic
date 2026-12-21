@@ -4,6 +4,12 @@
 #include <Tempest/Texture2d>
 #include <Tempest/Timer>
 
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "game/mapnpcs.h"
 #include "game/mappins.h"
 #include "game/mapchests.h"
@@ -81,6 +87,30 @@ class DocumentMenu : public Tempest::Widget {
     // id of the zone under the pointer, empty if none
     std::string_view hoveredZoneId() const;
 
+    // Click to zoom (L15-T4, D-028). An area to bring into view: a zone of the displayed world by id, or a world
+    // x/z rectangle (origin = min corner, extents may be given with either sign).
+    struct FocusTarget {
+      std::string_view zone;         // zone id; empty = use the rectangle
+      float            x = 0, z = 0; // rectangle origin
+      float            w = 0, h = 0; // rectangle extents
+      static FocusTarget ofZone(std::string_view id) { FocusTarget t; t.zone = id; return t; }
+      static FocusTarget ofRect(float x, float z, float w, float h) { FocusTarget t; t.x = x; t.z = z; t.w = w; t.h = h; return t; }
+      };
+    // Fits the view to the target and, with `highlight`, marks it as the selected area (shaded surroundings, dark
+    // outline with a bright inner edge); without it a previous selection is cleared. The public entry for hints
+    // (H3): never switches to a sub-map and never looks at discovery state. False if no map is open, the zone is
+    // unknown or the target lies outside the page.
+    bool focusOn(const FocusTarget& target, bool highlight);
+    // selected area: zone id (empty for a rectangle or none), true while any area is selected
+    std::string_view selectedZoneId() const;
+    bool             hasSelection() const { return !selection.empty(); }
+    // sub-map shown instead of the world map (instance name, empty = none) and whether a parent map is kept
+    std::string_view subMapItem() const { return subMap; }
+    // Esc without a popup: sub-map -> parent, else zoom/selection -> whole map; false if nothing was left to undo
+    bool backStep();
+    // Home / double click on empty parchment: whole map, no selection, no sub-map
+    void resetView();
+
     // zoom and pan (T14): map documents only (map view and map items), reset when a document opens
     bool           isMap() const;
     const MapView& zoomState() const { return view; }
@@ -117,8 +147,14 @@ class DocumentMenu : public Tempest::Widget {
     static auto viewRect(const std::vector<PageRect>& pgs) -> MapView::RectF;
     void        zoomBy(float factor, const Tempest::Point& at);
     void        leftClick(const Tempest::Point& pos);
-    // T4: click to zoom hooks in here. A left click on empty parchment, not on a pin, picker or popup; no-op for now.
+    // Left click on the map, not on a pin, picker or popup (L15-T4): zooms to the discovered zone under the pointer,
+    // shows its own map when the hero opened that map item; nothing on parchment outside any zone.
     void leftClickMap(const Tempest::Point& pos);
+    bool showSubMap(const MapZones::Zone& zone);
+    void popSubMap();
+    auto highlightPoly() const -> std::span<const MapZones::Point>;
+    int  highlightIndex() const;
+    void clearSelection();
 
     void drawPlayer(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawFog   (Tempest::Painter& p, const MapView::RectF& page);
@@ -266,6 +302,19 @@ class DocumentMenu : public Tempest::Widget {
     std::vector<ChestMark> chestCache;        // visible chests of the pin world, rebuilt when the map opens
     uint64_t               chestRevision = 0; // MapChests revision the cache belongs to
     bool                   chestValid    = false;
+
+    // click to zoom (L15-T4): the selected area as a world polygon (a zone outline or a rectangle), empty = none
+    std::vector<MapZones::Point> selection;
+    int                          selectedZone = -1; // index into MapZones::all() when the selection is a zone
+    // sub-map (city map) shown instead of the world map: the world map's document and view are kept
+    struct ParentMap {
+      Show                         doc;
+      MapView                      view;
+      std::vector<MapZones::Point> selection;
+      int                          selectedZone = -1;
+      };
+    std::optional<ParentMap> parent;
+    std::string              subMap;
 
     int hoverZone      = -1; // index into MapZones::all(), a discovered zone of pinWorld
     int hoverPlaceZone = -1; // place under the pointer: zone index and place index

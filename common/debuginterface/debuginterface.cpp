@@ -180,6 +180,33 @@ static void cellList(Writer& w, const std::vector<std::pair<std::string, Tempest
   w.EndArray();
   }
 
+// {level, centerU, centerV, selectedZone, subMap, parent} of the open map's zoom and click-to-zoom state (L15-T4)
+static void mapZoomState(Writer& w, const DocumentMenu& doc) {
+  const auto& view = doc.zoomState();
+  w.StartObject();
+  key(w, "level");
+  w.Double(double(view.zoom));
+  key(w, "centerU");
+  w.Double(double(view.cu));
+  key(w, "centerV");
+  w.Double(double(view.cv));
+  key(w, "selectedZone");
+  if(const auto zone = doc.selectedZoneId(); !zone.empty())
+    str(w, zone);
+  else
+    w.Null();
+  key(w, "selected");
+  w.Bool(doc.hasSelection());
+  key(w, "subMap");
+  if(const auto item = doc.subMapItem(); !item.empty())
+    str(w, item);
+  else
+    w.Null();
+  key(w, "parent");
+  w.Bool(!doc.subMapItem().empty());
+  w.EndObject();
+  }
+
 // {world, x, z, label, distance} of the one map waypoint, or null; distance = x/z distance of the hero in world
 // units, null in another world or without a hero
 static void mapWaypoint(Writer& w, GameSession* game, World* world) {
@@ -391,8 +418,10 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && world != nullptr && g.gameSession() != nullptr;
     else if(id == "map_click")
       on = on && ui.document.hasPins();
-    else if(id == "map_zoom")
+    else if(id == "map_zoom" || id == "map_focus" || id == "map_back")
       on = on && ui.document.isMap();
+    else if(id == "map_opened_item")
+      on = on && world != nullptr && g.gameSession() != nullptr;
     else if(id == "trigger_hint")
       on = on && world != nullptr && g.gameSession() != nullptr && HintRuntime::tableStatus().loaded;
     if(!on)
@@ -861,6 +890,56 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     key(w, "cells");
     cellList(w, st.confirmCells);
     w.EndObject();
+    key(w, "zoom");
+    if(ui.document.isMap())
+      mapZoomState(w, ui.document);
+    else
+      w.Null();
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "map_focus") {
+    const auto target = !act.text.empty() ? DocumentMenu::FocusTarget::ofZone(act.text)
+                                          : DocumentMenu::FocusTarget::ofRect(act.x, act.z, act.w, act.h);
+    if(!ui.document.isMap())
+      return fail(what + "no map is open; use open_map or open_document with a map item");
+    if(!ui.document.focusOn(target, act.highlight))
+      return fail(what + "the zone is unknown in this world or the area lies outside the map page");
+    mapZoomState(w, ui.document);
+    return success(sb.GetString());
+    }
+
+  if(id == "map_back") {
+    if(!ui.document.isMap())
+      return fail(what + "no map is open; use open_map or open_document with a map item");
+    pressKey(ui.document, act.text == "home" ? Tempest::Event::K_Home : Tempest::Event::K_ESCAPE);
+    w.StartObject();
+    key(w, "open");
+    w.Bool(ui.document.isActive());
+    key(w, "zoom");
+    if(ui.document.isMap())
+      mapZoomState(w, ui.document);
+    else
+      w.Null();
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "map_opened_item") {
+    auto game = g.gameSession();
+    if(world == nullptr || game == nullptr)
+      return fail(what + "no game is running");
+    if(act.text == "add")
+      game->mapOpenedItems().add(act.label);
+    else
+      game->mapOpenedItems().clear();
+    w.StartObject();
+    key(w, "items");
+    w.StartArray();
+    for(auto& i : game->mapOpenedItems().items())
+      str(w, i);
+    w.EndArray();
     w.EndObject();
     return success(sb.GetString());
     }
@@ -1536,6 +1615,12 @@ auto DebugInterface::buildData() -> std::string {
 
   key(w, "mapWaypoint");
   mapWaypoint(w, g.gameSession(), world);
+
+  key(w, "mapZoom");
+  if(ui.document.isMap())
+    mapZoomState(w, ui.document);
+  else
+    w.Null();
 
   key(w, "mapZones");
   if(world != nullptr && g.gameSession() != nullptr) {

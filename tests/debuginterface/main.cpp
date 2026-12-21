@@ -22,6 +22,8 @@
 #include "game/mapquestnpcs.h"
 #include "game/mappins.h"
 #include "game/mapchests.h"
+#include "game/mapitemrects.h"
+#include "game/mapopeneditems.h"
 #include "game/mapzones.h"
 #include "ui/mapprojection.h"
 #include "ui/mapview.h"
@@ -411,6 +413,23 @@ static void testActions() {
   CHECK(ac("map_zoom", R"({"level":4,"centerU":0.25,"centerV":1})") && act.level == 4.f && act.u == 0.25f &&
         act.v == 1.f);
   CHECK(!ac("map_zoom", "{}") && !ac("map_zoom", R"({"level":5})") && !ac("map_zoom", R"({"level":0.5})"));
+  // L15-T4: map_focus, map_back, map_opened_item
+  CHECK(ac("map_focus", R"({"zone":"city_market"})") && act.text == "city_market" && act.highlight);
+  CHECK(ac("map_focus", R"({"zone":"city_market","highlight":false})") && !act.highlight);
+  CHECK(ac("map_focus", R"({"x":100,"z":-200.5,"w":-300,"h":400})") && act.text.empty() && act.x == 100.f &&
+        act.z == -200.5f && act.w == -300.f && act.h == 400.f);
+  CHECK(!ac("map_focus", "{}") && !ac("map_focus", R"({"zone":"a","x":1,"z":1,"w":1,"h":1})") &&
+        !ac("map_focus", R"({"x":1,"z":1,"w":1})") && !ac("map_focus", R"({"zone":"Bad Id"})") &&
+        !ac("map_focus", R"({"zone":"a","highlight":1})") && !ac("map_focus", R"({"x":1e9,"z":0,"w":1,"h":1})"));
+  CHECK(ac("map_back", "{}") && act.text == "back");
+  CHECK(ac("map_back", R"({"op":"home"})") && act.text == "home");
+  CHECK(!ac("map_back", R"({"op":"close"})") && !ac("map_back", R"({"op":1})") && !ac("map_back", R"({"x":1})"));
+  CHECK(ac("map_opened_item", R"({"op":"add","item":"ItWr_Map_NewWorld_City"})") && act.text == "add" &&
+        act.label == "ItWr_Map_NewWorld_City");
+  CHECK(ac("map_opened_item", R"({"op":"clear"})") && act.text == "clear");
+  CHECK(!ac("map_opened_item", "{}") && !ac("map_opened_item", R"({"op":"add"})") &&
+        !ac("map_opened_item", R"({"op":"add","item":"bad name"})") &&
+        !ac("map_opened_item", R"({"op":"clear","item":"A"})") && !ac("map_opened_item", R"({"op":"del"})"));
   CHECK(!ac("map_zoom", R"({"level":2,"centerU":1.5})") && !ac("map_zoom", R"({"level":2,"u":0.5})"));
 
   // trigger_hint (L15-H2): id upper-cased; kind from the LOG_ prefix unless given
@@ -507,17 +526,17 @@ static void testManifest() {
     CHECK(states.count(j.GetString()) == 1);
 
   const auto states2 = DebugProtocol::actionStates(json);
-  CHECK(states2.size() == 20);
+  CHECK(states2.size() == 23);
   for(auto& [id, in] : states2)
     if(id == "close_inventory")
       CHECK(in.size() == 1 && in[0] == "inventory");
 
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 20);
+  CHECK(actions.size() == 23);
   std::set<std::string> actionSet(actions.begin(), actions.end());
-  for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
-              "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
-              "add_map_pin", "remove_map_pin", "map_click", "map_zoom", "map_waypoint", "trigger_hint"})
+  for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",        "open_inventory", "close_inventory", "open_map",    "open_document",
+              "dialog_skip",  "dialog_choose",     "add_map_pin",    "remove_map_pin",  "map_click",   "map_zoom",
+              "map_waypoint", "map_focus",         "map_back",       "map_opened_item", "trigger_hint"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -587,8 +606,10 @@ static void testManifest() {
   for(auto& [id, states] : states2) {
     if(id == "add_map_pin" || id == "remove_map_pin")
       CHECK(states == std::vector<std::string>({"in_world", "document"}));
-    if(id == "map_click" || id == "map_zoom")
+    if(id == "map_click" || id == "map_zoom" || id == "map_focus" || id == "map_back")
       CHECK(states == std::vector<std::string>({"document"}));
+    if(id == "map_opened_item")
+      CHECK(states == std::vector<std::string>({"in_world", "document"}));
     }
   for(auto& st : m["states"].GetArray())
     if(std::string(st["id"].GetString()) == "document")
@@ -662,7 +683,9 @@ static void testReleaseReview() {
                               "dialog/xardas-choices",
                               "map/context-menu",
                               "map/delete-confirm",
-                              "map/waypoint"};
+                              "map/waypoint",
+                              "map/zone-highlight",
+                              "map/city-map"};
   for(auto id : expected)
     CHECK(scenarios.count(id) == 1);
   CHECK(clips >= 1);
@@ -809,6 +832,90 @@ struct TestStream {
   template<class... A>
   void read(A&... a) { (take(a), ...); }
   };
+
+// L15-T4: fit a rectangle, zone bounds, which map item covers a zone (D-028)
+static void testMapFocus() {
+  auto eq = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+  const MapView::RectF view{100, 50, 800, 600};
+  float sx = 0, sy = 0;
+
+  // a rectangle in the middle: zoom from the larger side with the margin, centred
+  MapView v;
+  CHECK(v.fitRect(view, MapView::RectF{400, 250, 200, 100}, 0.f));
+  CHECK(eq(v.zoom, 4.f) && eq(v.cu, (500.f - 100.f) / 800.f) && eq(v.cv, (300.f - 50.f) / 600.f));
+  v.reset();
+  CHECK(v.fitRect(view, MapView::RectF{400, 250, 400, 100}, 0.25f));
+  CHECK(eq(v.zoom, 2.f / 1.25f));     // min(800/400, 600/100) / 1.25
+  v.toScreen(view, 600, 300, sx, sy); // target centre is the view centre when not clamped
+  CHECK(eq(sx, 500) && eq(sy, 350));
+  // a corner rectangle: the centre is clamped, the map still fills the view
+  v.reset();
+  CHECK(v.fitRect(view, MapView::RectF{100, 50, 100, 100}, 0.f));
+  CHECK(eq(v.zoom, 4.f) && eq(v.cu, 0.125f) && eq(v.cv, 0.125f));
+  v.reset();
+  CHECK(v.fitRect(view, MapView::RectF{800, 550, 100, 100}, 0.f));
+  CHECK(eq(v.cu, 0.875f) && eq(v.cv, 0.875f));
+  // as large as the map or larger: zoom 1, centred; tiny: MaxZoom
+  v.reset();
+  CHECK(v.fitRect(view, MapView::RectF{0, 0, 5000, 5000}, 0.2f));
+  CHECK(eq(v.zoom, 1.f) && eq(v.cu, 0.5f) && eq(v.cv, 0.5f));
+  CHECK(v.fitRect(view, MapView::RectF{500, 300, 0.01f, 0.01f}, 0.f));
+  CHECK(eq(v.zoom, MapView::MaxZoom));
+  // empty or non-finite input: unchanged, no NaN
+  v.setCenter(2.f, 0.3f, 0.6f);
+  const MapView before = v;
+  CHECK(!v.fitRect(view, MapView::RectF{400, 250, 0, 100}, 0.f));
+  CHECK(!v.fitRect(view, MapView::RectF{400, 250, -5, 100}, 0.f));
+  CHECK(!v.fitRect(view, MapView::RectF{std::nanf(""), 250, 10, 10}, 0.f));
+  CHECK(!v.fitRect(view, MapView::RectF{400, 250, INFINITY, 10}, 0.f));
+  CHECK(!v.fitRect(view, MapView::RectF{400, 250, 10, 10}, std::nanf("")));
+  CHECK(!v.fitRect(MapView::RectF{}, MapView::RectF{1, 1, 1, 1}, 0.f));
+  CHECK(v.zoom == before.zoom && v.cu == before.cu && v.cv == before.cv);
+  CHECK(v.fitRect(view, MapView::RectF{400, 250, 100, 100}, -5.f) && std::isfinite(v.zoom)); // negative margin = 0
+
+  // zone bounds through the G2 world rectangle (negative height) land inside the page
+  const MapProjection::Rect page{10, 20, 1000, 1000};
+  const MapProjection::Rect world{-28000, 50500, 123500, -93000}; // Doc_SetLevelCoords(-28000, 50500, 95500, -42500): z runs up
+  const auto* market = MapZones::find("newworld.zen", "city_market");
+  CHECK(market != nullptr);
+  if(market != nullptr) {
+    float x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+    CHECK(MapItemRects::zoneBounds(*market, x0, z0, x1, z1) && x0 < x1 && z0 < z1);
+    float px0 = 0, py0 = 0, px1 = 0, py1 = 0;
+    CHECK(MapProjection::worldToPage(page, world, x0, z0, px0, py0) &&
+          MapProjection::worldToPage(page, world, x1, z1, px1, py1));
+    CHECK(px1 > px0 && py1 < py0); // z runs up the page
+    CHECK(MapProjection::inPage(page, px0, py0) && MapProjection::inPage(page, px1, py1));
+    }
+
+  // which map item covers a zone: all six city quarters the city map, the rest nothing
+  for(auto id : {"city_harbour", "city_barracks", "city_market", "city_temple", "city_lower", "city_upper"}) {
+    const auto* z = MapZones::find("newworld.zen", id);
+    CHECK(z != nullptr);
+    if(z == nullptr)
+      continue;
+    const auto* item = MapItemRects::forZone(*z);
+    CHECK(item != nullptr && !item->whole && item->item == "ItWr_Map_NewWorld_City");
+    }
+  for(auto id : {"tavern", "lobart", "xardas", "monastery", "north_forest", "city_woods", "lighthouse", "paladin_ship"}) {
+    const auto* z = MapZones::find("newworld.zen", id);
+    CHECK(z != nullptr && MapItemRects::forZone(*z) == nullptr);
+    }
+  for(auto& z : MapZones::all())
+    if(z.world != "newworld.zen")
+      CHECK(MapItemRects::forZone(z) == nullptr);
+  // whole-world items never count, whatever their (zero) rectangle
+  const MapItemRects::Item whole{"newworld.zen", "ItWr_Map_NewWorld", true, -1000000, 1000000, 1000000, -1000000};
+  CHECK(!MapItemRects::covers(whole, *MapZones::find("newworld.zen", "city_market")));
+  CHECK(MapItemRects::find("newworld.zen", "itwr_map_newworld_city") != nullptr);
+  CHECK(MapItemRects::find("", "ITWR_MAP_OLDWORLD") != nullptr &&
+        MapItemRects::find("newworld.zen", "ITWR_MAP_OLDWORLD") == nullptr);
+  CHECK(MapItemRects::find("newworld.zen", "ItWr_Letter") == nullptr);
+  // the stored name matches the item instance name the opened set uses
+  MapOpenedItems opened;
+  CHECK(opened.add(MapItemRects::find("newworld.zen", "ItWr_Map_NewWorld_City")->item));
+  CHECK(opened.contains("ITWR_MAP_NEWWORLD_CITY"));
+  }
 
 // T14: zoom and pan of map documents (D-019)
 static void testMapView() {
@@ -1368,6 +1475,7 @@ int main() {
   testUtf8();
   testMapProjection();
   testMapView();
+  testMapFocus();
   testMapPins();
   testMapZones();
   testMapNpcs();
