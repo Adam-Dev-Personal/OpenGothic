@@ -17,6 +17,7 @@
 #include "mapzones.h"
 #include "mapchests.h"
 #include "maphints.h"
+#include "maphintmarkers.h"
 #include "hintruntime.h"
 #include "mapopeneditems.h"
 #include "mapstorage.h"
@@ -121,6 +122,24 @@ class GameSession final {
       };
     auto mapUnveiledNpcs(const std::vector<MapNpcMarker>& tagged) -> std::vector<MapUnveiledNpc>;
 
+    // markers of the unlocked hints of the current world (L15-H3): derived from mapHints() and the hint table, nothing
+    // is stored. Cached; NPC positions are live.
+    struct MapHintMarker {
+      std::string          id;     // hint id
+      std::string          target; // target key
+      MapHintMarkers::Kind kind = MapHintMarkers::Kind::Zone;
+      float                x    = 0;
+      float                z    = 0;
+      std::string          zone;             // zone id of a zone or place target
+      std::string          name;             // cp1252, may be empty
+      bool                 resolved = false; // x/z are set
+      bool                 pending  = false; // of the hint whose banner or map shows now
+      bool                 table    = false; // from the hint table row, else the stored target only
+      uint32_t             npc      = uint32_t(-1);
+      size_t               symbol   = size_t(-1);
+      };
+    auto mapHintMarkers() -> const std::vector<MapHintMarker>&;
+
     MapChests&       mapChests() { return chests; }
     const MapChests& mapChests() const { return chests; }
 
@@ -214,6 +233,18 @@ class GameSession final {
     MapOpenedItems                   openedItems;
     MapHints                         hints;
     HintRuntime                      hintRun;
+    struct HintMarkerCache {
+      std::vector<MapHintMarker> markers;
+      const World*               world = nullptr;
+      std::string                pending;
+      uint64_t                   hintRev  = 0;
+      uint32_t                   npcCount = 0;
+      uint64_t                   time     = 0;
+      bool                       valid    = false;
+      };
+    void resolveHintMarker(MapHintMarker& m) const;
+
+    HintMarkerCache                       hintMarkers;
     QuestNpcCache                  questNpcs;
     UnveiledCache                  unveiled;
     MapStorage::Playthrough          mapPlaythrough;

@@ -506,7 +506,8 @@ static void testImage() {
 
 static void testManifest() {
   const auto json = DebugManifest::json();
-  CHECK(json.size() < 65535); // MSVC limit for concatenated string literals
+  CHECK(json.substr(0, json.find("\"dataSchema\"")).size() < 65535); // MSVC limit for concatenated string literals
+  CHECK(json.substr(json.find("\"dataSchema\"")).size() < 65535);
 
   rapidjson::Document m;
   m.Parse(json.data(), json.size());
@@ -592,6 +593,11 @@ static void testManifest() {
   auto& mapZones = m["dataSchema"]["properties"]["mapZones"];
   CHECK(mapZones.IsObject() && mapZones["properties"].HasMember("count") && mapZones["properties"].HasMember("total") &&
         mapZones["properties"].HasMember("discovered"));
+  auto& mapHints = m["dataSchema"]["properties"]["mapHints"];
+  CHECK(mapHints.IsObject() && mapHints["properties"].HasMember("count") && mapHints["properties"].HasMember("hover"));
+  auto& hintMarker = mapHints["properties"]["markers"]["items"]["properties"];
+  for(const char* k : {"id", "kind", "target", "x", "z", "resolved", "pending", "source"})
+    CHECK(hintMarker.HasMember(k));
   auto& mapNpcs = m["dataSchema"]["properties"]["mapNpcs"];
   CHECK(mapNpcs.IsObject() && mapNpcs["properties"].HasMember("count") && mapNpcs["properties"].HasMember("shown") &&
         mapNpcs["properties"].HasMember("tags"));

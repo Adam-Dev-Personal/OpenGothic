@@ -505,6 +505,12 @@ A crash between the two renames leaves the new `.sav` with the previous sidecar,
 
 `data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)). `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
 
+## Hint markers (L15-H3)
+
+What is marked and where: [hints.md](hints.md#map-markers). `GameSession::mapHintMarkers()` caches the list by world, hint store revision, NPC count and pending id and rebuilds it after at most 1 s; NPC positions are read live on every call through the NPC id (checked against the instance). Finding an NPC is one pass over `npcCount()` per NPC target on rebuild, not per frame.
+
+`DocumentMenu`: `drawHintMarkers()` runs per page after `drawNpcs()` and before `drawPins()`, so it is above the fog and zone shading, clipped like pins, and pins and the waypoint stay on top and keep the pointer. A zone marker is drawn 2.4 marker radii above the zone's label point so the name stays readable. It draws a magenta ring (pulsing, with repaints, only for the pending hint while its map is open) around the icon of the kind; it never reads or writes fog or zone discovery. `hoveredHint()` gives the `Hint: <name>` tooltip unless a pin, the waypoint, the picker or a popup is under the pointer. `focusPendingHint()` is called at the end of `show()` and uses [`focusOn()`](#click-to-zoom-and-sub-map-l15-t4); `hintView` remembers the view it set, so Esc closes the map while the view is still that one.
+
 ## Context menu and waypoint (L15-T3)
 
 D-026. A left click on an empty spot places nothing; a right click opens a small hand-drawn menu (state, layout, cell hit test and draw like the picker; no Tempest child widgets) at the click:

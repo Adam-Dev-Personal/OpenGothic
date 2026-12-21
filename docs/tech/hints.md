@@ -1,12 +1,12 @@
 # Dialog hints: hint table and generator
 
-A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it shows "Hint unlocked" and the map. This page covers the **hint table**, the offline tool that builds it and the engine side that reads it ([Runtime](#runtime)); the map marker is L15-H3. Decisions: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
+A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it shows "Hint unlocked" and the map. This page covers the **hint table**, the offline tool that builds it and the engine side that reads it ([Runtime](#runtime)); the engine also marks the target on the map ([Map markers](#map-markers)). Decisions: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
 
 | Part | Status |
 | --- | --- |
 | H1: generator `tools/dev/gen-hints.py`, table format, release bundling | done (this page) |
 | H2: runtime (load the table, unlock, "Hint unlocked", open the map) | done ([Runtime](#runtime)) |
-| H3: map marker for the unlocked target | planned |
+| H3: map marker for the unlocked target | done ([Map markers](#map-markers)) |
 
 ## Copyright rule
 
@@ -190,9 +190,32 @@ Code: [`common/game/hinttable.*`](../../common/game/hinttable.h) (pure table rea
 
 The pause is released on every exit (map closed, world change, session end, menu destroyed). When the banner is done the record gets the seen flag (`MapHints::FlagSeen`, bit 0 of the record flags). The queue belongs to the session: a world change keeps it (the hint shows in the new world), and after a load or a new game the session queues once the records of the save that are not seen yet and still in the table, so a save made while a hint waited shows it again after loading. A hero who is dead gets the banner only.
 
-**H3 hook.** `GameSession::hintRuntime().pending()` returns the notification being shown (`id`, record `world`, the table `targets` of that world, `source`, `inWorld`) and `mapOpened`, which is set right before the map opens for it. While the map is open, `DialogMenu::hintPhase()` is `HintPhase::Map`. H3 reads these to mark and centre the target; H2 draws no marker.
+**H3 hook.** `GameSession::hintRuntime().pending()` returns the notification being shown (`id`, record `world`, the table `targets` of that world, `source`, `inWorld`) and `mapOpened`, which is set right before the map opens for it. While the map is open, `DialogMenu::hintPhase()` is `HintPhase::Map`. The map markers ([below](#map-markers)) read these to focus the view and pulse the marker.
 
 **Debug interface.** `data.hints` (state, unlocked ids, pending notification) and the action `trigger_hint {id, kind?}`, which runs the same unlock path as a dialog line or log entry: [debug-interface.md](debug-interface.md).
+
+## Map markers
+
+L15-H3, [D-030](decisions.md#d-030-hint-map-markers-are-derived-from-the-hint-store). **Nothing new is persisted**: no zip entry, no sidecar section or format change, `Serialize::Version` stays 55, a load never writes. Code: [`common/game/maphintmarkers.h`](../../common/game/maphintmarkers.h) (pure rules, unit-tested), `GameSession::mapHintMarkers()` (positions, works without the debug interface), `DocumentMenu` (focus, drawing, tooltip; [map.md](map.md#hint-markers-l15-h3)).
+
+**Which targets.** Every record of the save's hint store (`MapHints`) whose world is the current one, also the silently stored ones. With the table loaded and the id in it, all targets of the rows for that world and `*`; else the one target in the store. So the stored marker of a multi-target hint shows only its first target when the table is off. A pending hint of a `*` row also marks its targets in a world other than the record's.
+
+**Positions.**
+
+| Key | Position | Tooltip name |
+| --- | --- | --- |
+| `zone:<id>` | label point of the zone ([map.md](map.md#zones-t15)) | English zone name |
+| `place:<zone>/<key>` | the notable place whose English name slugs to `<key>` (as `gen-hints.py`), else the zone's label point | place name, else zone name |
+| `npc:<INST>` | the living NPC of that instance in the current world, live | NPC display name |
+| `monster:<INST>@<WP>` | the waypoint | display name of an NPC of the instance if one is loaded |
+| `item:<INST>` | an item of that instance lying in the world (not in an inventory or container) | item name |
+| `wp:<WP>` | the waypoint | none |
+
+**Fallback.** A target without a position draws nothing. The hint's other targets (in the table usually a zone) are its fallback; a monster has its own waypoint. There is no other lookup: a store-only `npc:` or `item:` record whose target is not in the world has no marker. Markers of the same kind on the same spot are merged, the pending one keeps the flag.
+
+**Focus on open.** `DocumentMenu::show()` fits the view once when the map opens for a pending hint (`pending()` with `mapOpened`), over the resolved targets of that hint: one zone or place target -> `focusOn(zone, true)`; else the union of the targets and zone outlines (a single point padded to 8000 units) with the zone highlighted. Nothing resolved: whole map. It never runs again while the map is open, so panning and zooming stay with the player. Until the player changes the view, Esc closes the map (otherwise the first Esc would only undo the focus and the dialog would stay held).
+
+The store keeps one position per hint and no per-target history, so what the marker shows is the state now (a moved NPC, a picked-up item), not where it was when the line was said.
 
 ## Tests
 
@@ -202,6 +225,6 @@ Synthetic fixtures only (a tiny made-up script compiled into the DAT layout in t
 python3 -I -B -m unittest discover -s tools/dev/tests
 ```
 
-The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows.
+The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging).
 
 The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers, review-sheet escaping and the table round trip with the checksum guard.

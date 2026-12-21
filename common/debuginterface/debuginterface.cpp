@@ -1839,6 +1839,53 @@ auto DebugInterface::buildData() -> std::string {
     w.Null();
     }
 
+  // hint markers of the current world (L15-H3), also of the ones without a position
+  key(w, "mapHints");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    auto& list = g.gameSession()->mapHintMarkers();
+    w.StartObject();
+    key(w, "count");
+    w.Uint64(list.size());
+    key(w, "hover");
+    if(const auto hover = ui.document.isMap() ? ui.document.hoveredHint() : std::string(); !hover.empty())
+      str(w, hover);
+    else
+      w.Null();
+    key(w, "markers");
+    w.StartArray();
+    for(auto& m : list) {
+      w.StartObject();
+      key(w, "id");
+      str(w, m.id);
+      key(w, "kind");
+      str(w, MapHintMarkers::kindId(m.kind));
+      key(w, "target");
+      str(w, m.target);
+      key(w, "x");
+      if(m.resolved)
+        w.Int(int(std::lround(m.x)));
+      else
+        w.Null();
+      key(w, "z");
+      if(m.resolved)
+        w.Int(int(std::lround(m.z)));
+      else
+        w.Null();
+      key(w, "resolved");
+      w.Bool(m.resolved);
+      key(w, "pending");
+      w.Bool(m.pending);
+      key(w, "source");
+      str(w, m.table ? "table" : "store");
+      w.EndObject();
+      }
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
   // dialog hints (L15-H2): the table, what this save unlocked, what the banner or the map shows
   key(w, "hints");
   if(g.gameSession() != nullptr) {

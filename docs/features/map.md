@@ -99,12 +99,23 @@ Details on this page may change while the feature is built; the page is updated 
 *(L15-H2)*
 
 - Some dialog lines and quest log entries tell you where something is: a place, a person, a group of monsters, an item. When you hear such a line for the first time in a playthrough (or get such a log entry), **"Hint unlocked"** shows at the top of the screen for about 1.5 seconds.
-- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc or the inventory key) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
+- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc or the inventory key) and the conversation goes on where it stopped. The map zooms to what the line is about and marks it ([hint markers](#hint-markers)).
 - The line you are hearing plays to the end first; skipping it shows the hint as well. A hint that comes during a cutscene waits until the cutscene is over.
 - If the place is in another world, or the map cannot be opened there, you only see the banner. With *Auto-open the map* off (see [Settings](#settings)) you also only see the banner.
 - Each hint unlocks once per save. A hint that only points at places earlier hints already told you about is noted silently, without banner or map.
 - Unlocked hints are kept with the save (see [Saves and pins](#saves-and-pins)). A hint that was waiting to be shown when you saved shows after you load that save; one waiting when you change worlds shows in the new world.
 - The list of hints is made from the game's own data on the owner's machine and ships with the release as `hints.tsv` ([hints.md](../tech/hints.md)). Without it, or when it was made for a different version of the game's scripts, there are no hints and nothing else changes.
+
+#### Hint markers
+
+*(L15-H3)*
+
+- When the map opens for a new hint, it zooms to the target and highlights its area. Several targets are fitted into the view together. You can zoom and pan as usual; Esc closes the map right away unless you moved the view first (then it steps back first, as always).
+- Each target has a marker with a magenta ring, which pulses while the map is open for that hint: a pin head for a place or area, the friendly icon for a person, the enemy icon for a group of monsters, the loot icon for an item. Hover it for its English name (`Hint: ...`).
+- The markers **stay**: every time you open the map later, the hints of the world you are in are marked. A hint about another world shows when you are there.
+- Markers show on unexplored (fogged) ground too, but they do not uncover it and do not discover zones.
+- A person is marked where they are now. If they are not around (or dead), or an item is not lying in the world, the marker falls back to the area the hint names; without one there is no marker. A group of monsters is marked at its spawn point, whether it is still alive or not.
+- Nothing is saved for the markers: they come from the unlocked hints of your save. With more than one target per hint, all are shown as long as the hint list (`hints.tsv`) is installed; without it only the one target kept in the save.
 
 ## Saves and pins
 

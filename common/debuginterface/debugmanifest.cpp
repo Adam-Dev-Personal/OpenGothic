@@ -9,7 +9,8 @@
 #include "jsondom.h"
 
 // Split into several literals: MSVC limits a single string literal to 16 KiB.
-static const char manifest[] = R"json({
+// MSVC also limits the concatenation of literals to 64 KiB, so the data schema is its own array; manifest() joins them.
+static const char manifestHead[] = R"json({
 "initialState": "boot",
 "jumpable": ["main_menu", "in_world"],
 "states": [
@@ -285,6 +286,7 @@ R"json( {"id": "release-review", "name": "Release review: one scenario per playe
   "description": "Captures the review scenarios of a release candidate for the debug hub's Review tab (docs/tech/release-checklist.md): menus, the world, the inventory, the map with fog of war and own pins, a letter and Xardas' dialog. Starts from dev save slot 20 and ends in a new game. Needs hub 2.1 for the review catalog and clips; older hubs run it with screenshots only.",
   "steps": [
    {"do": "navigate", "state": "in_world", "params": {"save": 20}, "expect": [{"path": "state", "op": "eq", "value": "in_world"}, {"path": "data.world", "op": "eq", "value": "newworld.zen"}]},
+   {"do": "action", "action": "map_waypoint", "params": {"op": "clear"}},
    {"do": "navigate", "state": "main_menu", "params": {"menu": "main"}, "expect": [{"path": "state", "op": "eq", "value": "main_menu"}]},
    {"do": "screenshot", "scenario": "menu/main", "label": "Main menu (in game)", "maxWidth": 1280,
     "description": "The in-game main menu (Esc), opened over the dev save.",
@@ -377,6 +379,7 @@ R"json( {"id": "release-review", "name": "Release review: one scenario per playe
     "checks": ["The whole Khorinis map shows, without fog", "The five pins sit at the same places as on the map view", "The tooltip of the Onar pin reads 'S\u00f6ldner bei Onar' with the umlaut rendered"]},
    {"do": "action", "action": "remove_map_pin", "params": {"all": true}, "expect": [{"path": "data.mapPins.count", "op": "eq", "value": 0}]},
    {"do": "navigate", "state": "in_world", "params": {}},
+   {"do": "wait", "ms": 4000},
    {"do": "action", "action": "open_map", "expect": [{"path": "state", "op": "eq", "value": "document"}, {"path": "data.mapZoom.level", "op": "eq", "value": 1}]},
    {"do": "action", "action": "map_click", "params": {"u": 0.46, "v": 0.7}, "expect": [{"path": "data.mapZoom.selectedZone", "op": "eq", "value": "xardas"}, {"path": "data.mapZoom.level", "op": "gt", "value": 1}]},
    {"do": "screenshot", "scenario": "map/zone-highlight", "label": "Zone zoomed and highlighted", "maxWidth": 1280,
@@ -413,8 +416,9 @@ R"json(   {"do": "action", "action": "dialog_skip"}, {"do": "wait", "ms": 300},
     "description": "A new game: Xardas' first dialog, after skipping his lines, with the first choices.",
     "checks": ["Two choices are shown at the bottom, fully readable", "The highlighted choice stands out", "Xardas and the hero face each other in the tower"]}]}
 ],
-)json"
-R"json("dataSchema": {"type": "object", "description": "Writable with setData: time.hour, time.minute, player.hp, player.mana, player.gold; everything else is read-only", "properties": {
+)json";
+
+static const char manifestData[] = R"json("dataSchema": {"type": "object", "description": "Writable with setData: time.hour, time.minute, player.hp, player.mana, player.gold; everything else is read-only", "properties": {
  "build": {"type": "object", "readOnly": true, "properties": {
    "version": {"type": "string", "readOnly": true}, "git": {"type": "string", "readOnly": true}, "platform": {"type": "string", "readOnly": true},
    "headless": {"type": "boolean", "readOnly": true, "description": "Started with -headless-tick: keeps ticking while no frames are presented"}}},
@@ -479,7 +483,16 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "waypoint": {"type": ["object", "null"], "description": "The one active waypoint (shared per playthrough)", "properties": {"world": {"type": "string"}, "x": {"type": "integer"}, "z": {"type": "integer"}, "label": {"type": "string"}}},
    "openedMapItems": {"type": "array", "items": {"type": "string"}, "description": "Map items opened from the inventory at least once (per save)"},
    "hints": {"type": "integer", "description": "Unlocked dialog hints (per save)"}}},
- "hints": {"type": ["object", "null"], "readOnly": true, "description": "Dialog hint runtime (L15-H2, docs/tech/hints.md); null without a game session", "properties": {
+ "mapHints": {"type": ["object", "null"], "readOnly": true, "description": "Hint markers of the current world (L15-H3), derived from the per-save hint store and the hint table; null without a world", "properties": {
+   "count": {"type": "integer", "description": "Markers, with or without a position"},
+   "hover": {"type": ["string", "null"], "description": "Tooltip of the hint marker under the pointer on the open map (map_click with button none)"},
+   "markers": {"type": "array", "items": {"type": "object", "properties": {
+     "id": {"type": "string", "description": "Hint id"}, "kind": {"type": "string", "enum": ["zone", "place", "npc", "monster", "item", "wp"]},
+     "target": {"type": "string", "description": "Target key"}, "x": {"type": ["integer", "null"]}, "z": {"type": ["integer", "null"]},
+     "resolved": {"type": "boolean", "description": "The target has a position and is drawn"},
+     "pending": {"type": "boolean", "description": "Of the hint whose banner or map shows now"},
+     "source": {"type": "string", "enum": ["table", "store"], "description": "Targets from the hint table row, or only the one stored target (table off or id not in it)"}}}}}},
+"hints": {"type": ["object", "null"], "readOnly": true, "description": "Dialog hint runtime (L15-H2, docs/tech/hints.md); null without a game session", "properties": {
    "loaded": {"type": "boolean", "description": "hints.tsv loaded; false: the feature is off"},
    "reason": {"type": ["string", "null"], "description": "Why hints are off (no table, unreadable, bad header, unsupported schema v<n>, bad row <n>, GOTHIC.DAT unreadable, GOTHIC.DAT checksum differs from hints.tsv), null when loaded"},
    "path": {"type": "string", "description": "The table path: OG_HINTS, else ../Resources/hints.tsv next to the executable"},
@@ -502,12 +515,14 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
 })json";
 
 std::string_view DebugManifest::json() {
-  return std::string_view(manifest, sizeof(manifest) - 1);
+  static const std::string ret = std::string(manifestHead) + manifestData;
+  return ret;
   }
 
 static std::string makeCompatJson() {
   rapidjson::Document doc;
-  doc.Parse(manifest, sizeof(manifest) - 1);
+  const auto          src = DebugManifest::json();
+  doc.Parse(src.data(), src.size());
   if(doc.HasParseError() || !doc.IsObject())
     return std::string(DebugManifest::json());
   if(auto flows = doc.FindMember("flows"); flows != doc.MemberEnd() && flows->value.IsArray()) {

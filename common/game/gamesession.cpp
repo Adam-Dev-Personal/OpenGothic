@@ -3,16 +3,20 @@
 #include "mapunveil.h"
 #include "savegameheader.h"
 
+#include <Tempest/Application>
 #include <Tempest/File>
 #include <Tempest/Log>
 #include <Tempest/MemReader>
 #include <Tempest/MemWriter>
+#include <algorithm>
 #include <cctype>
 #include <unordered_map>
 
 #include "utils/string_frm.h"
 #include "worldstatestorage.h"
+#include "world/objects/item.h"
 #include "world/objects/npc.h"
+#include "world/waypoint.h"
 #include "world/world.h"
 #include "serialize.h"
 #include "camera.h"
@@ -646,6 +650,131 @@ auto GameSession::mapNpcMarkers() -> std::vector<MapNpcMarker> {
       ret[i].questTopic = questNpcs.topic[i];
       }
   return ret;
+  }
+
+auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
+  static constexpr uint64_t RefreshMs = 1000; // items picked up, NPCs spawned or killed
+  auto&                     c         = hintMarkers;
+  if(wrld == nullptr) {
+    c = HintMarkerCache();
+    return c.markers;
+    }
+  const auto*       p       = hintRun.pending();
+  const std::string pending = p != nullptr ? p->id : std::string();
+  const uint64_t    now     = Application::tickCount();
+  if(c.valid && c.world == wrld.get() && c.hintRev == hints.revision() && c.npcCount == wrld->npcCount() &&
+     c.pending == pending && now - c.time < RefreshMs) {
+    // NPC positions are live; the id is checked against the instance, so a reused slot is not followed
+    for(auto& m : c.markers)
+      if(m.kind == MapHintMarkers::Kind::Npc && m.resolved)
+        if(auto npc = wrld->npcById(m.npc); npc != nullptr && npc->instanceSymbol() == m.symbol) {
+          m.x = npc->position().x;
+          m.z = npc->position().z;
+          }
+    return c.markers;
+    }
+  c.valid    = true;
+  c.world    = wrld.get();
+  c.hintRev  = hints.revision();
+  c.npcCount = wrld->npcCount();
+  c.pending  = pending;
+  c.time     = now;
+  c.markers.clear();
+
+  const auto  world = MapPins::key(wrld->name());
+  const auto* table = HintRuntime::table();
+  for(auto& rec : hints.hints()) {
+    const bool  isPending = rec.id == pending;
+    const auto* hint      = table != nullptr ? table->find(rec.id) : nullptr;
+    for(auto& key : MapHintMarkers::targetsFor(hint, rec.world, world, rec.target, isPending)) {
+      MapHintMarkers::Target t;
+      if(!MapHintMarkers::parse(key, t))
+        continue;
+      MapHintMarker m;
+      m.id      = rec.id;
+      m.target  = key;
+      m.kind    = t.kind;
+      m.pending = isPending;
+      m.table   = hint != nullptr;
+      c.markers.push_back(std::move(m));
+      }
+    }
+  // the pending hint first: it keeps its flag and its marker when several hints point at one spot
+  std::stable_sort(c.markers.begin(), c.markers.end(),
+                   [](const MapHintMarker& a, const MapHintMarker& b) { return a.pending && !b.pending; });
+  for(auto& m : c.markers)
+    resolveHintMarker(m);
+  MapHintMarkers::dedupe(c.markers);
+  return c.markers;
+  }
+
+void GameSession::resolveHintMarker(MapHintMarker& m) const {
+  using Kind = MapHintMarkers::Kind;
+  MapHintMarkers::Target t;
+  if(!MapHintMarkers::parse(m.target, t))
+    return;
+  auto set = [&m](float x, float z) {
+    m.x        = x;
+    m.z        = z;
+    m.resolved = true;
+  };
+
+  if(t.kind == Kind::Zone || t.kind == Kind::Place) {
+    const auto* zone = MapZones::find(MapZones::key(wrld->name()), t.name);
+    if(zone == nullptr)
+      return;
+    m.zone = std::string(zone->id);
+    m.name = MapPins::labelToCp1252(zone->nameEn);
+    set(zone->label.x, zone->label.z);
+    if(t.kind == Kind::Place)
+      for(auto& place : zone->places) {
+        auto key = MapHintMarkers::slug(place.nameEn);
+        if(key.empty())
+          key    = MapHintMarkers::slug(place.nameDe);
+        if(key == t.extra) {
+          m.name = MapPins::labelToCp1252(place.nameEn);
+          set(place.pos.x, place.pos.z);
+          break;
+          }
+        }
+    return;
+    }
+
+  if(t.kind == Kind::Waypoint || t.kind == Kind::Monster) {
+    const auto* point = wrld->findPoint(t.extra, false);
+    if(point == nullptr)
+      return;
+    set(point->position().x, point->position().z);
+    if(t.kind == Kind::Monster) {
+      const size_t id = vm->findSymbolIndex(t.name);
+      if(id != size_t(-1))
+        if(auto npc = wrld->findNpcByInstance(id))
+          m.name = std::string(npc->displayName());
+      }
+    return;
+    }
+
+  const size_t id = vm->findSymbolIndex(t.name);
+  if(id == size_t(-1))
+    return;
+  if(t.kind == Kind::Item) {
+    // only items lying in the world have a position (not those in inventories or containers)
+    if(auto item = wrld->findItemByInstance(id)) {
+      m.name = std::string(item->displayName());
+      set(item->position().x, item->position().z);
+      }
+    return;
+    }
+  for(uint32_t i = 0; i < wrld->npcCount(); ++i) {
+    auto npc = wrld->npcById(i);
+    if(npc == nullptr || npc->isPlayer() || npc->isDead() || npc->instanceSymbol() != id)
+      continue;
+    m.npc    = i;
+    m.symbol = id;
+    m.name   = std::string(npc->displayName());
+    set(npc->position().x, npc->position().z);
+    return;
+    }
   }
 
 void GameSession::updateQuestNpcs(const std::vector<MapNpcMarker>& markers) {
