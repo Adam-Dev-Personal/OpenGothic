@@ -192,6 +192,7 @@ void DialogMenu::tickHint(uint64_t dt) {
   HintRuntime::tableStatus(); // loads the table once (logs "hints: on" or "hints: off, <reason>")
 
   auto& run = game->hintRuntime();
+  run.restore(*game); // once per session: hints a save holds that were not shown yet
   if(hint==HintPhase::None) {
     if(run.pending() == nullptr)
       return;
@@ -224,8 +225,9 @@ void DialogMenu::tickHint(uint64_t dt) {
       return;
       }
     hintTime = 0;
-    auto p   = run.pending();
-    if(p != nullptr && p->inWorld && HintRuntime::autoJump() && !inCs)
+    // the hero may have changed worlds while the hint waited
+    const bool inWorld = world != nullptr && run.updateInWorld(world->name());
+    if(inWorld && HintRuntime::autoJump() && !inCs)
       startHintMap();
     else
       endHint();
@@ -236,19 +238,20 @@ void DialogMenu::startHintMap() {
   auto game   = Gothic::inst().gameSession();
   auto player = game != nullptr ? game->player() : nullptr;
   auto doc    = documentMenu();
-  if(player==nullptr || game->script()==nullptr || doc==nullptr || doc->isActive()) {
+  if(player==nullptr || player->isDead() || game->script()==nullptr || doc==nullptr || doc->isActive()) {
     endHint(); // map not openable: banner only
     return;
     }
 
   game->hintRuntime().setMapOpened();
-  Gothic::inst().pushPause();
-  hintPaused = true;
   if(!game->script()->playerWorldMap(*player) || !doc->isActive()) {
     endHint(); // no map for this world, or the hero has none: banner only
     return;
     }
-  hint = HintPhase::Map;
+  // pause only once the map is open, so a map that fails to open leaves no pause behind
+  Gothic::inst().pushPause();
+  hintPaused = true;
+  hint       = HintPhase::Map;
   hintMapPoll.start(HintMapPollTime);
   update();
   }
@@ -269,22 +272,23 @@ void DialogMenu::endHint() {
     hintPaused = false;
     Gothic::inst().popPause();
     }
-  if(auto game = Gothic::inst().gameSession())
+  if(auto game = Gothic::inst().gameSession()) {
+    game->hintRuntime().markSeen(*game); // shown: a save does not queue it again
     game->hintRuntime().pop();
+    }
   hint     = HintPhase::None;
   hintTime = 0;
   update();
   }
 
 void DialogMenu::resetHint() {
-  // load, new game, world change, session end: drop what is pending, give the pause back
+  // world change, session end: give the pause back and start over; the queue stays with the session (a waiting hint
+  // shows in the next world, a load starts with the unseen records of the save)
   hintMapPoll.stop();
   if(hintPaused) {
     hintPaused = false;
     Gothic::inst().popPause();
     }
-  if(auto game = Gothic::inst().gameSession())
-    game->hintRuntime().clear();
   hint     = HintPhase::None;
   hintTime = 0;
   }

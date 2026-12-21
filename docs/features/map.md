@@ -93,11 +93,11 @@ Details on this page may change while the feature is built; the page is updated 
 *(L15-H2)*
 
 - Some dialog lines and quest log entries tell you where something is: a place, a person, a group of monsters, an item. When you hear such a line for the first time in a playthrough (or get such a log entry), **"Hint unlocked"** shows at the top of the screen for about 1.5 seconds.
-- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc, right click) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
+- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc, the inventory key or a right click) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
 - The line you are hearing plays to the end first; skipping it shows the hint as well. A hint that comes during a cutscene waits until the cutscene is over.
 - If the place is in another world, or the map cannot be opened there, you only see the banner. With *Auto-open the map* off (see [Settings](#settings)) you also only see the banner.
 - Each hint unlocks once per save. A hint that only points at places earlier hints already told you about is noted silently, without banner or map.
-- Unlocked hints are kept with the save (see [Saves and pins](#saves-and-pins)). Loading a save forgets a hint that was about to be shown.
+- Unlocked hints are kept with the save (see [Saves and pins](#saves-and-pins)). A hint that was waiting to be shown when you saved shows after you load that save; one waiting when you change worlds shows in the new world.
 - The list of hints is made from the game's own data on the owner's machine and ships with the release as `hints.tsv` ([hints.md](../tech/hints.md)). Without it, or when it was made for a different version of the game's scripts, there are no hints and nothing else changes.
 
 ## Saves and pins

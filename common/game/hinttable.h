@@ -32,9 +32,12 @@ class HintTable final {
 
     struct LoadResult {
       bool        ok = false;
-      std::string reason;     // why the table is off, empty if ok
-      size_t      count = 0;  // rows read
+      std::string reason;       // why the table is off, empty if ok
+      size_t      count    = 0; // rows read
+      size_t      rejected = 0; // well-formed rows the hint store cannot hold (id or name too long, bad zone id)
       };
+
+    static constexpr size_t MaxFileSize = 32u * 1024u * 1024u; // a larger file is "too large"
 
     // text: the whole file; gothicDatSha: SHA-256 (64 lower-case hex digits) of the GOTHIC.DAT the game loaded
     LoadResult parse(std::string_view text, std::string_view gothicDatSha);
@@ -42,6 +45,9 @@ class HintTable final {
     LoadResult load(const std::u16string& path, std::string_view gothicDatSha);
 
     const Hint* find(std::string_view id) const;
+    // the row of `worldKey` (lower case, as MapPins::key), else the any-world row (*), else null
+    static const Row* rowFor(const Hint& h, std::string_view worldKey);
+    static bool       hasAnyWorldRow(const Hint& h);
     size_t      hintCount() const { return hints.size(); }
     size_t      rowCount() const { return rows; }
 
@@ -55,7 +61,12 @@ class HintTable final {
     // A hint the game just played (dialog line or log entry): stores one record per hint id in `store` (the first
     // target of the current world, else of the first row) unless the id is unlocked already. notify is false if every
     // target key was unlocked before by another hint (one notification per target, docs/tech/hints.md "Unlocking").
+    // A record stored with notify false is marked seen at once (MapHints::FlagSeen: its banner is done).
     Unlock unlock(MapHints& store, std::string_view id, Source source, std::string_view world, int64_t time) const;
+
+    // ids of stored records whose banner was not shown yet (no FlagSeen) and that are still in the table, in unlock
+    // order: a save made while a hint waited, loaded again, shows it then (L15-H2 review M1)
+    std::vector<std::string> unseen(const MapHints& store) const;
 
     // the target key a MapHints record can hold: place:<zone>/<key> is stored as zone:<zone>; "" if none
     static std::string storeTarget(std::string_view key);

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 #include <zenkit/Stream.hh>
 
@@ -18,6 +19,7 @@
 #endif
 
 #include "game/gamesession.h"
+#include "game/mappins.h"
 #include "utils/fileutil.h"
 #include "world/world.h"
 #include "commandline.h"
@@ -99,13 +101,13 @@ static std::string gothicDatSha() {
     auto in = openGothicDat();
     if(in == nullptr)
       return {};
-    HintSha256 sha;
-    char       buf[64 * 1024];
+    HintSha256        sha;
+    std::vector<char> buf(64 * 1024);
     for(;;) {
-      const size_t n = in->read(buf, sizeof(buf));
+      const size_t n = in->read(buf.data(), buf.size());
       if(n == 0)
         break;
-      sha.update(buf, n);
+      sha.update(buf.data(), n);
       }
     return sha.hex();
     }
@@ -122,22 +124,38 @@ struct LoadedTable {
 static const LoadedTable& loadedTable() {
   static const LoadedTable ret = []() {
     LoadedTable t;
-    const auto  path = tablePath();
-    t.status.path    = path.empty() ? std::string("hints.tsv") : TextCodec::toUtf8(path.u16string());
-    std::error_code ec;
-    if(path.empty() || !std::filesystem::is_regular_file(path, ec)) {
-      t.status.reason = "no table";
+    t.status.path = "hints.tsv";
+    // a path that does not convert (OG_HINTS or the install path not in UTF-8) throws: the feature stays off, the
+    // static is initialised once and the game goes on
+    try {
+      const auto path = tablePath();
+      if(!path.empty())
+        t.status.path = TextCodec::toUtf8(path.u16string());
+      std::error_code ec;
+      if(path.empty() || !std::filesystem::is_regular_file(path, ec)) {
+        t.status.reason = "no table";
+        }
+      else if(const auto sha = gothicDatSha(); sha.empty()) {
+        t.status.reason = "GOTHIC.DAT unreadable";
+        }
+      else {
+        auto r            = t.table.load(path.u16string(), sha);
+        t.status.loaded   = r.ok;
+        t.status.reason   = r.reason;
+        t.status.rows     = r.count;
+        t.status.rejected = r.rejected;
+        }
       }
-    else if(const auto sha = gothicDatSha(); sha.empty()) {
-      t.status.reason = "GOTHIC.DAT unreadable";
+    catch(...) {
+      t.table           = HintTable();
+      t.status.loaded   = false;
+      t.status.reason   = "unreadable";
+      t.status.rows     = 0;
+      t.status.rejected = 0;
       }
-    else {
-      auto r          = t.table.load(path.u16string(), sha);
-      t.status.loaded = r.ok;
-      t.status.reason = r.reason;
-      t.status.rows   = r.count;
-      }
-    if(t.status.loaded)
+    if(t.status.loaded && t.status.rejected > 0)
+      Log::i("hints: on, ", t.status.rows, " rows, ", t.status.rejected, " rejected (", t.status.path, ")");
+    else if(t.status.loaded)
       Log::i("hints: on, ", t.status.rows, " rows (", t.status.path, ")");
     else
       Log::i("hints: off, ", t.status.reason, " (", t.status.path, ")");
@@ -193,18 +211,72 @@ bool HintRuntime::trigger(GameSession& s, std::string_view id, Source source) {
   if(!r.notify || rec == nullptr)
     return false;
 
-  Pending p;
-  p.id      = rec->id;
-  p.world   = rec->world;
+  auto p    = makePending(*t, store, rec->id, w->name());
   p.source  = source;
   p.inWorld = r.inWorld;
-  if(auto* h = t->find(rec->id)) {
-    for(auto& row : h->rows)
-      if(row.world == rec->world || row.world == "*")
-        p.targets.insert(p.targets.end(), row.targets.begin(), row.targets.end());
-    }
   queue.push_back(std::move(p));
   return true;
+  }
+
+HintRuntime::Pending HintRuntime::makePending(const HintTable& t, const MapHints& store, std::string_view id,
+                                              std::string_view worldName) {
+  Pending p;
+  auto*   rec = store.find(id);
+  auto*   h   = t.find(id);
+  if(rec == nullptr || h == nullptr)
+    return p;
+  p.id       = rec->id;
+  p.world    = rec->world;
+  p.source   = h->source;
+  p.anyWorld = HintTable::hasAnyWorldRow(*h);
+  p.inWorld  = p.anyWorld || p.world == MapPins::key(worldName);
+  for(auto& row : h->rows)
+    if(row.world == rec->world || row.world == "*")
+      p.targets.insert(p.targets.end(), row.targets.begin(), row.targets.end());
+  return p;
+  }
+
+bool HintRuntime::restore(GameSession& s) {
+  if(restored)
+    return false;
+  auto* t = table();
+  auto* w = s.world();
+  if(t == nullptr) {
+    restored = true;
+    return false;
+    }
+  if(w == nullptr)
+    return false; // once the world is there
+  restored = true;
+
+  bool ret = false;
+  for(auto& id : t->unseen(s.mapHints())) {
+    bool known = false;
+    for(auto& q : queue)
+      known = known || q.id == id;
+    if(known)
+      continue;
+    auto p = makePending(*t, s.mapHints(), id, w->name());
+    if(p.id.empty())
+      continue;
+    Log::i("hints: ", id, " was not shown yet, queued again");
+    queue.push_back(std::move(p));
+    ret = true;
+    }
+  return ret;
+  }
+
+bool HintRuntime::updateInWorld(std::string_view worldName) {
+  if(queue.empty())
+    return false;
+  auto& p   = queue.front();
+  p.inWorld = p.anyWorld || p.world == MapPins::key(worldName);
+  return p.inWorld;
+  }
+
+void HintRuntime::markSeen(GameSession& s) {
+  if(!queue.empty())
+    s.mapHints().markSeen(queue.front().id);
   }
 
 void HintRuntime::setMapOpened() {

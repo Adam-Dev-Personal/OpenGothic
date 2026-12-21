@@ -120,6 +120,16 @@ HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view g
   if(sha.substr(shaKey.size()) != gothicDatSha)
     return fail("GOTHIC.DAT checksum differs from hints.tsv");
 
+  // rows in file order, then sorted by id (stable: a hint keeps its rows in file order); a sorted insert per row
+  // would be quadratic in the table size
+  struct Entry {
+    std::string_view id;
+    Source           source = Source::Dialog;
+    Row              row;
+    size_t           line = 0;
+    };
+  std::vector<Entry> entries;
+  size_t             rejected = 0;
   for(size_t i = 2; i < lines.size(); ++i) {
     const auto ln = lines[i];
     if(ln.empty() || ln[0] == '#')
@@ -128,42 +138,58 @@ HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view g
     const auto c   = split(ln, '\t');
     if(c.size() < 4 || !isUpperName(c[0]) || !isSource(c[1]) || !isWorld(c[2]))
       return fail(bad);
-    Row row;
-    row.world = std::string(c[2]);
+    Entry e;
+    e.id        = c[0];
+    e.line      = i + 1;
+    e.row.world = std::string(c[2]);
+    bool fits   = MapHints::isValidId(c[0]);
     for(size_t k = 3; k < c.size(); ++k) {
-      if(!isKey(c[k]) || std::find(row.targets.begin(), row.targets.end(), c[k]) != row.targets.end())
+      if(!isKey(c[k]) || std::find(e.row.targets.begin(), e.row.targets.end(), c[k]) != e.row.targets.end())
         return fail(bad);
-      row.targets.emplace_back(c[k]);
+      // the store holds what it can normalise: zone ids in lower case, keys up to MapHints::MaxTargetSize
+      fits = fits && !storeTarget(c[k]).empty();
+      e.row.targets.emplace_back(c[k]);
       }
     // readers ignore sources they do not know (docs/tech/hints.md)
-    Source src;
     if(c[1] == "dialog")
-      src = Source::Dialog;
+      e.source = Source::Dialog;
     else if(c[1] == "log")
-      src = Source::Log;
+      e.source = Source::Log;
     else
       continue;
-
-    auto it = std::lower_bound(hints.begin(), hints.end(), c[0],
-                               [](const Hint& h, std::string_view id) { return h.id < id; });
-    if(it == hints.end() || it->id != c[0]) {
-      Hint h;
-      h.id     = std::string(c[0]);
-      h.source = src;
-      it       = hints.insert(it, std::move(h));
+    if(!fits) {
+      ++rejected;
+      continue;
       }
-    else if(it->source != src) {
-      return fail(bad);
-      }
-    for(auto& r : it->rows)
-      if(r.world == row.world)
-        return fail(bad);
-    it->rows.push_back(std::move(row));
-    ++rows;
+    entries.push_back(std::move(e));
     }
 
-  ret.ok    = true;
-  ret.count = rows;
+  std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.id < b.id; });
+  size_t badLine = 0; // the first line of a duplicate (hint, world) or of a second source for one id
+  for(auto& e : entries) {
+    if(hints.empty() || hints.back().id != e.id) {
+      Hint h;
+      h.id     = std::string(e.id);
+      h.source = e.source;
+      hints.push_back(std::move(h));
+      }
+    auto& h  = hints.back();
+    bool  ok = h.source == e.source;
+    for(auto& r : h.rows)
+      ok = ok && r.world != e.row.world;
+    if(!ok) {
+      badLine = badLine == 0 ? e.line : std::min(badLine, e.line);
+      continue;
+      }
+    h.rows.push_back(std::move(e.row));
+    ++rows;
+    }
+  if(badLine != 0)
+    return fail("bad row " + std::to_string(badLine));
+
+  ret.ok       = true;
+  ret.count    = rows;
+  ret.rejected = rejected;
   return ret;
   }
 
@@ -175,6 +201,10 @@ HintTable::LoadResult HintTable::load(const std::u16string& path, std::string_vi
     std::error_code             ec;
     if(!std::filesystem::is_regular_file(p, ec)) {
       ret.reason = "no table";
+      return ret;
+      }
+    if(std::filesystem::file_size(p, ec) > MaxFileSize && !ec) {
+      ret.reason = "too large";
       return ret;
       }
     std::ifstream f(p, std::ios::binary);
@@ -199,6 +229,31 @@ const HintTable::Hint* HintTable::find(std::string_view id) const {
   return it != hints.end() && it->id == id ? &*it : nullptr;
   }
 
+const HintTable::Row* HintTable::rowFor(const Hint& h, std::string_view worldKey) {
+  for(auto& r : h.rows)
+    if(r.world == worldKey)
+      return &r;
+  for(auto& r : h.rows)
+    if(r.world == "*")
+      return &r;
+  return nullptr;
+  }
+
+bool HintTable::hasAnyWorldRow(const Hint& h) {
+  for(auto& r : h.rows)
+    if(r.world == "*")
+      return true;
+  return false;
+  }
+
+std::vector<std::string> HintTable::unseen(const MapHints& store) const {
+  std::vector<std::string> ret;
+  for(auto& rec : store.hints())
+    if((rec.flags & MapHints::FlagSeen) == 0 && find(rec.id) != nullptr)
+      ret.push_back(rec.id);
+  return ret;
+  }
+
 std::string HintTable::storeTarget(std::string_view key) {
   if(key.substr(0, 6) != "place:")
     return MapHints::normalizeTarget(key);
@@ -213,14 +268,12 @@ HintTable::Unlock HintTable::unlock(MapHints& store, std::string_view id, Source
   if(h == nullptr || h->source != source || h->rows.empty() || store.contains(id))
     return ret;
 
+  // the row of the current world first, then the any-world row (*), else the first row
   const auto here = MapPins::key(world);
-  const Row* row  = &h->rows[0];
-  for(auto& r : h->rows)
-    if(r.world == here || r.world == "*") {
-      row         = &r;
-      ret.inWorld = true;
-      break;
-      }
+  const Row* row  = rowFor(*h, here);
+  ret.inWorld     = row != nullptr;
+  if(row == nullptr)
+    row = &h->rows[0];
 
   std::string target;
   for(auto& k : row->targets)
@@ -232,17 +285,18 @@ HintTable::Unlock HintTable::unlock(MapHints& store, std::string_view id, Source
   ret.stored = true;
 
   // a target counts as known when an earlier hint has the same key in the same world (table rows, or the stored
-  // record of a hint that is no longer in the table)
-  auto covered = [&](std::string_view w, std::string_view key) {
+  // record of a hint that is no longer in the table); * matches any world on either side
+  auto sameWorld = [](std::string_view a, std::string_view b) { return a == b || a == "*" || b == "*"; };
+  auto covered   = [&](std::string_view w, std::string_view key) {
     for(auto& rec : store.hints()) {
       if(rec.id == h->id)
         continue;
       if(auto* other = find(rec.id)) {
         for(auto& r : other->rows)
-          if(r.world == w && std::find(r.targets.begin(), r.targets.end(), key) != r.targets.end())
+          if(sameWorld(r.world, w) && std::find(r.targets.begin(), r.targets.end(), key) != r.targets.end())
             return true;
         }
-      else if(rec.target == storeTarget(key) && (w == "*" || rec.world == w)) {
+      else if(rec.target == storeTarget(key) && sameWorld(rec.world, w)) {
         return true;
         }
       }
@@ -252,6 +306,8 @@ HintTable::Unlock HintTable::unlock(MapHints& store, std::string_view id, Source
     for(auto& k : r.targets)
       if(!covered(r.world, k))
         ret.notify = true;
+  if(!ret.notify)
+    store.markSeen(id);
   return ret;
   }
 

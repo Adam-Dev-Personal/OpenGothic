@@ -1631,6 +1631,8 @@ auto DebugInterface::buildData() -> std::string {
     str(w, DebugProtocol::validUtf8(st.path));
     key(w, "rows");
     w.Uint64(st.rows);
+    key(w, "rejected");
+    w.Uint64(st.rejected);
     key(w, "autoJump");
     w.Bool(HintRuntime::autoJump());
     const auto& list = gs.mapHints().hints();

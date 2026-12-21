@@ -235,6 +235,134 @@ static void testUnlock() {
   }
   }
 
+// review of PR #28: store limits, size cap, sort, any-world rows, the seen flag
+static void testReviewFixes() {
+  using S = HintTable::Source;
+  // NIST FIPS 180-2 two-block message (448 bits)
+  {
+  HintSha256        h;
+  const std::string m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+  h.update(m.data(), m.size());
+  CHECK(h.hex() == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  }
+
+  // rows the store cannot hold: skipped and counted, the rest of the table stays on
+  {
+  const std::string longId(65, 'X');
+  const std::string longNpc = "npc:" + std::string(160, 'N');
+  HintTable         t;
+  auto r = t.parse(header() + "DIA_TEST_OK_11\tdialog\tnewworld.zen\tnpc:TST_OK\n" + longId +
+                     "\tdialog\tnewworld.zen\tnpc:TST_LONG\n"
+                     "DIA_TEST_ZONE_12\tdialog\tnewworld.zen\tzone:Test_Farm\n"
+                     "DIA_TEST_PLACE_13\tdialog\tnewworld.zen\tplace:Test_Farm/well\n"
+                     "DIA_TEST_FAR_14\tdialog\tnewworld.zen\tnpc:TST_OK\t" + longNpc + "\n"
+                     "DIA_TEST_FUTURE_15\tfuture_kind\tnewworld.zen\tzone:Test_Farm\n",
+                   Sha);
+  CHECK(r.ok && r.count == 1 && r.rejected == 4 && t.hintCount() == 1);
+  CHECK(t.find("DIA_TEST_OK_11") != nullptr && t.find("DIA_TEST_ZONE_12") == nullptr);
+  // an id of 64 characters and an instance name of 64 (the store's limits) are fine
+  const std::string id64(64, 'Y');
+  const std::string npc64 = "npc:" + std::string(64, 'N');
+  r = t.parse(header() + id64 + "\tdialog\tnewworld.zen\t" + npc64 + "\n", Sha);
+  CHECK(r.ok && r.count == 1 && r.rejected == 0);
+  MapHints store;
+  CHECK(t.unlock(store, id64, S::Dialog, "newworld.zen", 0).stored);
+  }
+
+  // many rows in reverse order: sorted by id, a hint keeps its rows in file order, the first duplicate line is named
+  {
+  std::string text = header();
+  for(int i = 2999; i >= 0; --i) {
+    const auto n = std::to_string(i);
+    text += "DIA_TEST_N_" + n + "\tdialog\tnewworld.zen\tnpc:TST_" + n + "\n";
+    text += "DIA_TEST_N_" + n + "\tdialog\toldworld.zen\twp:TST_" + n + "\n";
+    }
+  HintTable t;
+  auto      r = t.parse(text, Sha);
+  CHECK(r.ok && r.count == 6000 && t.hintCount() == 3000);
+  auto h = t.find("DIA_TEST_N_1234");
+  CHECK(h != nullptr && h->rows.size() == 2 && h->rows[0].world == "newworld.zen" &&
+        h->rows[1].targets[0] == "wp:TST_1234");
+  CHECK(t.find("DIA_TEST_N_0") != nullptr && t.find("DIA_TEST_N_2999") != nullptr);
+  CHECK(rejects(header() + "DIA_TEST_Z\tdialog\tnewworld.zen\tnpc:A\nDIA_TEST_A\tdialog\tnewworld.zen\tnpc:A\n"
+                           "DIA_TEST_A\tlog\toldworld.zen\tnpc:A\nDIA_TEST_Z\tdialog\tnewworld.zen\tnpc:B\n",
+                "bad row 5"));
+  }
+
+  // the size cap
+  {
+  std::random_device rd;
+  const auto         dir = fs::temp_directory_path() / ("og-hints-" + std::to_string(rd()));
+  std::error_code    ec;
+  fs::create_directories(dir, ec);
+  const auto path = dir / "hints.tsv";
+  {
+  std::ofstream f(path, std::ios::binary);
+  f << header() << Rows;
+  }
+  fs::resize_file(path, HintTable::MaxFileSize + 1, ec); // sparse
+  HintTable t;
+  auto      r = t.load(path.u16string(), Sha);
+  CHECK(!ec && !r.ok && r.reason == "too large" && t.hintCount() == 0);
+  fs::remove_all(dir, ec);
+  }
+
+  // the row of the current world wins over *; * matches any world when checking coverage
+  {
+  HintTable t;
+  CHECK(t.parse(header() + "DIA_TEST_GAMMA_06\tdialog\t*\titem:TST_ANY\n"
+                           "DIA_TEST_GAMMA_06\tdialog\tnewworld.zen\tnpc:TST_GAMMA\n"
+                           "DIA_TEST_DELTA_07\tdialog\tnewworld.zen\titem:TST_ANY\n"
+                           "DIA_TEST_EPS_08\tdialog\t*\tnpc:TST_EPS\n"
+                           "DIA_TEST_ZETA_09\tdialog\taddonworld.zen\tnpc:TST_EPS\n",
+                  Sha)
+          .ok);
+  auto gamma = t.find("DIA_TEST_GAMMA_06");
+  CHECK(gamma != nullptr && HintTable::hasAnyWorldRow(*gamma));
+  CHECK(gamma != nullptr && HintTable::rowFor(*gamma, "newworld.zen")->world == "newworld.zen");
+  CHECK(gamma != nullptr && HintTable::rowFor(*gamma, "oldworld.zen")->world == "*");
+  CHECK(t.find("DIA_TEST_DELTA_07") != nullptr &&
+        HintTable::rowFor(*t.find("DIA_TEST_DELTA_07"), "oldworld.zen") == nullptr);
+
+  MapHints store;
+  auto     u = t.unlock(store, "DIA_TEST_GAMMA_06", S::Dialog, "newworld.zen", 0);
+  CHECK(u.stored && u.notify && u.inWorld && store.find("DIA_TEST_GAMMA_06")->target == "npc:TST_GAMMA");
+  MapHints other;
+  u = t.unlock(other, "DIA_TEST_GAMMA_06", S::Dialog, "oldworld.zen", 0);
+  CHECK(u.stored && u.inWorld && other.find("DIA_TEST_GAMMA_06")->target == "item:TST_ANY" &&
+        other.find("DIA_TEST_GAMMA_06")->world == "oldworld.zen");
+  // GAMMA's * row covers DELTA's newworld item; EPS's * row covers ZETA's addonworld NPC
+  u = t.unlock(store, "DIA_TEST_DELTA_07", S::Dialog, "newworld.zen", 0);
+  CHECK(u.stored && !u.notify);
+  u = t.unlock(store, "DIA_TEST_EPS_08", S::Dialog, "newworld.zen", 0);
+  CHECK(u.stored && u.notify);
+  u = t.unlock(store, "DIA_TEST_ZETA_09", S::Dialog, "newworld.zen", 0);
+  CHECK(u.stored && !u.notify);
+  // and the other way round: a world row covers a later * row
+  MapHints rev;
+  CHECK(t.unlock(rev, "DIA_TEST_ZETA_09", S::Dialog, "addonworld.zen", 0).notify);
+  CHECK(!t.unlock(rev, "DIA_TEST_EPS_08", S::Dialog, "addonworld.zen", 0).notify);
+  }
+
+  // the seen flag: silent records are seen at once; unseen() lists what a loaded save queues again
+  {
+  HintTable t;
+  CHECK(t.parse(header() + Rows, Sha).ok);
+  MapHints store;
+  CHECK(t.unlock(store, "DIA_TEST_ALPHA_01", S::Dialog, "newworld.zen", 0).notify);
+  CHECK(t.unlock(store, "DIA_TEST_BETA_02", S::Dialog, "newworld.zen", 0).stored);
+  CHECK((store.find("DIA_TEST_ALPHA_01")->flags & MapHints::FlagSeen) == 0);
+  CHECK((store.find("DIA_TEST_BETA_02")->flags & MapHints::FlagSeen) != 0);
+  CHECK(t.unlock(store, "DIA_TEST_PLACE_03", S::Dialog, "newworld.zen", 0).notify);
+  CHECK(store.unlock("DIA_TEST_GONE_09", "npc:TST_GONE", "newworld.zen", 0)); // not in the table
+  auto ids = t.unseen(store);
+  CHECK(ids.size() == 2 && ids[0] == "DIA_TEST_ALPHA_01" && ids[1] == "DIA_TEST_PLACE_03");
+  CHECK(store.markSeen("DIA_TEST_ALPHA_01"));
+  ids = t.unseen(store);
+  CHECK(ids.size() == 1 && ids[0] == "DIA_TEST_PLACE_03");
+  }
+  }
+
 int runHintTests() {
   failures = 0;
   testLogIds();
@@ -242,5 +370,6 @@ int runHintTests() {
   testParse();
   testChecksumAndFiles();
   testUnlock();
+  testReviewFixes();
   return failures;
   }

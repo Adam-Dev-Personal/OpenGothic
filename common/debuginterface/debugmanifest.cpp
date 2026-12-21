@@ -84,7 +84,7 @@ static const char manifest[] = R"json({
     "fog": {"type": "boolean", "description": "Only for kind map: true when the map view covers unexplored areas with fog of war (no map of the whole world carried, T2b)"},
     "hint": {"type": "string", "description": "Only while the map was opened by a new dialog hint (L15-H2): its hint id. The world is paused until the map closes, then the dialog goes on"}}},
   "docs": {"summary": "Readable item (letter, book) or map item opened by script.",
-   "details": "A new dialog hint (`data.hints`) opens the map by itself after its banner when its target is in the current world and `data.settings.mapHintAutoJump` is 1: `params.hint` names it, `data.paused` is true until any key closes the map.",
+   "details": "A new dialog hint (`data.hints`) opens the map by itself after its banner when its target is in the current world and `data.settings.mapHintAutoJump` is 1: `params.hint` names it, `data.paused` is true until Esc, the map key, the inventory key or a right click outside a pin closes the map.",
    "impactedBy": [{"ref": "action:open_map", "effect": "Opens the map of the current world"},
     {"ref": "action:open_document", "effect": "Uses a readable item"},
     {"ref": "action:trigger_hint", "effect": "A new hint opens the map after its banner"}],
@@ -158,7 +158,7 @@ R"json("transitions": [
  {"from": "dialog", "to": "document", "auto": true, "label": "hint map", "docs": {"summary": "A line unlocked a dialog hint: after the banner the map opens and the world pauses (L15-H2)"},
   "effects": [{"path": "data.paused", "op": "eq", "value": true}]},
  {"from": "in_world", "to": "document", "auto": true, "label": "hint map", "docs": {"summary": "A quest log entry or trigger_hint unlocked a hint outside a dialog: banner, then the map (L15-H2)"}},
- {"from": "document", "to": "dialog", "label": "close hint map", "docs": {"summary": "Closing the map of a hint resumes the world and the dialog"},
+ {"from": "document", "to": "dialog", "label": "close hint map", "docs": {"summary": "Esc, the map or inventory key or a right click closes the map of a hint: the world and the dialog go on (in_world when the hint came outside a dialog)"},
   "effects": [{"path": "data.paused", "op": "eq", "value": false}]}
 ],
 )json"
@@ -423,6 +423,7 @@ R"json("dataSchema": {"type": "object", "description": "Writable with setData: t
    "reason": {"type": ["string", "null"], "description": "Why hints are off (no table, unreadable, bad header, unsupported schema v<n>, bad row <n>, GOTHIC.DAT unreadable, GOTHIC.DAT checksum differs from hints.tsv), null when loaded"},
    "path": {"type": "string", "description": "The table path: OG_HINTS, else ../Resources/hints.tsv next to the executable"},
    "rows": {"type": "integer", "description": "Table rows read"},
+   "rejected": {"type": "integer", "description": "Well-formed rows skipped because the hint store cannot hold them (id or name over 64, target over 160 characters, zone id not lower case)"},
    "autoJump": {"type": "boolean", "description": "[GAME] mapHintAutoJump: open the map for a new hint in the current world"},
    "unlockedCount": {"type": "integer", "description": "Hints unlocked in this save"},
    "unlocked": {"type": "array", "items": {"type": "string"}, "description": "The last 64 unlocked hint ids, in unlock order"},
