@@ -1,6 +1,6 @@
 # Dialog hints: hint table and generator
 
-A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it shows "Hint unlocked" and the map. This page covers the **hint table**, the offline tool that builds it and the engine side that reads it ([Runtime](#runtime)); the map marker is L15-H3. Decisions: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-026](decisions.md#d-026-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
+A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it shows "Hint unlocked" and the map. This page covers the **hint table**, the offline tool that builds it and the engine side that reads it ([Runtime](#runtime)); the map marker is L15-H3. Decisions: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
 
 | Part | Status |
 | --- | --- |

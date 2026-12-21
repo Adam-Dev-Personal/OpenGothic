@@ -93,7 +93,7 @@ Details on this page may change while the feature is built; the page is updated 
 *(L15-H2)*
 
 - Some dialog lines and quest log entries tell you where something is: a place, a person, a group of monsters, an item. When you hear such a line for the first time in a playthrough (or get such a log entry), **"Hint unlocked"** shows at the top of the screen for about 1.5 seconds.
-- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc, the inventory key or a right click) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
+- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc or the inventory key) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
 - The line you are hearing plays to the end first; skipping it shows the hint as well. A hint that comes during a cutscene waits until the cutscene is over.
 - If the place is in another world, or the map cannot be opened there, you only see the banner. With *Auto-open the map* off (see [Settings](#settings)) you also only see the banner.
 - Each hint unlocks once per save. A hint that only points at places earlier hints already told you about is noted silently, without banner or map.
@@ -121,13 +121,15 @@ Details on this page may change while the feature is built; the page is updated 
 | Input | Effect | Phase |
 | --- | --- | --- |
 | M | open the map of the current world; press again to close it | 1 |
-| Esc, Tab (inventory key) | close the map | 1 |
-| Right click | close the map (on a pin: delete the pin; with the icon bar open: close the bar) | 1, 2 |
+| Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar) | 1, L15-T3 |
+| Right click | open the context menu: **Pin** or **Waypoint** on an empty spot, **Remove pin** on a pin, **Remove waypoint** on the waypoint. It never closes the map | L15-T3 |
 | Mouse wheel | zoom in / out around the pointer (whole map up to 4x) | T14 |
 | +, - | zoom in / out around the middle of the map | T14 |
 | Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
 | Home, double click on an empty spot | show the whole map again | T14 |
-| Left click on an empty spot | set a pin and open the icon bar next to it (on release of the button) | 2 |
+| Left click on an empty spot | nothing (a later phase zooms in here); a second click within 0.4 s resets the zoom | L15-T3 |
+| Menu item **Pin** | set a pin there and open the icon bar next to it | L15-T3 |
+| Menu item **Waypoint** | set the one waypoint there (a teal flag); an older waypoint is replaced | L15-T3 |
 | Left click on a pin | select the pin and open the icon bar (change icon, label, delete) | 2 |
 | Left click on an icon in the bar | set the pin's icon and close the bar | 2 |
 | Left click outside the bar | close the bar (keeps a typed label); no new pin | 2 |
@@ -135,9 +137,10 @@ Details on this page may change while the feature is built; the page is updated 
 | Pointing at a discovered zone | outline the zone, darken the rest of the map slightly | T15 |
 | Pointing at a place dot | tooltip with the place's name | T15 |
 | Pointing at a person's marker | tooltip with the name, and trader / teacher | T16 |
-| Delete or Backspace | delete the selected pin, or the pin under the pointer | 2 |
+| Delete or Backspace | ask to delete the selected pin, or the pin under the pointer | 2, L15-T3 |
+| Delete in the question **Delete pin?** | delete the pin; **Cancel** or Esc keeps it. Every way to delete a pin asks first | L15-T3 |
 | Typing, Return (icon bar open) | write the pin's label; Return keeps it | 2 |
-| Esc | while typing a label: discard the change; with the icon bar open: close the bar; otherwise close the map | 1, 2 |
+| Esc | while typing a label: discard the change; otherwise closes, one at a time: the delete question, the context menu, the icon bar, the map | 1, 2, L15-T3 |
 
 M is the default of *Map* in *Settings -> Controls* (`keyShowMap`); a different binding works the same way. The map opens when you release the key. It does not open during a dialog or while a menu or the inventory is open. Alt/Option cannot be used for the map ([mouse cursor](mouse-cursor.md#controls)).
 
@@ -166,7 +169,7 @@ There is no menu entry yet; change it in `Gothic.ini`.
 - Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
 - Holding Backspace does not repeat; press it once per character.
 - The zoom is not saved: each map opens showing the whole map.
-- The double click that resets the zoom removes the pin its first click placed. To set two pins close together, click a little more slowly.
+- There is one waypoint. It disappears by itself when the hero comes within about 15 m of it, also while the map is closed. It is saved with the playthrough.
 - Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
 - Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly; neighbouring zones may overlap a little along their borders. Some areas belong to no zone. Zones end at the edge of the parchment. Zone and place names are German.
 - Saves with discovered zones can still be loaded by OpenGothic builds without this feature; those builds ignore the zones, and saving there drops them.
@@ -176,4 +179,4 @@ There is no menu entry yet; change it in `Gothic.ini`.
 - Dialog hints: the banner text is English. The map opens without a marker until L15-H3. A hint that comes while another document (a letter, a map item) is open shows only the banner.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-026](../tech/decisions.md#d-026-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).

@@ -165,6 +165,50 @@ static void mapPin(Writer& w, size_t index, const MapPins::Pin& p) {
   w.EndObject();
   }
 
+static void cellList(Writer& w, const std::vector<std::pair<std::string, Tempest::PointF>>& cells) {
+  w.StartArray();
+  for(auto& [cid, uv] : cells) {
+    w.StartObject();
+    key(w, "id");
+    str(w, cid);
+    key(w, "u");
+    w.Double(double(uv.x));
+    key(w, "v");
+    w.Double(double(uv.y));
+    w.EndObject();
+    }
+  w.EndArray();
+  }
+
+// {world, x, z, label, distance} of the one map waypoint, or null; distance = x/z distance of the hero in world
+// units, null in another world or without a hero
+static void mapWaypoint(Writer& w, GameSession* game, World* world) {
+  const auto* wp = game != nullptr && game->mapWaypoint().has() ? &*game->mapWaypoint().get() : nullptr;
+  if(wp == nullptr) {
+    w.Null();
+    return;
+    }
+  w.StartObject();
+  key(w, "world");
+  str(w, wp->world);
+  key(w, "x");
+  w.Int(int(std::lround(wp->x)));
+  key(w, "z");
+  w.Int(int(std::lround(wp->z)));
+  key(w, "label");
+  str(w, wp->label);
+  key(w, "distance");
+  auto pl = world != nullptr ? world->player() : nullptr;
+  if(pl != nullptr && wp->world == MapPins::key(world->name())) {
+    const double dx = double(pl->position().x) - double(wp->x), dz = double(pl->position().z) - double(wp->z);
+    w.Int(int(std::lround(std::sqrt(dx * dx + dz * dz))));
+    }
+  else {
+    w.Null();
+    }
+  w.EndObject();
+  }
+
 DebugInterface::DebugInterface(const Ui& ui) : ui(ui) {
   if(!CommandLine::inst().isDebugInterfaceEnabled())
     return;
@@ -343,7 +387,7 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && ui.dialogs.isChoiceMenuShown();
     else if(id == "dialog_skip")
       on = on && !ui.dialogs.isChoiceMenuShown();
-    else if(id == "add_map_pin" || id == "remove_map_pin")
+    else if(id == "add_map_pin" || id == "remove_map_pin" || id == "map_waypoint")
       on = on && world != nullptr && g.gameSession() != nullptr;
     else if(id == "map_click")
       on = on && ui.document.hasPins();
@@ -721,13 +765,61 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     return success(sb.GetString());
     }
 
+  if(id == "map_waypoint") {
+    auto game = g.gameSession();
+    if(world == nullptr || game == nullptr)
+      return fail(what + "no game is running");
+    auto& wp = game->mapWaypoint();
+    if(act.text == "set") {
+      float x = act.x, z = act.z;
+      if(!act.hasPos) {
+        auto pl = world->player();
+        if(pl == nullptr)
+          return fail(what + "there is no hero to take the position from; give x and z");
+        x = pl->position().x;
+        z = pl->position().z;
+        }
+      if(!wp.set(world->name(), x, z))
+        return fail(what + "the waypoint was refused");
+      }
+    else {
+      wp.clear();
+      }
+    // the playthrough file follows at the next world tick (GameSession::flushMapShared compares revisions)
+    w.StartObject();
+    key(w, "waypoint");
+    mapWaypoint(w, game, world);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
   if(id == "map_click") {
     if(!ui.document.hasPins())
       return fail(what + "no map with pins is open; use open_map or open_document with a map of the current world");
     const auto button = act.button == 0   ? Tempest::Event::ButtonNone
                         : act.button == 2 ? Tempest::Event::ButtonRight
                                           : Tempest::Event::ButtonLeft;
-    ui.document.pointerAt(act.u, act.v, button);
+    float      u = act.u, v = act.v;
+    if(!act.text.empty()) {
+      // a cell of the topmost popup: the confirmation, then the context menu, then the icon picker
+      const auto cur   = ui.document.pinUiState();
+      const std::vector<std::pair<std::string, Tempest::PointF>>* lists[] = {&cur.confirmCells, &cur.menuCells, &cur.cells};
+      bool       found = false;
+      for(auto* l : lists) {
+        if(found || (l == &cur.menuCells && cur.confirm) || (l == &cur.cells && (cur.confirm || cur.menu)))
+          continue;
+        for(auto& [cid, uv] : *l)
+          if(cid == act.text) {
+            u     = uv.x;
+            v     = uv.y;
+            found = true;
+            }
+        }
+      if(!found)
+        return fail(what + "no cell \"" + act.text +
+                         "\" is open; right click on the map first (see the cells of the last result)");
+      }
+    ui.document.pointerAt(u, v, button);
     const auto st   = ui.document.pinUiState();
     auto       game = g.gameSession();
     w.StartObject();
@@ -749,18 +841,26 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     else
       w.Null();
     key(w, "cells");
-    w.StartArray();
-    for(auto& [cid, uv] : st.cells) {
-      w.StartObject();
-      key(w, "id");
-      str(w, cid);
-      key(w, "u");
-      w.Double(double(uv.x));
-      key(w, "v");
-      w.Double(double(uv.y));
-      w.EndObject();
-      }
-    w.EndArray();
+    cellList(w, st.cells);
+    key(w, "menu");
+    w.StartObject();
+    key(w, "open");
+    w.Bool(st.menu);
+    key(w, "kind");
+    if(st.menu)
+      str(w, st.menuKind);
+    else
+      w.Null();
+    key(w, "cells");
+    cellList(w, st.menuCells);
+    w.EndObject();
+    key(w, "confirm");
+    w.StartObject();
+    key(w, "open");
+    w.Bool(st.confirm);
+    key(w, "cells");
+    cellList(w, st.confirmCells);
+    w.EndObject();
     w.EndObject();
     return success(sb.GetString());
     }
@@ -1433,6 +1533,9 @@ auto DebugInterface::buildData() -> std::string {
   else {
     w.Null();
     }
+
+  key(w, "mapWaypoint");
+  mapWaypoint(w, g.gameSession(), world);
 
   key(w, "mapZones");
   if(world != nullptr && g.gameSession() != nullptr) {

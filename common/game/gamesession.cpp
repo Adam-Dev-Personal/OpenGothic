@@ -573,6 +573,10 @@ void GameSession::updateMapFog(uint64_t dt) {
   fog.reveal(wrld->name(), pos, MapFog::RevealRadius);
   // map zones the hero stands in are discovered at the same pace (T15)
   zones.discover(wrld->name(), pos.x, pos.z);
+  // the waypoint (L15-T3, D111 #7) goes away once the hero is within about 15 m of it, map open or closed;
+  // flushMapShared() writes the change to the playthrough file
+  if(waypoint.isReached(wrld->name(), pos.x, pos.z))
+    waypoint.clear();
   }
 
 // --- map NPC tags (T16, D-021) ---

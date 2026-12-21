@@ -326,7 +326,19 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - The repo stays free of game text; only code, docs and synthetic test fixtures are committed. Every release build needs a current local `hints.tsv` (otherwise it ships without hints); a new `GOTHIC.DAT` means regenerating and re-reviewing. Releases contain ids derived from the game data, not text. The log id depends on the exact entry text, so a patched script changes it (the checksum already catches that). The number D-025 was assigned by the lead while T2 holds D-024; it may need a bump at merge.
 
-## D-026 Dialog hints at runtime: lazy table, one record per hint, banner then paused map
+## D-026 Map context menu, one waypoint, delete confirmation
+
+- Date: 2026-12-21
+- Status: accepted; builds on D-015, D-024
+- Decided by: owner (map controls, one temporary waypoint, closing only with Esc/M/Inventory, delete confirmation: D111 #1, #7, #8) and dev-lead L15 (15 m radius, English texts: D113)
+
+**Context** - A left click placed a pin and a right click closed the map or deleted a pin, so pins were set and lost by accident, and left click is reserved for click-to-zoom (T4).
+
+**Decision** - A left click on an empty spot does nothing (a marked no-op hook `leftClickMap()` for T4). A right click opens a hand-drawn context menu: `Pin` / `Waypoint` on an empty spot, `Remove pin` on a pin, `Remove waypoint` on the waypoint. There is one waypoint; setting a new one replaces it, and it clears itself within 1500 units (15 m, x/z only) of the hero, checked on the 1 s map tick, with the map open or closed. Every pin delete path asks `Delete pin?` (`Delete` / `Cancel`). The map closes only with Esc, M or Inventory; Esc closes the dialog, menu and picker first. The debug interface gets `map_click {cell}` and `map_waypoint`.
+
+**Consequences** - [map.md](map.md#context-menu-and-waypoint-l15-t3), [features/map.md](../features/map.md), [debug-interface.md](debug-interface.md). The old double-click-removes-pin quirk is gone. Storage is unchanged (D-024); the waypoint change is written by `flushMapShared()`.
+
+## D-027 Dialog hints at runtime: lazy table, one record per hint, banner then paused map
 
 - Date: 2026-12-21
 - Status: accepted; builds on D-024, D-025
