@@ -1,0 +1,91 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+class MapHints;
+
+// The dialog hint table hints.tsv (L15-H2, docs/tech/hints.md "Table format"): hint id -> rows of (world, target keys).
+// Parsed as strictly as tools/dev/gen-hints.py reads it; any deviation leaves the table empty. No Tempest or game code
+// (unit-tested in tests/debuginterface).
+class HintTable final {
+  public:
+    enum class Source : uint8_t {
+      Dialog,
+      Log,
+      };
+
+    struct Row {
+      std::string              world; // newworld.zen, oldworld.zen, addonworld.zen or * (any world)
+      std::vector<std::string> targets;
+      };
+
+    struct Hint {
+      std::string      id;
+      Source           source = Source::Dialog;
+      std::vector<Row> rows;  // in table order: sorted by world
+      };
+
+    struct LoadResult {
+      bool        ok = false;
+      std::string reason;     // why the table is off, empty if ok
+      size_t      count = 0;  // rows read
+      };
+
+    // text: the whole file; gothicDatSha: SHA-256 (64 lower-case hex digits) of the GOTHIC.DAT the game loaded
+    LoadResult parse(std::string_view text, std::string_view gothicDatSha);
+    // reads the file and parses it; never throws
+    LoadResult load(const std::u16string& path, std::string_view gothicDatSha);
+
+    const Hint* find(std::string_view id) const;
+    size_t      hintCount() const { return hints.size(); }
+    size_t      rowCount() const { return rows; }
+
+    // What unlocking a hint did, see unlock()
+    struct Unlock {
+      bool stored  = false; // a new record went into the store
+      bool notify  = false; // stored, and at least one target is not covered by an earlier hint
+      bool inWorld = false; // the hint has a target in the current world (or a target of any world)
+      };
+
+    // A hint the game just played (dialog line or log entry): stores one record per hint id in `store` (the first
+    // target of the current world, else of the first row) unless the id is unlocked already. notify is false if every
+    // target key was unlocked before by another hint (one notification per target, docs/tech/hints.md "Unlocking").
+    Unlock unlock(MapHints& store, std::string_view id, Source source, std::string_view world, int64_t time) const;
+
+    // the target key a MapHints record can hold: place:<zone>/<key> is stored as zone:<zone>; "" if none
+    static std::string storeTarget(std::string_view key);
+
+    // hint id of a quest log entry: LOG_ + FNV-1a 32 of the entry text (cp1252 bytes, as the script passes it)
+    static uint32_t    fnv1a32(std::string_view cp1252);
+    static std::string logId(std::string_view cp1252);
+
+    static constexpr std::string_view Magic  = "# opengothic-hints v";
+    static constexpr std::string_view Header = "hint_id\tsource\tworld\ttargets";
+
+  private:
+    void clear();
+
+    std::vector<Hint> hints; // sorted by id
+    size_t            rows = 0;
+  };
+
+// SHA-256 (FIPS 180-4), incremental; used to bind hints.tsv to the loaded GOTHIC.DAT
+class HintSha256 final {
+  public:
+    HintSha256();
+    void        update(const void* data, size_t size);
+    std::string hex(); // finishes the hash: 64 lower-case hex digits
+
+  private:
+    void block(const uint8_t* p);
+
+    std::array<uint32_t, 8> h;
+    std::array<uint8_t, 64> buf = {};
+    size_t                  used  = 0;
+    uint64_t                total = 0;
+  };

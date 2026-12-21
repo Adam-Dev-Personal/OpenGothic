@@ -264,6 +264,7 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
   add_executable(DebugInterfaceTests
     tests/debuginterface/main.cpp
     tests/debuginterface/mapstoragetests.cpp
+    tests/debuginterface/hinttests.cpp
     common/debuginterface/wscodec.cpp
     common/debuginterface/debugprotocol.cpp
     common/debuginterface/debugmanifest.cpp
@@ -277,7 +278,8 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
     common/game/mapstorage.cpp
     common/game/mapwaypoint.cpp
     common/game/mapopeneditems.cpp
-    common/game/maphints.cpp)
+    common/game/maphints.cpp
+    common/game/hinttable.cpp)
   target_link_libraries(DebugInterfaceTests miniz)
   if(NOT MSVC)
     target_compile_options(DebugInterfaceTests PRIVATE -Wall -Wconversion -Werror)
