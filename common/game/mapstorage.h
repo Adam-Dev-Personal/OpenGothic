@@ -46,6 +46,9 @@ namespace MapStorage {
   std::string playthroughPath(std::string_view dir, std::string_view id);
   bool        isValidPlaythroughId(std::string_view id); // [0-9a-z], 1..32 characters
   std::string newPlaythroughId();                        // 16 hex characters, random
+  // the id of a playthrough started from a save whose sidecar cannot be used: 16 hex characters of its
+  // fingerprint, so loading it again uses the same file (random if the fingerprint is unknown)
+  std::string playthroughIdOf(uint64_t fingerprint);
 
   bool exists(const std::string& path);
   enum class ReadResult : uint8_t {
@@ -92,8 +95,19 @@ namespace MapStorage {
   // (older builds write them from a hash map). Pins of one world keep their order.
   uint64_t pinsDigest(std::string_view pins);
   // Union of two pin payloads (game/mappins layout): all pins of a, then the pins of b that a does not hold
-  // (same world, x, z, type and label). Worlds by lower-case name. Damaged input: the pins read so far.
-  std::string mergePins(std::string_view a, std::string_view b);
+  // (same world, x, z, type and label). Pins are read as MapPins::load reads them (unknown type: note, label
+  // clamped, off-map pins dropped); worlds by lower-case name. Damaged input: the pins read so far. At most
+  // MapPins::MaxPerWorld pins per world, a's first; dropped counts the pins left out, overflow gets them (a pins
+  // payload, empty if none). Both optional.
+  std::string mergePins(std::string_view a, std::string_view b, size_t* dropped = nullptr,
+                        std::string* overflow = nullptr);
+  // mergePins without the limit: for the legacypins store, which is never loaded as it is
+  std::string unionPins(std::string_view a, std::string_view b);
+  // pins of a, pins of b, and the pins of b that a holds too (compared as mergePins does)
+  struct PinOverlap {
+    size_t a = 0, b = 0, shared = 0;
+    };
+  PinOverlap pinOverlap(std::string_view a, std::string_view b);
 
   // --- sidecar binding ---
   struct Bind {
@@ -116,7 +130,8 @@ namespace MapStorage {
     None,           // no sidecar (old save)
     StaleAdoptable, // another writer saved over it later in the same game (older build, crash between renames):
                     // higher or equal playtime, same visited-worlds prefix, saved after the sidecar (pcTime)
-    StaleForeign,   // another game in the slot, or an older .sav put back
+    StaleForeign,   // another game in the slot, or an older .sav put back; planLoad also: adoptable by the
+                    // header but its pins share none with the playthrough file
     Unreadable,     // damaged, unknown major, no bind section
     };
   const char*  stateId(SidecarState s);
@@ -162,6 +177,7 @@ namespace MapStorage {
     PinSource                          pinSource = PinSource::Empty;
     std::string                        seedSlot; // LegacySeed: file name of the save the pins came from
     size_t                             seedCount = 0; // LegacyUnion: saves that gave pins
+    size_t                             pinsDropped = 0; // merged pins over MapPins::MaxPerWorld, left out
     bool                               hasPins = false;
     std::string                        pins;
     bool                               hasWaypoint = false;

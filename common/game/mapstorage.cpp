@@ -1,10 +1,12 @@
 #include "mapstorage.h"
+#include "mappins.h"
 
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES // miniz would #define crc32, which clashes with MapSidecar::crc32
 #include <miniz.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -142,6 +144,10 @@ std::string newPlaythroughId() {
   return hex64(v);
   }
 
+std::string playthroughIdOf(uint64_t fingerprint) {
+  return fingerprint == 0 ? newPlaythroughId() : hex64(fingerprint);
+  }
+
 bool exists(const std::string& path) {
   std::error_code ec;
   return fs::is_regular_file(fs::path(path), ec);
@@ -268,21 +274,48 @@ static bool shiftGenerations(const std::string& base, int first, std::string& er
   return true;
   }
 
+// the copy is complete on the disk before any generation moves: a full disk costs no old copy
+static bool copyToStage(const std::string& from, const std::string& stage, std::string& error) {
+  std::string data;
+  if(readFileEx(from, data) != ReadResult::Ok) {
+    error = "cannot read " + from;
+    return false;
+    }
+  return writeFileRaw(stage, data, error);
+  }
+
 bool keepAside(const std::string& path, std::string_view suffix, bool copy, std::string& error) {
-  const std::string base = path + std::string(suffix);
-  if(!shiftGenerations(base, 2, error))
+  const std::string base  = path + std::string(suffix);
+  const std::string stage = base + ".tmp";
+  if(copy ? !copyToStage(path, stage, error) : !renameFile(path, stage, error))
     return false;
-  if(exists(base) && !renameFile(base, base + ".2", error))
+  if(!shiftGenerations(base, 2, error) || (exists(base) && !renameFile(base, base + ".2", error)) ||
+     !renameFile(stage, base, error)) {
+    if(copy) {
+      removeFile(stage);
+      }
+    else {
+      std::string ignored;
+      renameFile(stage, path, ignored); // the bytes go back where they were
+      }
     return false;
-  return copy ? copyFile(path, base, error) : renameFile(path, base, error);
+    }
+  syncDir(dirOf(base));
+  return true;
   }
 
 bool rotateGenerations(const std::string& path, std::string& error) {
   if(!exists(path))
     return true;
-  if(!shiftGenerations(path, 1, error))
+  const std::string stage = path + ".1.tmp";
+  if(!copyToStage(path, stage, error))
     return false;
-  return copyFile(path, path + ".1", error);
+  if(!shiftGenerations(path, 1, error) || !renameFile(stage, path + ".1", error)) {
+    removeFile(stage);
+    return false;
+    }
+  syncDir(dirOf(path));
+  return true;
   }
 
 bool renameFile(const std::string& from, const std::string& to, std::string& error) {
@@ -470,7 +503,10 @@ struct PinWorld {
   };
 }
 
-static void addPins(std::string_view payload, std::map<std::string, PinWorld>& worlds) {
+// pins as MapPins::load reads them: an unknown type is a note, the label is clamped, a pin off the map is dropped.
+// A world's pins past maxPerWorld go to over instead (nullptr: they are counted only).
+static void addPins(std::string_view payload, std::map<std::string, PinWorld>& worlds, size_t maxPerWorld,
+                    size_t& dropped, std::map<std::string, PinWorld>* over) {
   try {
     MapBytes in{std::string(payload)};
     uint32_t count = 0;
@@ -480,18 +516,33 @@ static void addPins(std::string_view payload, std::map<std::string, PinWorld>& w
       std::string name;
       uint32_t    n = 0;
       in.read(name, n);
-      std::string key = name;
-      for(auto& c : key)
-        if(c >= 'A' && c <= 'Z')
-          c = char(c - 'A' + 'a');
-      auto& w = worlds[key];
+      const auto key = MapPins::key(name);
+      auto&      w   = worlds[key];
       if(w.name.empty())
         w.name = name;
       for(uint32_t r = 0; r < n; ++r) {
         PinRec p;
         in.read(p.x, p.z, p.type, p.label);
-        if(std::find(w.pins.begin(), w.pins.end(), p) == w.pins.end())
+        if(!std::isfinite(p.x) || !std::isfinite(p.z))
+          continue;
+        if(p.type >= uint8_t(MapPins::Type::Count))
+          p.type = uint8_t(MapPins::Type::Note);
+        p.label = MapPins::clampLabel(p.label);
+        if(std::find(w.pins.begin(), w.pins.end(), p) != w.pins.end())
+          continue;
+        if(w.pins.size() < maxPerWorld) {
           w.pins.push_back(std::move(p));
+          continue;
+          }
+        if(over != nullptr) {
+          auto& o = (*over)[key];
+          if(o.name.empty())
+            o.name = name;
+          if(std::find(o.pins.begin(), o.pins.end(), p) != o.pins.end())
+            continue;
+          o.pins.push_back(std::move(p));
+          }
+        ++dropped;
         }
       }
     }
@@ -500,10 +551,7 @@ static void addPins(std::string_view payload, std::map<std::string, PinWorld>& w
     }
   }
 
-std::string mergePins(std::string_view a, std::string_view b) {
-  std::map<std::string, PinWorld> worlds;
-  addPins(a, worlds);
-  addPins(b, worlds);
+static std::string writePins(const std::map<std::string, PinWorld>& worlds) {
   uint32_t used = 0;
   for(auto& [key, w] : worlds)
     if(!w.pins.empty())
@@ -518,6 +566,46 @@ std::string mergePins(std::string_view a, std::string_view b) {
       out.write(p.x, p.z, p.type, p.label);
     }
   return out.take();
+  }
+
+std::string mergePins(std::string_view a, std::string_view b, size_t* dropped, std::string* overflow) {
+  std::map<std::string, PinWorld> worlds, over;
+  size_t                          n = 0;
+  addPins(a, worlds, MapPins::MaxPerWorld, n, &over);
+  addPins(b, worlds, MapPins::MaxPerWorld, n, &over);
+  if(dropped != nullptr)
+    *dropped = n;
+  if(overflow != nullptr)
+    *overflow = n > 0 ? writePins(over) : std::string();
+  return writePins(worlds);
+  }
+
+std::string unionPins(std::string_view a, std::string_view b) {
+  std::map<std::string, PinWorld> worlds;
+  size_t                          n = 0;
+  addPins(a, worlds, size_t(-1), n, nullptr);
+  addPins(b, worlds, size_t(-1), n, nullptr);
+  return writePins(worlds);
+  }
+
+PinOverlap pinOverlap(std::string_view a, std::string_view b) {
+  std::map<std::string, PinWorld> wa, wb;
+  size_t                          over = 0;
+  addPins(a, wa, size_t(-1), over, nullptr);
+  addPins(b, wb, size_t(-1), over, nullptr);
+  PinOverlap ret;
+  for(auto& [key, w] : wa)
+    ret.a += w.pins.size();
+  for(auto& [key, w] : wb) {
+    ret.b += w.pins.size();
+    auto it = wa.find(key);
+    if(it == wa.end())
+      continue;
+    for(auto& p : w.pins)
+      if(std::find(it->second.pins.begin(), it->second.pins.end(), p) != it->second.pins.end())
+        ++ret.shared;
+    }
+  return ret;
   }
 
 // --- binding ---
@@ -794,10 +882,14 @@ static bool legacySeed(const std::string& savPath, const SaveInfo& loaded, std::
   return found;
   }
 
-// What a save gives to the legacy playthrough: sidecar-less saves their game/mappins; saves bound to "legacy"
-// their game/mappins and their legacypins section. Other saves nothing. bound: its sidecar names "legacy".
-static bool legacyContribution(const std::string& path, const SaveInfo& s, std::string& pins, bool& bound) {
+// What a save gives to the legacy playthrough: a sidecar-less save its game/mappins, a save bound to "legacy"
+// its game/mappins, and every readable sidecar its legacypins section (the pins of older saves of that slot,
+// whichever playthrough wrote over them). bound: the sidecar names "legacy"; rev: then its playthrough revision.
+static bool legacyContribution(const std::string& path, const SaveInfo& s, std::string& pins, bool& bound,
+                               uint32_t& rev) {
   bound = false;
+  rev   = 0;
+  pins.clear();
   std::string bytes;
   switch(readFileEx(sidecarPath(path), bytes)) {
     case ReadResult::Missing:
@@ -811,35 +903,47 @@ static bool legacyContribution(const std::string& path, const SaveInfo& s, std::
   const auto f = MapSidecar::decode(bytes);
   Bind       b;
   auto*      bs = findKnown(f, SecBind);
-  if(bs == nullptr || !decodeBind(bs->payload, b) || b.playthroughId != LegacyId)
-    return false;
-  bound = true;
-  if(b.fingerprint != s.fingerprint || !s.readable)
-    return false;
-  pins = s.hasPins ? s.pins : std::string();
-  if(auto* lp = findKnown(f, SecLegacyPins))
-    pins = mergePins(pins, lp->payload);
-  return true;
+  bound         = bs != nullptr && decodeBind(bs->payload, b) && b.playthroughId == LegacyId;
+  bool any      = false;
+  if(bound) {
+    rev = b.playthroughRevision;
+    if(b.fingerprint == s.fingerprint && s.readable && s.hasPins) {
+      pins = s.pins;
+      any  = true;
+      }
+    }
+  if(auto* lp = findKnown(f, SecLegacyPins)) {
+    pins = unionPins(pins, lp->payload);
+    any  = true;
+    }
+  return any;
   }
 
-// playthrough_legacy damaged or lost while saves use it: the union of every legacy save's pins
-static size_t legacyUnion(const std::string& savPath, const SaveInfo& loaded, std::string& pins) {
+// playthrough_legacy damaged or lost while saves use it: the union of every legacy save's pins; maxRev: the
+// highest revision a legacy-bound save names
+static size_t legacyUnion(const std::string& savPath, const SaveInfo& loaded, std::string& pins, uint32_t& maxRev,
+                          size_t& dropped) {
   const std::string dir   = dirOf(savPath);
   const std::string self  = fileNameOf(savPath);
   size_t            n     = 0;
-  bool              bound = false;
   std::string       p;
   pins.clear();
-  if(legacyContribution(savPath, loaded, p, bound) && !p.empty()) {
-    pins = mergePins(pins, p);
-    ++n;
-    }
-  forEachSlot(dir, self, [&](const std::string& name) {
-    if(legacyContribution(dir + name, readSave(dir + name), p, bound) && !p.empty()) {
-      pins = mergePins(pins, p);
+  maxRev  = 0;
+  dropped = 0;
+  auto add = [&](const std::string& path, const SaveInfo& s) {
+    bool     bound = false;
+    uint32_t rev   = 0;
+    if(legacyContribution(path, s, p, bound, rev) && !p.empty()) {
+      size_t over = 0;
+      pins        = mergePins(pins, p, &over);
+      dropped += over;
       ++n;
       }
-    });
+    if(bound)
+      maxRev = std::max(maxRev, rev);
+    };
+  add(savPath, loaded);
+  forEachSlot(dir, self, [&](const std::string& name) { add(dir + name, readSave(dir + name)); });
   return n;
   }
 
@@ -852,7 +956,8 @@ static bool legacyBoundExists(const std::string& savPath) {
       return;
     std::string p;
     bool        bound = false;
-    legacyContribution(dir + name, SaveInfo(), p, bound);
+    uint32_t    rev   = 0;
+    legacyContribution(dir + name, SaveInfo(), p, bound, rev);
     found = bound;
     });
   return found;
@@ -893,6 +998,22 @@ LoadPlan planLoad(const std::string& savPath) {
     hasBind = decodeBind(b->payload, bind);
   p.state = decideState(sav, sidecar, hasBind ? &bind : nullptr);
 
+  // adoptable by the header, but its pins share none with the playthrough file: another game after all (a copy
+  // of another player's slot); its pins never go into that file
+  const bool      named    = isValidPlaythroughId(bind.playthroughId);
+  bool            disjoint = false;
+  PlaythroughFile pf;
+  if((p.state == SidecarState::Bound || p.state == SidecarState::StaleAdoptable) && named)
+    pf = readPlaythrough(dir, bind.playthroughId);
+  if(p.state == SidecarState::StaleAdoptable && named && pf.valid && pf.hasPins && sav.hasPins &&
+     pinsDigest(sav.pins) != bind.pinsDigest) {
+    const auto o = pinOverlap(pf.pins, sav.pins);
+    if(o.a > 0 && o.b > 0 && o.shared == 0) {
+      p.state  = SidecarState::StaleForeign;
+      disjoint = true;
+      }
+    }
+
   const bool bound = p.state == SidecarState::Bound;
   const bool adopt = p.state == SidecarState::StaleAdoptable;
   if(bound || adopt) {
@@ -908,12 +1029,14 @@ LoadPlan planLoad(const std::string& savPath) {
     }
 
   // shared data: the playthrough of the sidecar; old saves (no sidecar): the legacy playthrough; a sidecar that
-  // cannot be used (unreadable, another game): a new playthrough with the save's own pins
-  const bool  linked     = (bound || adopt) && isValidPlaythroughId(bind.playthroughId);
-  const bool  legacy     = !linked && p.state == SidecarState::None;
-  const bool  fresh      = !linked && !legacy;
-  std::string id         = linked ? bind.playthroughId : legacy ? std::string(LegacyId) : newPlaythroughId();
-  const auto  pf         = fresh ? PlaythroughFile() : readPlaythrough(dir, id);
+  // cannot be used (unreadable, another game): the playthrough of this save, its id from the save's fingerprint
+  // (a new one seeded with the save's own pins the first time, the same file on every later load)
+  const bool  linked = (bound || adopt) && named;
+  const bool  legacy = !linked && p.state == SidecarState::None;
+  const bool  fresh  = !linked && !legacy;
+  std::string id     = linked ? bind.playthroughId : legacy ? std::string(LegacyId) : playthroughIdOf(sav.fingerprint);
+  if(!linked)
+    pf = readPlaythrough(dir, id);
   p.playthrough.dir      = dir;
   p.playthrough.id       = id;
   p.playthrough.revision = linked ? std::max(pf.revision, bind.playthroughRevision) : pf.revision;
@@ -928,22 +1051,23 @@ LoadPlan planLoad(const std::string& savPath) {
     p.pins      = sav.pins;
     };
 
-  if(fresh) {
-    fromZip();
-    }
-  else if(adopt && sav.hasPins && pinsDigest(sav.pins) != bind.pinsDigest) {
+  // a union over the limit: the file's pins come first (and stay in the .bak), the save's pins left out go into
+  // the legacypins of the next save's sidecar
+  std::string overflow;
+  if(adopt && sav.hasPins && pinsDigest(sav.pins) != bind.pinsDigest) {
     // another writer changed the pins: never replace the shared set, add to it (a wrong extra pin costs a click,
     // a lost one cannot be undone); the file as it was is kept as .bak
     p.pinSource          = PinSource::AdoptedStale;
     p.hasPins            = true;
-    p.pins               = mergePins(fileOk ? std::string_view(pf.pins) : std::string_view(), sav.pins);
+    p.pins = mergePins(fileOk ? std::string_view(pf.pins) : std::string_view(), sav.pins, &p.pinsDropped, &overflow);
     p.playthrough.backup = pf.valid;
     }
   else if(fileOk && linked && pf.revision < bind.playthroughRevision) {
     // the file is older than this save (a backup put back): add the save's pins, keep the file as .bak
     p.pinSource          = PinSource::OlderFile;
     p.hasPins            = true;
-    p.pins               = mergePins(pf.pins, sav.hasPins ? std::string_view(sav.pins) : std::string_view());
+    p.pins =
+        mergePins(pf.pins, sav.hasPins ? std::string_view(sav.pins) : std::string_view(), &p.pinsDropped, &overflow);
     p.playthrough.backup = true;
     }
   else if(fileOk) {
@@ -952,12 +1076,14 @@ LoadPlan planLoad(const std::string& savPath) {
     p.pins      = pf.pins;
     }
   else if(id == LegacyId && (pf.status != MapSidecar::Status::Missing || linked || legacyBoundExists(savPath))) {
-    // playthrough_legacy damaged or lost while saves use it: all their pins
+    // playthrough_legacy damaged or lost while saves use it: all their pins, at the revision they know of
     std::string pins;
-    p.seedCount = legacyUnion(savPath, sav, pins);
-    p.pinSource = p.seedCount > 0 ? PinSource::LegacyUnion : PinSource::Empty;
-    p.hasPins   = p.seedCount > 0;
-    p.pins      = std::move(pins);
+    uint32_t    maxRev     = 0;
+    p.seedCount            = legacyUnion(savPath, sav, pins, maxRev, p.pinsDropped);
+    p.pinSource            = p.seedCount > 0 ? PinSource::LegacyUnion : PinSource::Empty;
+    p.hasPins              = p.seedCount > 0;
+    p.pins                 = std::move(pins);
+    p.playthrough.revision = std::max(p.playthrough.revision, maxRev);
     }
   else if(legacy) {
     std::string pins, slot;
@@ -971,6 +1097,15 @@ LoadPlan planLoad(const std::string& savPath) {
   else {
     fromZip();
     }
+  if(!overflow.empty()) {
+    auto it = std::find_if(p.keep.begin(), p.keep.end(), [](const MapSidecar::Section& k) {
+      return k.id == SecLegacyPins && k.version <= 1;
+      });
+    if(it != p.keep.end())
+      it->payload = unionPins(it->payload, overflow);
+    else
+      p.keep.push_back({std::string(SecLegacyPins), 1, MapSidecar::KeepIfUnknown, std::move(overflow)});
+    }
   if(pf.valid && pf.hasWaypoint) {
     p.hasWaypoint = true;
     p.waypoint    = pf.waypoint;
@@ -983,7 +1118,14 @@ LoadPlan planLoad(const std::string& savPath) {
   if(p.pinSource == PinSource::LegacyUnion)
     p.log += " of " + std::to_string(p.seedCount) + " saves";
   if(fresh)
-    p.log += " (new playthrough)";
+    p.log += pf.status == MapSidecar::Status::Missing ? " (new playthrough)" : " (playthrough of this save)";
+  if(disjoint)
+    p.log += "; no pin in common with playthrough " + bind.playthroughId + ": another game, that file is left alone";
+  if(p.pinsDropped > 0)
+    p.log += "; " + std::to_string(p.pinsDropped) + " merged pin(s) over " + std::to_string(MapPins::MaxPerWorld) +
+             " per world left out" +
+             (p.pinSource == PinSource::LegacyUnion ? " (they stay in their saves)"
+                                                    : " (kept in the next save's legacypins)");
   if(p.playthrough.backup)
     p.log += "; the playthrough file is kept as .bak on the next write";
   if(pf.status == MapSidecar::Status::NewerMajor)
@@ -1043,6 +1185,7 @@ bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log, std::
   const auto  side      = sidecarPath(req.savPath);
   bool        staleSide = false, damagedSide = false, hasLegacy = false;
   std::string legacyPins;
+  std::vector<MapSidecar::Section> legacyNewer;
   const auto  cur = readSave(req.savPath);
   if(exists(side)) {
     std::string      bytes;
@@ -1060,6 +1203,15 @@ bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log, std::
       hasLegacy  = true;
       legacyPins = lp->payload;
       }
+    for(auto& o : f.sections)
+      if(o.id == SecLegacyPins && o.version > 1)
+        legacyNewer.push_back({versionedId(o.id, o.version), o.version, o.flags, o.payload}); // a newer build's
+    // the sidecar of another save (stale, foreign, unreadable): the slot's pins may be an older build's, written
+    // after that sidecar. Unless they are the pins the sidecar recorded, they go into legacypins too.
+    if(staleSide && cur.readable && cur.hasPins && (!okOld || pinsDigest(cur.pins) != old.pinsDigest)) {
+      hasLegacy  = true;
+      legacyPins = unionPins(legacyPins, cur.pins);
+      }
     }
   else if(cur.readable && cur.hasPins) {
     hasLegacy  = true;
@@ -1073,15 +1225,17 @@ bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log, std::
   for(auto k : req.keep) {
     if(k.id == SecLegacyPins && k.version <= 1) {
       hasLegacy  = true;
-      legacyPins = mergePins(legacyPins, k.payload);
+      legacyPins = unionPins(legacyPins, k.payload);
       continue;
       }
-    if(isSidecarId(k.id) && k.version > 1)
-      k.id = versionedId(k.id, k.version); // never two sections with one id
+    if((isSidecarId(k.id) || k.id == SecLegacyPins) && k.version > 1)
+      k.id = versionedId(k.id, k.version); // never two sections with one id; a newer legacypins is never read as v1
     addUnique(sec, std::move(k));
     }
   if(hasLegacy)
     addUnique(sec, {std::string(SecLegacyPins), 1, MapSidecar::KeepIfUnknown, legacyPins});
+  for(auto& k : legacyNewer)
+    addUnique(sec, std::move(k));
 
   bool writeSide = true;
   if(damagedSide && !keepAside(side, ".damaged", true, err)) {
