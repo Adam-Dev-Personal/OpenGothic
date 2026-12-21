@@ -52,7 +52,7 @@ DialogMenu::DialogMenu(InventoryMenu &trade)
 
   Gothic::inst().onSettingsChanged.bind(this,&DialogMenu::setupSettings);
   setupSettings();
-  hintMapPoll.timeout.bind(this,&DialogMenu::pollHintMap);
+  hintMapPoll.timeout.bind(this, &DialogMenu::pollHintMap);
   }
 
 DialogMenu::~DialogMenu() {
@@ -102,10 +102,11 @@ void DialogMenu::tick(uint64_t dt) {
       choiceAnimTime-=dt;
     }
 
-  const bool lineDone = current.time<=dt;
+  const bool lineDone = current.time <= dt;
   if(lineDone)
-    current.time = 0; else
-    current.time-=dt;
+    current.time = 0;
+  else
+    current.time -= dt;
 
   // dialog hints (L15-H2): a new hint shows its banner (and map) when the line ends; the dialog waits for it
   tickHint(dt);
@@ -192,14 +193,14 @@ void DialogMenu::tickHint(uint64_t dt) {
 
   auto& run = game->hintRuntime();
   if(hint==HintPhase::None) {
-    if(run.pending()==nullptr)
+    if(run.pending() == nullptr)
       return;
     hint = HintPhase::WaitLine;
     }
 
   auto       world  = Gothic::inst().world();
   auto       camera = Gothic::inst().camera();
-  const bool inCs   = (world!=nullptr && world->currentCs()!=nullptr) || (camera!=nullptr && camera->isCutscene());
+  const bool inCs = (world != nullptr && world->currentCs() != nullptr) || (camera != nullptr && camera->isCutscene());
 
   if(hint==HintPhase::WaitLine) {
     auto p = run.pending();
@@ -208,7 +209,7 @@ void DialogMenu::tickHint(uint64_t dt) {
       return;
       }
     // the line plays to its end; a log entry waits for the lines its info queued; cutscenes defer the banner
-    if(current.time>0 || (p->source==HintRuntime::Source::Log && haveToWaitOutput()) || inCs)
+    if(current.time > 0 || (p->source == HintRuntime::Source::Log && haveToWaitOutput()) || inCs)
       return;
     hint     = HintPhase::Banner;
     hintTime = HintBannerTime;
@@ -224,15 +225,16 @@ void DialogMenu::tickHint(uint64_t dt) {
       }
     hintTime = 0;
     auto p   = run.pending();
-    if(p!=nullptr && p->inWorld && HintRuntime::autoJump() && !inCs)
-      startHintMap(); else
+    if(p != nullptr && p->inWorld && HintRuntime::autoJump() && !inCs)
+      startHintMap();
+    else
       endHint();
     }
   }
 
 void DialogMenu::startHintMap() {
   auto game   = Gothic::inst().gameSession();
-  auto player = game!=nullptr ? game->player() : nullptr;
+  auto player = game != nullptr ? game->player() : nullptr;
   auto doc    = documentMenu();
   if(player==nullptr || game->script()==nullptr || doc==nullptr || doc->isActive()) {
     endHint(); // map not openable: banner only
@@ -257,7 +259,7 @@ void DialogMenu::pollHintMap() {
     return;
     }
   auto doc = documentMenu();
-  if(doc==nullptr || !doc->isActive())
+  if(doc == nullptr || !doc->isActive())
     endHint(); // map closed: the world and the dialog go on
   }
 
@@ -290,31 +292,31 @@ void DialogMenu::resetHint() {
 DocumentMenu* DialogMenu::documentMenu() {
   // the map is DocumentMenu, a sibling in MainWindow's widget stack; DialogMenu has no reference to it
   auto ow = owner();
-  if(ow==nullptr)
+  if(ow == nullptr)
     return nullptr;
-  for(size_t i=0; i<ow->widgetsCount(); ++i)
+  for(size_t i = 0; i < ow->widgetsCount(); ++i)
     if(auto doc = dynamic_cast<DocumentMenu*>(&ow->widget(i)))
       return doc;
   return nullptr;
   }
 
 void DialogMenu::paintHint(Tempest::Painter& p) {
-  if(hint!=HintPhase::Banner)
+  if(hint != HintPhase::Banner)
     return;
   const float scale = Gothic::interfaceScale(this);
   const auto& fnt   = Resources::font(Resources::FontType::Hi, scale);
   const char* txt   = "Hint unlocked";
   const Size  sz    = fnt.textSize(txt);
-  const int   padd  = int(12*scale);
-  const int   bw    = sz.w + 4*padd;
-  const int   bh    = sz.h + 2*padd;
-  const int   x     = SafeArea::center(w(),bw,margins().left,margins().right);
-  const int   y     = std::max(20,margins().top) + int(120*scale);
+  const int   padd  = int(12 * scale);
+  const int   bw    = sz.w + 4 * padd;
+  const int   bh    = sz.h + 2 * padd;
+  const int   x     = SafeArea::center(w(), bw, margins().left, margins().right);
+  const int   y     = std::max(20, margins().top) + int(120 * scale);
   if(ambient!=nullptr) {
     p.setBrush(*ambient);
-    p.drawRect(x,y,bw,bh,0,0,ambient->w(),ambient->h());
+    p.drawRect(x, y, bw, bh, 0, 0, ambient->w(), ambient->h());
     }
-  fnt.drawText(p, x+(bw-sz.w)/2, y+padd+fnt.pixelSize(), txt);
+  fnt.drawText(p, x + (bw - sz.w) / 2, y + padd + fnt.pixelSize(), txt);
   }
 
 bool DialogMenu::isMobsiDialog() const {
@@ -365,7 +367,7 @@ bool DialogMenu::aiOutput(Npc &npc, std::string_view msg) {
     return true;
     }
 
-  if(current.time>0 || hintHold())
+  if(current.time > 0 || hintHold())
     return false;
 
   auto game = Gothic::inst().gameSession();
@@ -400,7 +402,7 @@ bool DialogMenu::aiOutput(Npc &npc, std::string_view msg) {
   }
 
 bool DialogMenu::aiPrintScr(Npc& npc, int time, std::string_view msg, int x, int y, std::string_view font) {
-  if(current.time>0 || hintHold())
+  if(current.time > 0 || hintHold())
     return false;
   auto& f = Resources::font(font, Resources::FontType::Normal, 1.0);
   Gothic::inst().onPrintScreen(msg,x,y,time,f);
@@ -720,8 +722,8 @@ size_t DialogMenu::choiceAt(Point pos) {
   }
 
 bool DialogMenu::isChoiceMenuActive() const {
-  return choice.size()!=0 && current.time==0 && !haveToWaitOutput() && !hintHold() &&
-         trade.isOpen()==InventoryMenu::State::Closed;
+  return choice.size() != 0 && current.time == 0 && !haveToWaitOutput() && !hintHold() &&
+         trade.isOpen() == InventoryMenu::State::Closed;
   }
 
 void DialogMenu::onSelect() {

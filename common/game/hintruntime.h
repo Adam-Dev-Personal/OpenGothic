@@ -35,8 +35,8 @@ class HintRuntime final {
       std::string              id;
       std::string              world;   // the world of the stored record (lower case)
       std::vector<std::string> targets; // target keys of the table row for that world
-      Source                   source  = Source::Dialog;
-      bool                     inWorld = false; // the target is in the world the hero is in
+      Source                   source    = Source::Dialog;
+      bool                     inWorld   = false; // the target is in the world the hero is in
       bool                     mapOpened = false; // the map was opened for this hint (H3 hook)
       };
 
