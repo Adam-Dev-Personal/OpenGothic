@@ -1,5 +1,6 @@
 #include "gamesession.h"
 #include "mapquestnpcs.h"
+#include "mapunveil.h"
 #include "savegameheader.h"
 
 #include <Tempest/File>
@@ -661,6 +662,15 @@ void GameSession::updateQuestNpcs(const std::vector<MapNpcMarker>& markers) {
   c.valid     = true;
   c.topic.assign(markers.size(), std::string());
 
+  const auto names = npcNameCounts();
+  for(size_t i = 0; i < markers.size(); ++i) {
+    if(markers[i].npc == nullptr)
+      continue;
+    c.topic[i] = questTopicOf(log, markers[i].npc->displayName(), names);
+    }
+  }
+
+auto GameSession::npcNameCounts() const -> std::unordered_map<std::string_view, size_t> {
   // display name -> NPCs of the world with it: a name several NPCs share is not matched
   std::unordered_map<std::string_view, size_t> names;
   for(uint32_t i = 0; i < wrld->npcCount(); ++i) {
@@ -668,24 +678,94 @@ void GameSession::updateQuestNpcs(const std::vector<MapNpcMarker>& markers) {
     if(npc != nullptr && !npc->isPlayer())
       ++names[npc->displayName()];
     }
-  for(size_t i = 0; i < markers.size(); ++i) {
-    if(markers[i].npc == nullptr)
+  return names;
+  }
+
+std::string GameSession::questTopicOf(const QuestLog& log, std::string_view name,
+                                      const std::unordered_map<std::string_view, size_t>& names) {
+  auto it = names.find(name);
+  if(!MapQuestNpcs::isMatchableName(name, it == names.end() ? 0 : it->second))
+    return std::string();
+  // the first running mission whose title or one of its entries names the NPC; notes and closed quests not
+  for(size_t q = 0; q < log.questCount(); ++q) {
+    auto& quest = log.quest(q);
+    if(quest.section != QuestLog::Mission || quest.status != QuestLog::Status::Running)
       continue;
-    const std::string_view name = markers[i].npc->displayName();
-    if(!MapQuestNpcs::isMatchableName(name, names[name]))
-      continue;
-    // the first running mission whose title or one of its entries names the NPC; notes and closed quests not
-    for(size_t q = 0; q < log.questCount() && c.topic[i].empty(); ++q) {
-      auto& quest = log.quest(q);
-      if(quest.section != QuestLog::Mission || quest.status != QuestLog::Status::Running)
+    bool hit = MapQuestNpcs::containsName(quest.name, name);
+    for(size_t e = 0; !hit && e < quest.entry.size(); ++e)
+      hit = MapQuestNpcs::containsName(quest.entry[e], name);
+    if(hit)
+      return quest.name;
+    }
+  return std::string();
+  }
+
+auto GameSession::mapUnveiledNpcs(const std::vector<MapNpcMarker>& tagged) -> std::vector<MapUnveiledNpc> {
+  // L15-T5, D-029: derived from the opened map items and the NPCs of the world, never stored. The scan over every
+  // NPC runs when the key changes and once a second otherwise; positions and the dead check stay live.
+  std::vector<MapUnveiledNpc> ret;
+  auto hero = wrld != nullptr ? wrld->player() : nullptr;
+  if(hero == nullptr || openedItems.count() == 0)
+    return ret;
+  const auto items = MapUnveil::itemsFor(MapNpcs::key(wrld->name()), openedItems);
+  if(items.empty())
+    return ret;
+
+  const QuestLog& log = vm->questLog();
+  auto&           c   = unveiled;
+  const auto      now = std::chrono::steady_clock::now();
+  if(!(c.valid && c.world == wrld.get() && c.worldName == wrld->name() && c.npcCount == wrld->npcCount() &&
+       c.openedRev == openedItems.revision() && c.questRev == log.revision() &&
+       now - c.at < std::chrono::seconds(1))) {
+    c.world      = wrld.get();
+    c.worldName  = wrld->name();
+    c.npcCount   = wrld->npcCount();
+    c.openedRev  = openedItems.revision();
+    c.questRev   = log.revision();
+    c.at         = now;
+    c.valid      = true;
+    c.npcs.clear();
+    c.topic.clear();
+    const auto names = npcNameCounts();
+    for(uint32_t i = 0; i < wrld->npcCount(); ++i) {
+      auto npc = wrld->npcById(i);
+      if(npc == nullptr)
         continue;
-      bool hit = MapQuestNpcs::containsName(quest.name, name);
-      for(size_t e = 0; !hit && e < quest.entry.size(); ++e)
-        hit = MapQuestNpcs::containsName(quest.entry[e], name);
-      if(hit)
-        c.topic[i] = quest.name;
+      MapUnveil::Facts f;
+      f.isPlayer  = npc->isPlayer();
+      f.isHuman   = npc->isHuman();
+      f.isMonster = npc->isMonster();
+      f.isDead    = npc->isDead();
+      f.hostile   = !f.isPlayer && npc->isEnemy(*hero);
+      if(!MapUnveil::eligible(f))
+        continue;
+      const auto pos = npc->position();
+      if(!MapUnveil::coveredByAny(items, pos.x, pos.z))
+        continue;
+      c.npcs.push_back(npc);
+      c.topic.push_back(questTopicOf(log, npc->displayName(), names));
       }
     }
+
+  for(size_t i = 0; i < c.npcs.size(); ++i) {
+    auto npc = c.npcs[i];
+    if(npc->isDead())
+      continue;
+    bool isTagged = false;
+    for(auto& t : tagged)
+      if(t.npc == npc) {
+        isTagged = true;
+        break;
+        }
+    if(isTagged)
+      continue;
+    MapUnveiledNpc m;
+    m.npc        = npc;
+    m.quest      = !c.topic[i].empty();
+    m.questTopic = c.topic[i];
+    ret.push_back(std::move(m));
+    }
+  return ret;
   }
 
 void GameSession::setTimeMultiplyer(float t) {

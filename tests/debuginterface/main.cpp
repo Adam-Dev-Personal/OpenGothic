@@ -23,6 +23,7 @@
 #include "game/mappins.h"
 #include "game/mapchests.h"
 #include "game/mapitemrects.h"
+#include "game/mapunveil.h"
 #include "game/mapopeneditems.h"
 #include "game/mapzones.h"
 #include "ui/mapprojection.h"
@@ -600,6 +601,8 @@ static void testManifest() {
   CHECK(npcTag["kind"]["enum"].Size() == size_t(MapNpcs::Kind::Count));
   CHECK(mapNpcs["properties"].HasMember("quest") && npcTag.HasMember("quest") && npcTag.HasMember("questTopic"));
   CHECK(isStr(npcTag["quest"]["type"], "boolean") && npcTag["questTopic"]["type"].IsArray());
+  CHECK(mapNpcs["properties"].HasMember("tagged") && mapNpcs["properties"].HasMember("unveiled") &&
+        mapNpcs["properties"].HasMember("unveiledQuest") && mapNpcs["properties"]["unveiledNpcs"]["items"]["properties"].HasMember("unveiled"));
   auto& mapChests = m["dataSchema"]["properties"]["mapChests"];
   CHECK(mapChests.IsObject() && mapChests["properties"].HasMember("count") &&
         mapChests["properties"].HasMember("total") && mapChests["properties"].HasMember("chests"));
@@ -915,6 +918,68 @@ static void testMapFocus() {
   MapOpenedItems opened;
   CHECK(opened.add(MapItemRects::find("newworld.zen", "ItWr_Map_NewWorld_City")->item));
   CHECK(opened.contains("ITWR_MAP_NEWWORLD_CITY"));
+  }
+
+// L15-T5: opened map items unveil the friendly NPCs of their area (D-029)
+static void testMapUnveil() {
+  MapOpenedItems opened;
+  // nothing opened: nothing unveiled, in any world
+  CHECK(MapUnveil::itemsFor("newworld.zen", opened).empty());
+
+  // wrong world: a new-world item opens nothing in the old world
+  CHECK(opened.add("ItWr_Map_NewWorld"));
+  CHECK(MapUnveil::itemsFor("oldworld.zen", opened).empty());
+  CHECK(MapUnveil::itemsFor("addonworld.zen", opened).empty());
+  auto whole = MapUnveil::itemsFor("newworld.zen", opened);
+  CHECK(whole.size() == 1 && whole[0]->whole);
+  CHECK(MapUnveil::itemsFor("NEWWORLD.ZEN", opened).size() == 1); // the world compares case-insensitively
+  // a whole-world item covers everything, also far outside any rectangle
+  CHECK(MapUnveil::coveredByAny(whole, 0, 0) && MapUnveil::coveredByAny(whole, 1e6f, -1e6f));
+
+  // the city item: only inside its rectangle (-6900, 11800, 21600, -9400), edges included
+  MapOpenedItems cityOnly;
+  CHECK(cityOnly.add("ITWR_MAP_NEWWORLD_CITY")); // upper case as stored
+  auto city = MapUnveil::itemsFor("newworld.zen", cityOnly);
+  CHECK(city.size() == 1 && !city[0]->whole);
+  CHECK(MapUnveil::covers(*city[0], 0, 0));
+  CHECK(MapUnveil::covers(*city[0], -6900, 11800) && MapUnveil::covers(*city[0], 21600, -9400));
+  CHECK(MapUnveil::covers(*city[0], -6900, -9400) && MapUnveil::covers(*city[0], 21600, 11800));
+  CHECK(!MapUnveil::covers(*city[0], -6901, 0) && !MapUnveil::covers(*city[0], 21601, 0));
+  CHECK(!MapUnveil::covers(*city[0], 0, 11801) && !MapUnveil::covers(*city[0], 0, -9401));
+  CHECK(!MapUnveil::covers(*city[0], 100000, 100000));
+
+  // corners in any order cover the same area (min/max normalisation)
+  const MapItemRects::Item swapped{"newworld.zen", "X", false, 100, -50, -100, 50};
+  CHECK(MapUnveil::covers(swapped, 0, 0) && MapUnveil::covers(swapped, -100, -50) && MapUnveil::covers(swapped, 100, 50));
+  CHECK(!MapUnveil::covers(swapped, 101, 0) && !MapUnveil::covers(swapped, 0, 51));
+
+  // the union of two items: inside either
+  const MapItemRects::Item a{"newworld.zen", "A", false, 0, 10, 10, 0}, b{"newworld.zen", "B", false, 100, 110, 110, 100};
+  const std::vector<const MapItemRects::Item*> both{&a, &b};
+  CHECK(MapUnveil::coveredByAny(both, 5, 5) && MapUnveil::coveredByAny(both, 105, 105));
+  CHECK(!MapUnveil::coveredByAny(both, 50, 50) && !MapUnveil::coveredByAny({}, 5, 5));
+  // both real items of the new world: a position outside the city is still covered by the whole-world item
+  CHECK(opened.add("ITWR_MAP_NEWWORLD_CITY"));
+  auto two = MapUnveil::itemsFor("newworld.zen", opened);
+  CHECK(two.size() == 2 && MapUnveil::coveredByAny(two, 90000, 90000));
+  // an item the table does not know opens nothing
+  MapOpenedItems unknown;
+  CHECK(unknown.add("ITWR_LETTER") && MapUnveil::itemsFor("newworld.zen", unknown).empty());
+  // clearing the set takes everything back; the revision moved, so a cache keyed on it refreshes
+  const auto rev = opened.revision();
+  opened.clear();
+  CHECK(opened.revision() != rev && MapUnveil::itemsFor("newworld.zen", opened).empty());
+
+  // who is eligible: living, human, non-hostile, not the hero
+  MapUnveil::Facts f;
+  f.isHuman = true;
+  CHECK(MapUnveil::eligible(f));                      // a friendly or neutral townsperson
+  { auto g = f; g.isPlayer = true;  CHECK(!MapUnveil::eligible(g)); }
+  { auto g = f; g.isHuman = false;  CHECK(!MapUnveil::eligible(g)); }
+  { auto g = f; g.isMonster = true; CHECK(!MapUnveil::eligible(g)); }
+  { auto g = f; g.isDead = true;    CHECK(!MapUnveil::eligible(g)); }
+  { auto g = f; g.hostile = true;   CHECK(!MapUnveil::eligible(g)); }
+  CHECK(!MapUnveil::eligible(MapUnveil::Facts{}));    // not human
   }
 
 // T14: zoom and pan of map documents (D-019)
@@ -1480,6 +1545,7 @@ int main() {
   testMapZones();
   testMapNpcs();
   testMapQuestNpcs();
+  testMapUnveil();
   testMapChests();
   failures += runMapStorageTests();
   failures += runHintTests();

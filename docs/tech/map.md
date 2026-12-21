@@ -549,3 +549,31 @@ Drawing: `highlightPoly()` is the selection, else the hovered zone; `drawZoneSha
 ### Debug interface
 
 `data.mapZoom` and `map_click`'s `zoom` are `{level, centerU, centerV, selectedZone, selected, subMap, parent}`; actions `map_focus` (`focusOn`), `map_back` (the Esc or Home key press) and `map_opened_item` (`add` / `clear` on the same store). See [debug-interface.md](debug-interface.md).
+
+## Unveiled NPCs (L15-T5)
+
+Opened map items mark the friendly NPCs of their area on both map views, met or not. Decision: [D-029](decisions.md#d-029-opened-map-items-unveil-friendly-npcs-derived-never-stored). **Nothing is persisted**: no zip entry, no sidecar section, `Serialize::Version` stays 55, a load never writes; the result is computed from `MapOpenedItems` (sidecar section `mapitems`, [D-024](decisions.md)) and the NPCs of the current world.
+
+### Rules (`MapUnveil`, unit-tested in `testMapUnveil`)
+
+[`common/game/mapunveil.h`](../../common/game/mapunveil.h), pure, no Tempest or game code:
+
+- `itemsFor(world, opened)`: the entries of `MapItemRects::worldMapItems` of that world (case-insensitive) whose upper-case name is in the opened set.
+- `covers(item, x, z)`: whole-world items cover everything; partial ones their rectangle (corners normalised with min/max, edges inclusive, x and z only). `coveredByAny` is the union of several items. The only partial item in Gothic II is `ItWr_Map_NewWorld_City` (-6900, 11800, 21600, -9400).
+- `eligible(facts)`: not the hero, `Npc::isHuman()`, not `Npc::isMonster()`, not dead, not hostile (`Npc::isEnemy(hero)`, the live attitude; neutral NPCs count; down and unconscious NPCs stay shown).
+
+### `GameSession::mapUnveiledNpcs(tagged)`
+
+One pass over `World::npcById(0..npcCount())` of the **current world only** (other worlds are not loaded, so nothing is known about their NPCs; there is no cross-world list). The result list is cached (`UnveiledCache`) and refilled when its key changes: world (pointer, name), `World::npcCount()`, `MapOpenedItems::revision()`, `QuestLog::revision()`, or after one second (hostility and positions drift). Every call re-checks the dead flag of the cached NPCs and returns live `Npc*`, so positions are live. NPCs that are the shown NPC of a tag marker (`mapNpcMarkers()`) are left out: a tagged NPC keeps its tag kind, enemy tags stay tags, and no NPC gets two markers. Several NPCs sharing one instance are separate unveiled markers (the tag path keeps its first-NPC-per-instance rule).
+
+### Quest ring
+
+The unique-name rule is the one of [T17](#quest-npcs-t17): `GameSession::questTopicOf()` (extracted from `updateQuestNpcs()`, same Mission/Running rule) is applied to each cached unveiled NPC with the name counts of the world (`npcNameCounts()`), when the cache refills. The "only NPCs the hero has met" limit of T17 is relaxed for unveiled NPCs.
+
+### View and debug interface
+
+`DocumentMenu::npcMarkers()` appends one `NpcMarker` (`unveiled = true`, kind friendly, `instance` = `@<address>` as hover key) per unveiled NPC; the icon, ring and sort order are the existing ones, the tooltip is the name. `data.mapNpcs` gains `tagged`, `unveiled`, `unveiledQuest` and `unveiledNpcs[]` (`{instance, name, x, z, quest, questTopic, unveiled}`); `tags[]` and the other fields are unchanged ([debug-interface.md](debug-interface.md)).
+
+### Measured counts
+
+Dev save 20 (hero in Xardas' tower, Gothic II NotR): `ItWr_Map_NewWorld` opened -> 297 unveiled markers in the whole world; `ItWr_Map_NewWorld_City` only -> 158; no item -> 0. By city zone polygon (whole-world item): harbour 45, upper quarter 37, lower town 23, market 17, barracks 16, temple 7, so no quarter passes the 60-marker mark and generic names are **not** de-duplicated (Gate Guard, Knight, Citizen share names but every NPC keeps its own marker).

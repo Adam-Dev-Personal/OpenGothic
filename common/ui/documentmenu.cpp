@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include <zenkit/Texture.hh>
@@ -2006,12 +2008,22 @@ auto DocumentMenu::npcMarkers() const -> std::vector<NpcMarker> {
   if(!hasNpcs())
     return ret;
   // only NPCs that are alive and in the current world; the tags of the others stay in the store
-  for(auto& m : Gothic::inst().gameSession()->mapNpcMarkers()) {
+  auto  game   = Gothic::inst().gameSession();
+  auto  tagged = game->mapNpcMarkers();
+  for(auto& m : tagged) {
     if(!m.shown)
       continue;
     const auto pos = m.npc->position();
-    ret.push_back(
-        NpcMarker{m.tag->instance, m.npc->displayName(), m.tag->kind, pos.x, pos.z, m.quest, std::move(m.questTopic)});
+    ret.push_back(NpcMarker{m.tag->instance, m.npc->displayName(), m.tag->kind, pos.x, pos.z, m.quest, m.questTopic,
+                            false});
+    }
+  // NPCs of the opened map items' areas (L15-T5, D-029): friendly markers, also if the hero never met them
+  for(auto& m : game->mapUnveiledNpcs(tagged)) {
+    const auto pos = m.npc->position();
+    char       key[32];
+    std::snprintf(key, sizeof(key), "@%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(m.npc)));
+    ret.push_back(NpcMarker{key, m.npc->displayName(), MapNpcs::Kind::Friendly, pos.x, pos.z, m.quest,
+                            std::move(m.questTopic), true});
     }
   // enemies first, traders and trainers last, quest NPCs (T17) after all others, so the more useful markers are on top
   auto order = [](const NpcMarker& a, const NpcMarker& b) { return a.quest != b.quest ? b.quest : a.kind < b.kind; };

@@ -87,6 +87,12 @@ Details on this page may change while the feature is built; the page is updated 
   - Only running quests count: notes in the log and finished, failed or obsolete quests do not. When a quest is done, its ring goes away.
   - Point at a ringed marker: the tooltip shows the name and, after a dash, the quest.
   - Ringed markers are drawn above the other people markers.
+- **Map items unveil friendly people** *(L15-T5)*: once you have used a map item from your inventory (the world map, a mission map, the city map), the people in its area are marked on the map even if you never met them.
+  - Which people: living, human and not hostile to you (neutral townspeople count; unconscious ones too). Never monsters or orcs, never enemies, never dead people, never your hero.
+  - Which area: a map of the whole world unveils the whole world; the city map unveils only the city rectangle it shows.
+  - They look like people you have met (small green dot); point at one to see the name. Someone you have talked to keeps the marker they already have (trader, teacher), and is not marked twice.
+  - People named in a running quest get the gold ring as above, also if you have not met them.
+  - Nothing is saved for this: it is worked out from the map items you have used and from the people in the world you are in now. Anyone who turns hostile or dies disappears from the map; anyone who turns friendly appears.
 
 ### Dialog hints
 
@@ -193,3 +199,4 @@ There is no menu entry yet; change it in `Gothic.ini`.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
 Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
+- Unveiled people ([Map items unveil friendly people](#phase-3-automatic-markers)) are only known for the world you are in; other worlds show them once you are there. Every person is marked separately, so a crowded area shows many markers. Nothing about unveiling is saved, so saves and older versions are unaffected.
