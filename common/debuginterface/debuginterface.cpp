@@ -1537,6 +1537,13 @@ auto DebugInterface::buildData() -> std::string {
       str(w, st.seedSlot);
     key(w, "pinsTotal");
     w.Uint64(gs.mapPins().total());
+    key(w, "mapDataSaved");
+    w.Bool(st.mapDataSaved);
+    key(w, "lastError");
+    if(st.lastError.empty())
+      w.Null();
+    else
+      str(w, st.lastError);
     key(w, "waypoint");
     if(auto& wp = gs.mapWaypoint().get()) {
       w.StartObject();

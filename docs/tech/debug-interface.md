@@ -188,10 +188,11 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | `mapChests.count`, `mapChests.total` | int | chests shown on the map (still locked or holding items), touched chests |
 | `mapChests.chests[]` | `{id, x, z, locked, items}` | in touch order; `id` is `name:<vob name>` or `pos:x:y:z`, `x` / `z` rounded; `locked` (bool) and `items` (int) are read live, `null` if the container was not found |
 | `mapStorage` | object / null | where the map data of the session lives ([map.md](map.md#storage-l15-t2)); `null` without a session |
-| `mapStorage.sidecar` | string | sidecar state at load: `bound`, `none`, `stale-adoptable`, `stale-foreign`, `unreadable`; `new` for a new game; `bound` after a save |
+| `mapStorage.sidecar` | string | sidecar state at load: `bound`, `none`, `stale-adoptable`, `stale-foreign`, `unreadable` (the last two get a new playthrough id); `new` for a new game; `bound` after a save |
 | `mapStorage.playthrough`, `mapStorage.revision` | string, int | playthrough id (16 hex characters, or `legacy`) and the revision of `playthrough_<id>.ogmap` (+1 per write, 0 = not written yet) |
-| `mapStorage.pinSource`, `mapStorage.seedSlot` | string, string / null | where the pins came from at load: `playthrough file`, `zip seed`, `legacy seed` (then `seedSlot` names the save), `adopted stale`, `empty` |
+| `mapStorage.pinSource`, `mapStorage.seedSlot` | string, string / null | where the pins came from at load: `playthrough file`, `zip seed`, `legacy seed` (then `seedSlot` names the save), `legacy union`, `adopted stale`, `older file merged`, `empty` ([map.md](map.md#load-rules)) |
 | `mapStorage.pinsTotal`, `mapStorage.hints` | int | own pins of all worlds, unlocked hints |
+| `mapStorage.mapDataSaved`, `mapStorage.lastError` | bool, string / null | `false` with the message after a sidecar or playthrough file could not be written (the game shows "Map data not saved"); back to `true` / `null` after the next successful write or load |
 | `mapStorage.waypoint` | object / null | `{world, x, z, label}` of the one waypoint, `x` / `z` rounded |
 | `mapStorage.openedMapItems[]` | string | upper-case map item instances opened at least once |
 | `questsActive` | int / null | running quests in the quest log |

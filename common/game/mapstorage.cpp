@@ -4,13 +4,17 @@
 #include <miniz.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <random>
 #include <system_error>
 #include <tuple>
 
+#include <fcntl.h>
 #if defined(_WIN32)
 #include <io.h>
 #else
@@ -50,21 +54,52 @@ const char* zipEntryOf(std::string_view section) {
   return nullptr;
   }
 
-// sections this build reads, all at version 1
+std::string versionedId(std::string_view id, uint16_t version) {
+  return std::string(id) + "~v" + std::to_string(version);
+  }
+
+// the ids this build writes, all at version 1
+static bool isSidecarId(std::string_view id) {
+  return id == SecBind || id == SecFog || id == SecZones || id == SecNpcs || id == SecChests || id == SecMapItems ||
+         id == SecHints;
+  }
+
+static bool isPlaythroughId(std::string_view id) {
+  return id == SecPt || id == SecPins || id == SecWaypoint;
+  }
+
 static bool isKnownSidecar(const MapSidecar::Section& s) {
-  return s.version <= 1 && (s.id == SecBind || s.id == SecFog || s.id == SecZones || s.id == SecNpcs ||
-                            s.id == SecChests || s.id == SecMapItems || s.id == SecHints);
+  return s.version <= 1 && isSidecarId(s.id);
   }
 
-static bool isKnownPlaythrough(const MapSidecar::Section& s) {
-  return s.version <= 1 && (s.id == SecPt || s.id == SecPins || s.id == SecWaypoint);
-  }
-
-static std::vector<MapSidecar::Section> unknownToKeep(const MapSidecar::File& f, bool (*known)(const MapSidecar::Section&)) {
-  std::vector<MapSidecar::Section> ret;
+// the first section with that id at a version this build reads
+static const MapSidecar::Section* findKnown(const MapSidecar::File& f, std::string_view id) {
   for(auto& s : f.sections)
-    if(!known(s) && (s.flags & MapSidecar::KeepIfUnknown) != 0)
-      ret.push_back(s);
+    if(s.id == id && s.version <= 1)
+      return &s;
+  return nullptr;
+  }
+
+// appends s unless a section with its id is there already: a file never holds one id twice
+static void addUnique(std::vector<MapSidecar::Section>& out, MapSidecar::Section s) {
+  const bool dup = std::any_of(out.begin(), out.end(), [&](const MapSidecar::Section& o) { return o.id == s.id; });
+  if(!dup)
+    out.push_back(std::move(s));
+  }
+
+// the sections this build does not write but keeps (KeepIfUnknown): unknown ids as they are, a known id at a
+// newer version under versionedId(), so it survives next to the version this build writes
+static std::vector<MapSidecar::Section> unknownToKeep(const MapSidecar::File& f, bool (*knownId)(std::string_view)) {
+  std::vector<MapSidecar::Section> ret;
+  for(auto& s : f.sections) {
+    const bool known = knownId(s.id);
+    if((known && s.version <= 1) || (s.flags & MapSidecar::KeepIfUnknown) == 0)
+      continue;
+    MapSidecar::Section k = s;
+    if(known)
+      k.id = versionedId(s.id, s.version);
+    addUnique(ret, std::move(k));
+    }
   return ret;
   }
 
@@ -112,11 +147,12 @@ bool exists(const std::string& path) {
   return fs::is_regular_file(fs::path(path), ec);
   }
 
-bool readFile(const std::string& path, std::string& out) {
+ReadResult readFileEx(const std::string& path, std::string& out) {
   out.clear();
+  errno        = 0;
   std::FILE* f = std::fopen(path.c_str(), "rb");
   if(f == nullptr)
-    return false;
+    return errno == ENOENT ? ReadResult::Missing : ReadResult::Error;
   char buf[16 * 1024];
   bool ok = true;
   while(true) {
@@ -127,8 +163,56 @@ bool readFile(const std::string& path, std::string& out) {
       break;
       }
     }
-  std::fclose(f);
-  return ok;
+  ok = std::fclose(f) == 0 && ok;
+  if(!ok)
+    out.clear();
+  return ok ? ReadResult::Ok : ReadResult::Error;
+  }
+
+bool readFile(const std::string& path, std::string& out) {
+  return readFileEx(path, out) == ReadResult::Ok;
+  }
+
+// flushes a file to the disk; plain fsync on macOS leaves it in the drive cache, F_FULLFSYNC does not
+static bool syncFd(int fd) {
+#if defined(_WIN32)
+  return _commit(fd) == 0;
+#else
+#if defined(__APPLE__)
+  if(::fcntl(fd, F_FULLFSYNC) == 0)
+    return true;
+#endif
+  return ::fsync(fd) == 0;
+#endif
+  }
+
+bool syncFile(const std::string& path) {
+#if defined(_WIN32)
+  const int fd = _open(path.c_str(), _O_RDWR | _O_BINARY);
+  if(fd < 0)
+    return false;
+  const bool ok = syncFd(fd);
+  return _close(fd) == 0 && ok;
+#else
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if(fd < 0)
+    return false;
+  const bool ok = syncFd(fd);
+  return ::close(fd) == 0 && ok;
+#endif
+  }
+
+bool syncDir(const std::string& dir) {
+#if defined(_WIN32)
+  (void)dir; // NTFS journals the rename; there is no dir handle to flush
+  return true;
+#else
+  const int fd = ::open(dir.empty() ? "." : dir.c_str(), O_RDONLY);
+  if(fd < 0)
+    return false;
+  const bool ok = syncFd(fd);
+  return ::close(fd) == 0 && ok;
+#endif
   }
 
 static bool writeFileRaw(const std::string& path, std::string_view data, std::string& error) {
@@ -140,9 +224,9 @@ static bool writeFileRaw(const std::string& path, std::string_view data, std::st
   bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
   ok      = std::fflush(f) == 0 && ok;
 #if defined(_WIN32)
-  ok = _commit(_fileno(f)) == 0 && ok;
+  ok = syncFd(_fileno(f)) && ok;
 #else
-  ok = ::fsync(fileno(f)) == 0 && ok;
+  ok = syncFd(fileno(f)) && ok;
 #endif
   ok = std::fclose(f) == 0 && ok;
   if(!ok) {
@@ -160,7 +244,45 @@ bool writeFileAtomic(const std::string& path, std::string_view data, std::string
     removeFile(tmp);
     return false;
     }
+  syncDir(dirOf(path)); // the rename itself; the data is on the disk already
   return true;
+  }
+
+bool copyFile(const std::string& from, const std::string& to, std::string& error) {
+  std::string data;
+  if(readFileEx(from, data) != ReadResult::Ok) {
+    error = "cannot read " + from;
+    return false;
+    }
+  return writeFileAtomic(to, data, error);
+  }
+
+// base.<first> .. base.<Generations-1> move up by one, base.<Generations> is dropped
+static bool shiftGenerations(const std::string& base, int first, std::string& error) {
+  removeFile(base + "." + std::to_string(Generations));
+  for(int i = Generations - 1; i >= first; --i) {
+    const auto from = base + "." + std::to_string(i);
+    if(exists(from) && !renameFile(from, base + "." + std::to_string(i + 1), error))
+      return false;
+    }
+  return true;
+  }
+
+bool keepAside(const std::string& path, std::string_view suffix, bool copy, std::string& error) {
+  const std::string base = path + std::string(suffix);
+  if(!shiftGenerations(base, 2, error))
+    return false;
+  if(exists(base) && !renameFile(base, base + ".2", error))
+    return false;
+  return copy ? copyFile(path, base, error) : renameFile(path, base, error);
+  }
+
+bool rotateGenerations(const std::string& path, std::string& error) {
+  if(!exists(path))
+    return true;
+  if(!shiftGenerations(path, 1, error))
+    return false;
+  return copyFile(path, path + ".1", error);
   }
 
 bool renameFile(const std::string& from, const std::string& to, std::string& error) {
@@ -267,6 +389,11 @@ bool parseHeader(std::string_view header, SaveInfo& out) {
   return out.parsed;
   }
 
+bool validateSave(const std::string& savPath) {
+  ZipFile z(savPath);
+  return z.open && mz_zip_validate_archive(&z.zip, 0) != 0;
+  }
+
 SaveInfo readSave(const std::string& savPath) {
   SaveInfo ret;
   ZipFile  z(savPath);
@@ -325,6 +452,74 @@ uint64_t pinsDigest(std::string_view pins) {
   return MapSidecar::fnv1a64(canon.bytes());
   }
 
+namespace {
+struct PinRec {
+  float       x = 0, z = 0;
+  uint8_t     type = 0;
+  std::string label;
+
+  bool operator==(const PinRec& o) const {
+    // bitwise: the same pin read from two files has the same bytes
+    return std::memcmp(&x, &o.x, sizeof(x)) == 0 && std::memcmp(&z, &o.z, sizeof(z)) == 0 && type == o.type &&
+           label == o.label;
+    }
+  };
+struct PinWorld {
+  std::string         name;
+  std::vector<PinRec> pins;
+  };
+}
+
+static void addPins(std::string_view payload, std::map<std::string, PinWorld>& worlds) {
+  try {
+    MapBytes in{std::string(payload)};
+    uint32_t count = 0;
+    if(!payload.empty())
+      in.read(count);
+    for(uint32_t i = 0; i < count; ++i) {
+      std::string name;
+      uint32_t    n = 0;
+      in.read(name, n);
+      std::string key = name;
+      for(auto& c : key)
+        if(c >= 'A' && c <= 'Z')
+          c = char(c - 'A' + 'a');
+      auto& w = worlds[key];
+      if(w.name.empty())
+        w.name = name;
+      for(uint32_t r = 0; r < n; ++r) {
+        PinRec p;
+        in.read(p.x, p.z, p.type, p.label);
+        if(std::find(w.pins.begin(), w.pins.end(), p) == w.pins.end())
+          w.pins.push_back(std::move(p));
+        }
+      }
+    }
+  catch(const std::exception&) {
+    // damaged: keep the pins read so far
+    }
+  }
+
+std::string mergePins(std::string_view a, std::string_view b) {
+  std::map<std::string, PinWorld> worlds;
+  addPins(a, worlds);
+  addPins(b, worlds);
+  uint32_t used = 0;
+  for(auto& [key, w] : worlds)
+    if(!w.pins.empty())
+      ++used;
+  MapBytes out;
+  out.write(used);
+  for(auto& [key, w] : worlds) {
+    if(w.pins.empty())
+      continue;
+    out.write(w.name, uint32_t(w.pins.size()));
+    for(auto& p : w.pins)
+      out.write(p.x, p.z, p.type, p.label);
+    }
+  return out.take();
+  }
+
 // --- binding ---
 
 std::string encodeBind(const Bind& b) {
@@ -371,6 +566,25 @@ const char* stateId(SidecarState s) {
   return "unreadable";
   }
 
+// the save was written after the sidecar (its local pcTime against the sidecar's unix time); a day of slack
+// for time zones and clock changes. Unknown times pass: the other checks decide.
+static bool savedAfter(const SaveInfo& sav, uint64_t unixTime) {
+  if(unixTime == 0)
+    return true;
+  std::tm t           = {};
+  t.tm_sec            = sav.pcTime[0];
+  t.tm_min            = sav.pcTime[1];
+  t.tm_hour           = sav.pcTime[2];
+  t.tm_mday           = sav.pcTime[3];
+  t.tm_mon            = sav.pcTime[4];
+  t.tm_year           = sav.pcTime[5];
+  t.tm_isdst          = -1;
+  const std::time_t v = std::mktime(&t);
+  if(v == std::time_t(-1))
+    return true;
+  return int64_t(v) + 24 * 3600 >= int64_t(unixTime);
+  }
+
 SidecarState decideState(const SaveInfo& sav, const MapSidecar::File& sidecar, const Bind* bind) {
   if(sidecar.status == MapSidecar::Status::Missing)
     return SidecarState::None;
@@ -380,7 +594,7 @@ SidecarState decideState(const SaveInfo& sav, const MapSidecar::File& sidecar, c
     return SidecarState::Bound;
   const bool prefix = bind->worlds.size() <= sav.worlds.size() &&
                       std::equal(bind->worlds.begin(), bind->worlds.end(), sav.worlds.begin());
-  if(sav.parsed && sav.playTime >= bind->playTime && prefix)
+  if(sav.parsed && sav.playTime >= bind->playTime && prefix && savedAfter(sav, bind->unixTime))
     return SidecarState::StaleAdoptable;
   return SidecarState::StaleForeign;
   }
@@ -402,17 +616,26 @@ struct PlaythroughFile {
 static PlaythroughFile readPlaythrough(std::string_view dir, std::string_view id) {
   PlaythroughFile ret;
   std::string     bytes;
-  if(!readFile(playthroughPath(dir, id), bytes))
-    return ret;
+  switch(readFileEx(playthroughPath(dir, id), bytes)) {
+    case ReadResult::Missing:
+      return ret;
+    case ReadResult::Error:
+      // exists but cannot be read: never treated as missing, moved to .damaged before a write
+      ret.status  = MapSidecar::Status::Unreadable;
+      ret.damaged = true;
+      return ret;
+    case ReadResult::Ok:
+      break;
+    }
   auto f     = MapSidecar::decode(bytes);
   ret.status = f.status;
   if(f.status != MapSidecar::Status::Ok) {
     ret.damaged = f.status == MapSidecar::Status::Unreadable;
     return ret;
     }
-  auto* pt = MapSidecar::find(f, SecPt);
+  auto* pt = findKnown(f, SecPt);
   try {
-    if(pt == nullptr || pt->version > 1)
+    if(pt == nullptr)
       throw std::runtime_error("no pt section");
     MapBytes    in{pt->payload};
     std::string fid, writer;
@@ -426,21 +649,26 @@ static PlaythroughFile readPlaythrough(std::string_view dir, std::string_view id
     return ret;
     }
   ret.valid = true;
-  if(auto* s = MapSidecar::find(f, SecPins); s != nullptr && s->version <= 1) {
+  if(auto* s = findKnown(f, SecPins)) {
     ret.hasPins = true;
     ret.pins    = s->payload;
     }
-  if(auto* s = MapSidecar::find(f, SecWaypoint); s != nullptr && s->version <= 1) {
+  if(auto* s = findKnown(f, SecWaypoint)) {
     ret.hasWaypoint = true;
     ret.waypoint    = s->payload;
     }
-  ret.damaged = f.dropped > 0 || !ret.hasPins;
-  ret.keep    = unknownToKeep(f, isKnownPlaythrough);
+  ret.keep = unknownToKeep(f, isPlaythroughId);
+  // pins of a newer version only (a newer build): not damaged, they are kept
+  const bool newerPins = std::any_of(ret.keep.begin(), ret.keep.end(), [](const MapSidecar::Section& s) {
+    return s.id.rfind(std::string(SecPins) + "~v", 0) == 0;
+    });
+  ret.damaged = f.dropped > 0 || (!ret.hasPins && !newerPins);
   return ret;
   }
 
 bool writePlaythrough(Playthrough& pt, std::string_view pins, std::string_view waypoint, std::string_view writer,
                       std::string& error) {
+  pt.warning.clear();
   if(pt.readOnly) {
     error = "playthrough file of a newer build: not written";
     return false;
@@ -450,20 +678,43 @@ bool writePlaythrough(Playthrough& pt, std::string_view pins, std::string_view w
     return false;
     }
   const auto path = playthroughPath(pt.dir, pt.id);
+  const auto now  = unixNow();
   if(pt.damaged && exists(path)) {
-    if(!renameFile(path, path + ".damaged", error))
+    // a rename keeps the bytes even if the file cannot be read
+    if(!keepAside(path, ".damaged", false, error))
       return false;
     }
   pt.damaged = false;
+  if(exists(path)) {
+    if(pt.backup) {
+      // pins were merged into it at load: the file as it was stays as .bak; no copy, no write
+      if(!keepAside(path, ".bak", true, error))
+        return false;
+      }
+    if(pt.rotated == 0 || now < pt.rotated || now - pt.rotated >= RotateSeconds) {
+      std::string err;
+      if(rotateGenerations(path, err))
+        pt.rotated = now;
+      else
+        pt.warning = "generations not rotated: " + err;
+      }
+    }
+  else if(pt.rotated == 0) {
+    pt.rotated = now; // nothing to keep yet
+    }
+  pt.backup = false;
 
   MapBytes head;
-  head.write(pt.id, writer, unixNow(), pt.revision + 1);
+  head.write(pt.id, writer, now, pt.revision + 1);
   std::vector<MapSidecar::Section> sec;
   sec.push_back({std::string(SecPt), 1, 0, head.take()});
   sec.push_back({std::string(SecPins), 1, MapSidecar::KeepIfUnknown, std::string(pins)});
   sec.push_back({std::string(SecWaypoint), 1, MapSidecar::KeepIfUnknown, std::string(waypoint)});
-  for(auto& k : pt.keep)
-    sec.push_back(k);
+  for(auto k : pt.keep) {
+    if(isPlaythroughId(k.id) && k.version > 1)
+      k.id = versionedId(k.id, k.version); // never two sections with one id
+    addUnique(sec, std::move(k));
+    }
   if(!writeFileAtomic(path, MapSidecar::encode(sec), error))
     return false;
   ++pt.revision;
@@ -480,8 +731,12 @@ const char* pinSourceId(PinSource s) {
       return "zip seed";
     case PinSource::LegacySeed:
       return "legacy seed";
+    case PinSource::LegacyUnion:
+      return "legacy union";
     case PinSource::AdoptedStale:
       return "adopted stale";
+    case PinSource::OlderFile:
+      return "older file merged";
     case PinSource::Empty:
       return "empty";
     }
@@ -497,6 +752,17 @@ static bool isSlotFile(const std::string& name) {
     if(name[i] < '0' || name[i] > '9')
       return false;
   return true;
+  }
+
+// the slot saves of the dir other than self
+template<class F>
+static void forEachSlot(const std::string& dir, const std::string& self, F f) {
+  std::error_code ec;
+  for(fs::directory_iterator it(fs::path(dir.empty() ? std::string(".") : dir), ec), end; !ec && it != end; it.increment(ec)) {
+    const std::string n = it->path().filename().string();
+    if(n != self && isSlotFile(n))
+      f(n);
+    }
   }
 
 // the sidecar-less save (or the loaded one) with pins and the highest playtime; tie: newer pcTime, then name
@@ -521,16 +787,74 @@ static bool legacySeed(const std::string& savPath, const SaveInfo& loaded, std::
       }
     };
   consider(loaded, self);
+  forEachSlot(dir, self, [&](const std::string& n) {
+    if(!exists(sidecarPath(dir + n)))
+      consider(readSave(dir + n), n);
+    });
+  return found;
+  }
 
-  std::error_code ec;
-  for(fs::directory_iterator it(fs::path(dir.empty() ? std::string(".") : dir), ec), end; !ec && it != end; it.increment(ec)) {
-    const std::string n = it->path().filename().string();
-    if(n == self || !isSlotFile(n))
-      continue;
-    if(exists(sidecarPath(dir + n)))
-      continue;
-    consider(readSave(dir + n), n);
+// What a save gives to the legacy playthrough: sidecar-less saves their game/mappins; saves bound to "legacy"
+// their game/mappins and their legacypins section. Other saves nothing. bound: its sidecar names "legacy".
+static bool legacyContribution(const std::string& path, const SaveInfo& s, std::string& pins, bool& bound) {
+  bound = false;
+  std::string bytes;
+  switch(readFileEx(sidecarPath(path), bytes)) {
+    case ReadResult::Missing:
+      pins = s.hasPins ? s.pins : std::string();
+      return s.hasPins;
+    case ReadResult::Error:
+      return false;
+    case ReadResult::Ok:
+      break;
     }
+  const auto f = MapSidecar::decode(bytes);
+  Bind       b;
+  auto*      bs = findKnown(f, SecBind);
+  if(bs == nullptr || !decodeBind(bs->payload, b) || b.playthroughId != LegacyId)
+    return false;
+  bound = true;
+  if(b.fingerprint != s.fingerprint || !s.readable)
+    return false;
+  pins = s.hasPins ? s.pins : std::string();
+  if(auto* lp = findKnown(f, SecLegacyPins))
+    pins = mergePins(pins, lp->payload);
+  return true;
+  }
+
+// playthrough_legacy damaged or lost while saves use it: the union of every legacy save's pins
+static size_t legacyUnion(const std::string& savPath, const SaveInfo& loaded, std::string& pins) {
+  const std::string dir   = dirOf(savPath);
+  const std::string self  = fileNameOf(savPath);
+  size_t            n     = 0;
+  bool              bound = false;
+  std::string       p;
+  pins.clear();
+  if(legacyContribution(savPath, loaded, p, bound) && !p.empty()) {
+    pins = mergePins(pins, p);
+    ++n;
+    }
+  forEachSlot(dir, self, [&](const std::string& name) {
+    if(legacyContribution(dir + name, readSave(dir + name), p, bound) && !p.empty()) {
+      pins = mergePins(pins, p);
+      ++n;
+      }
+    });
+  return n;
+  }
+
+// any save of the dir bound to the legacy playthrough: then playthrough_legacy.ogmap existed
+static bool legacyBoundExists(const std::string& savPath) {
+  const std::string dir   = dirOf(savPath);
+  bool              found = false;
+  forEachSlot(dir, std::string(), [&](const std::string& name) {
+    if(found || !exists(sidecarPath(dir + name)))
+      return;
+    std::string p;
+    bool        bound = false;
+    legacyContribution(dir + name, SaveInfo(), p, bound);
+    found = bound;
+    });
   return found;
   }
 
@@ -551,14 +875,21 @@ LoadPlan planLoad(const std::string& savPath) {
   MapSidecar::File sidecar;
   {
   std::string bytes;
-  if(readFile(sidecarPath(savPath), bytes))
-    sidecar = MapSidecar::decode(bytes);
-  else
-    sidecar.status = MapSidecar::Status::Missing;
+  switch(readFileEx(sidecarPath(savPath), bytes)) {
+    case ReadResult::Ok:
+      sidecar = MapSidecar::decode(bytes);
+      break;
+    case ReadResult::Missing:
+      sidecar.status = MapSidecar::Status::Missing;
+      break;
+    case ReadResult::Error:
+      sidecar.status = MapSidecar::Status::Unreadable; // exists: never treated as missing
+      break;
+    }
   }
   Bind  bind;
   bool  hasBind = false;
-  if(auto* b = MapSidecar::find(sidecar, SecBind))
+  if(auto* b = findKnown(sidecar, SecBind))
     hasBind = decodeBind(b->payload, bind);
   p.state = decideState(sav, sidecar, hasBind ? &bind : nullptr);
 
@@ -566,46 +897,67 @@ LoadPlan planLoad(const std::string& savPath) {
   const bool adopt = p.state == SidecarState::StaleAdoptable;
   if(bound || adopt) {
     for(auto& s : sidecar.sections) {
-      if(!isKnownSidecar(s) || s.id == SecBind)
+      if(!isKnownSidecar(s) || s.id == SecBind || p.apply.count(s.id) > 0)
         continue;
       const char* entry = zipEntryOf(s.id);
       if(adopt && entry != nullptr && sav.present.count(entry) > 0)
         continue; // the newer writer's entry wins
       p.apply[s.id] = s.payload;
       }
-    p.keep = unknownToKeep(sidecar, isKnownSidecar);
+    p.keep = unknownToKeep(sidecar, isSidecarId);
     }
 
-  // shared data: the playthrough of the sidecar, else the legacy playthrough
-  std::string id = (bound || adopt) && isValidPlaythroughId(bind.playthroughId) ? bind.playthroughId
-                                                                                : std::string(LegacyId);
-  const bool  legacy = id == LegacyId && !(bound || adopt);
-  const auto  pf     = readPlaythrough(dir, id);
+  // shared data: the playthrough of the sidecar; old saves (no sidecar): the legacy playthrough; a sidecar that
+  // cannot be used (unreadable, another game): a new playthrough with the save's own pins
+  const bool  linked     = (bound || adopt) && isValidPlaythroughId(bind.playthroughId);
+  const bool  legacy     = !linked && p.state == SidecarState::None;
+  const bool  fresh      = !linked && !legacy;
+  std::string id         = linked ? bind.playthroughId : legacy ? std::string(LegacyId) : newPlaythroughId();
+  const auto  pf         = fresh ? PlaythroughFile() : readPlaythrough(dir, id);
   p.playthrough.dir      = dir;
   p.playthrough.id       = id;
-  p.playthrough.revision = pf.revision;
+  p.playthrough.revision = linked ? std::max(pf.revision, bind.playthroughRevision) : pf.revision;
   p.playthrough.keep     = pf.keep;
   p.playthrough.damaged  = pf.damaged;
   p.playthrough.readOnly = pf.status == MapSidecar::Status::NewerMajor;
 
-  auto fromFile = [&]() {
-    p.pinSource = PinSource::PlaythroughFile;
-    p.hasPins   = true;
-    p.pins      = pf.pins;
-    };
+  const bool fileOk = pf.valid && pf.hasPins;
   auto fromZip = [&]() {
     p.pinSource = sav.hasPins ? PinSource::ZipSeed : PinSource::Empty;
     p.hasPins   = sav.hasPins;
     p.pins      = sav.pins;
     };
 
-  if(adopt && sav.hasPins && pinsDigest(sav.pins) != bind.pinsDigest) {
-    p.pinSource = PinSource::AdoptedStale;
-    p.hasPins   = true;
-    p.pins      = sav.pins;
+  if(fresh) {
+    fromZip();
     }
-  else if(pf.valid && pf.hasPins) {
-    fromFile();
+  else if(adopt && sav.hasPins && pinsDigest(sav.pins) != bind.pinsDigest) {
+    // another writer changed the pins: never replace the shared set, add to it (a wrong extra pin costs a click,
+    // a lost one cannot be undone); the file as it was is kept as .bak
+    p.pinSource          = PinSource::AdoptedStale;
+    p.hasPins            = true;
+    p.pins               = mergePins(fileOk ? std::string_view(pf.pins) : std::string_view(), sav.pins);
+    p.playthrough.backup = pf.valid;
+    }
+  else if(fileOk && linked && pf.revision < bind.playthroughRevision) {
+    // the file is older than this save (a backup put back): add the save's pins, keep the file as .bak
+    p.pinSource          = PinSource::OlderFile;
+    p.hasPins            = true;
+    p.pins               = mergePins(pf.pins, sav.hasPins ? std::string_view(sav.pins) : std::string_view());
+    p.playthrough.backup = true;
+    }
+  else if(fileOk) {
+    p.pinSource = PinSource::PlaythroughFile;
+    p.hasPins   = true;
+    p.pins      = pf.pins;
+    }
+  else if(id == LegacyId && (pf.status != MapSidecar::Status::Missing || linked || legacyBoundExists(savPath))) {
+    // playthrough_legacy damaged or lost while saves use it: all their pins
+    std::string pins;
+    p.seedCount = legacyUnion(savPath, sav, pins);
+    p.pinSource = p.seedCount > 0 ? PinSource::LegacyUnion : PinSource::Empty;
+    p.hasPins   = p.seedCount > 0;
+    p.pins      = std::move(pins);
     }
   else if(legacy) {
     std::string pins, slot;
@@ -628,6 +980,12 @@ LoadPlan planLoad(const std::string& savPath) {
           " pins=" + pinSourceId(p.pinSource);
   if(p.pinSource == PinSource::LegacySeed)
     p.log += " from " + p.seedSlot;
+  if(p.pinSource == PinSource::LegacyUnion)
+    p.log += " of " + std::to_string(p.seedCount) + " saves";
+  if(fresh)
+    p.log += " (new playthrough)";
+  if(p.playthrough.backup)
+    p.log += "; the playthrough file is kept as .bak on the next write";
   if(pf.status == MapSidecar::Status::NewerMajor)
     p.log += "; playthrough file of a newer build, read-only";
   else if(pf.damaged)
@@ -639,21 +997,33 @@ LoadPlan planLoad(const std::string& savPath) {
 
 // --- save ---
 
-bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log) {
-  const auto tmp = readSave(req.tmpPath);
-  if(!tmp.readable || !tmp.parsed) {
-    log = "mapstorage: the new save " + req.tmpPath + " cannot be read back; " + fileNameOf(req.savPath) +
-          " is unchanged";
+bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log, std::string* warning) {
+  auto fail = [&](const std::string& why) {
+    log = "mapstorage: " + why + "; " + fileNameOf(req.savPath) + " is unchanged";
     removeFile(req.tmpPath);
     return false;
-    }
+    };
+  // the new save on the disk and complete before it replaces the old one
+  if(!syncFile(req.tmpPath))
+    return fail("the new save " + req.tmpPath + " cannot be flushed to the disk");
+  const auto tmp = readSave(req.tmpPath);
+  if(!tmp.readable || !tmp.parsed || !validateSave(req.tmpPath))
+    return fail("the new save " + req.tmpPath + " cannot be read back");
   log = "mapstorage: saved " + fileNameOf(req.savPath) + ": playthrough=" + pt.id;
 
-  std::string err;
-  if(writePlaythrough(pt, req.pins, req.waypoint, req.writer, err))
+  std::string warn, err;
+  auto        addWarn = [&](const std::string& w) {
+    warn += (warn.empty() ? "" : "; ") + w;
+    log += "; " + w;
+    };
+  if(writePlaythrough(pt, req.pins, req.waypoint, req.writer, err)) {
     log += " rev=" + std::to_string(pt.revision);
-  else
-    log += "; playthrough file not written (" + err + ")";
+    if(!pt.warning.empty())
+      addWarn(pt.warning);
+    }
+  else {
+    addWarn("playthrough file not written (" + err + ")");
+    }
 
   Bind b;
   b.fingerprint         = tmp.fingerprint;
@@ -668,52 +1038,82 @@ bool commitSave(const SaveRequest& req, Playthrough& pt, std::string& log) {
   b.playthroughRevision = pt.revision;
   b.pinsDigest          = pinsDigest(tmp.hasPins ? std::string_view(tmp.pins) : std::string_view());
 
+  // the sidecar in the slot now: bound to the save it replaces (written over), damaged (copied to .damaged
+  // first), or of another save (kept as .stale); none: the slot's pins so far go into legacypins
+  const auto  side      = sidecarPath(req.savPath);
+  bool        staleSide = false, damagedSide = false, hasLegacy = false;
+  std::string legacyPins;
+  const auto  cur = readSave(req.savPath);
+  if(exists(side)) {
+    std::string      bytes;
+    MapSidecar::File f;
+    if(readFileEx(side, bytes) == ReadResult::Ok)
+      f = MapSidecar::decode(bytes);
+    else
+      f.status = MapSidecar::Status::Unreadable;
+    Bind       old;
+    auto*      ob    = findKnown(f, SecBind);
+    const bool okOld = ob != nullptr && decodeBind(ob->payload, old);
+    staleSide        = !(f.status == MapSidecar::Status::Ok && okOld && cur.readable && old.fingerprint == cur.fingerprint);
+    damagedSide      = !staleSide && f.dropped > 0;
+    if(auto* lp = findKnown(f, SecLegacyPins)) {
+      hasLegacy  = true;
+      legacyPins = lp->payload;
+      }
+    }
+  else if(cur.readable && cur.hasPins) {
+    hasLegacy  = true;
+    legacyPins = cur.pins;
+    }
+
   std::vector<MapSidecar::Section> sec;
   sec.push_back({std::string(SecBind), 1, 0, encodeBind(b)});
   for(auto& s : req.sections)
-    sec.push_back(s);
-  for(auto& k : req.keep) {
-    const bool clash = std::any_of(sec.begin(), sec.end(), [&](const MapSidecar::Section& s) { return s.id == k.id; });
-    if(!clash)
-      sec.push_back(k);
+    addUnique(sec, s);
+  for(auto k : req.keep) {
+    if(k.id == SecLegacyPins && k.version <= 1) {
+      hasLegacy  = true;
+      legacyPins = mergePins(legacyPins, k.payload);
+      continue;
+      }
+    if(isSidecarId(k.id) && k.version > 1)
+      k.id = versionedId(k.id, k.version); // never two sections with one id
+    addUnique(sec, std::move(k));
     }
+  if(hasLegacy)
+    addUnique(sec, {std::string(SecLegacyPins), 1, MapSidecar::KeepIfUnknown, legacyPins});
 
-  // a sidecar that is not bound to the save on disk belongs to another save (older build, other game): keep it
-  // as .stale once the new save is in place
-  const auto side      = sidecarPath(req.savPath);
-  bool       staleSide = false;
-  if(exists(side)) {
-    std::string bytes;
-    readFile(side, bytes);
-    const auto f     = MapSidecar::decode(bytes);
-    Bind       old;
-    auto*      ob    = MapSidecar::find(f, SecBind);
-    const bool okOld = ob != nullptr && decodeBind(ob->payload, old);
-    const auto cur   = readSave(req.savPath);
-    staleSide        = !(f.status == MapSidecar::Status::Ok && okOld && cur.readable && old.fingerprint == cur.fingerprint);
+  bool writeSide = true;
+  if(damagedSide && !keepAside(side, ".damaged", true, err)) {
+    writeSide = false; // never overwrite it without the copy
+    addWarn("sidecar not written, its damaged copy failed (" + err + ")");
     }
-
   const auto sideTmp = side + ".tmp";
-  const bool sideOk  = writeFileRaw(sideTmp, MapSidecar::encode(sec), err);
-  if(!sideOk)
-    log += "; sidecar not written (" + err + ")";
+  bool       sideOk  = writeSide && writeFileRaw(sideTmp, MapSidecar::encode(sec), err);
+  if(writeSide && !sideOk)
+    addWarn("sidecar not written (" + err + ")");
 
   if(!renameFile(req.tmpPath, req.savPath, err)) {
-    log = "mapstorage: " + err + "; " + fileNameOf(req.savPath) + " is unchanged";
-    removeFile(req.tmpPath);
     removeFile(sideTmp);
-    return false;
+    return fail(err);
     }
-  if(staleSide) {
-    if(renameFile(side, side + ".stale", err))
+  if(sideOk && staleSide) {
+    if(keepAside(side, ".stale", false, err)) {
       log += "; previous sidecar of another save kept as " + fileNameOf(side) + ".stale";
-    else
-      log += "; " + err;
+      }
+    else {
+      sideOk = false; // the old one stays in place
+      removeFile(sideTmp);
+      addWarn("sidecar not written, the previous one cannot be kept as .stale (" + err + ")");
+      }
     }
   if(sideOk && !renameFile(sideTmp, side, err)) {
-    log += "; " + err;
     removeFile(sideTmp);
+    addWarn("sidecar not written (" + err + ")");
     }
+  syncDir(dirOf(req.savPath));
+  if(warning != nullptr)
+    *warning = warn;
   return true;
   }
 }

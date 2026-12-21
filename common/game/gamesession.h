@@ -2,6 +2,8 @@
 
 #include <Tempest/Sound>
 #include <Tempest/SoundDevice>
+#include <atomic>
+#include <chrono>
 #include <memory>
 
 #include "game/gamescript.h"
@@ -125,6 +127,8 @@ class GameSession final {
       std::string pinSource;   // MapStorage::pinSourceId
       std::string seedSlot;    // legacy seed: the save the pins came from
       uint32_t    revision = 0;
+      bool        mapDataSaved = true; // the last write of map data (save, pin change) went through
+      std::string lastError;           // why it did not, else empty
       };
     const MapStorageStatus& mapStorageStatus() const { return mapStatus; }
 
@@ -158,7 +162,7 @@ class GameSession final {
     auto         findStorage(std::string_view name) -> const WorldStateStorage&;
     void         updateQuestNpcs(const std::vector<MapNpcMarker>& markers);
     void         applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave);
-    void         flushMapShared();
+    void         flushMapShared(bool force);
 
     Tempest::SoundDevice           sound;
 
@@ -184,6 +188,9 @@ class GameSession final {
     std::vector<MapSidecar::Section> mapSidecarKeep;
     uint64_t                         mapPinsRev = 0, mapWaypointRev = 0;
     MapStorageStatus                 mapStatus;
+    std::chrono::steady_clock::time_point mapFlushAt;            // last write attempt of the playthrough file
+    bool                             mapFlushFailed = false;     // in a streak of failed writes: warned once
+    std::atomic<bool>                mapWarnPending{false};      // "map data not saved" to show on the next tick
     uint64_t                       fogTimer = FogUpdatePeriod;
 
     ChWorld                        chWorld;

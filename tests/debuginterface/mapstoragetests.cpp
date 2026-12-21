@@ -8,11 +8,14 @@
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES // miniz would #define crc32, which clashes with MapSidecar::crc32
 #include <miniz.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <set>
 #include <map>
 #include <random>
 #include <string>
@@ -142,10 +145,20 @@ struct SaveSpec {
   std::string              name     = "Test";
   std::string              world    = "newworld.zen";
   uint64_t                 playTime = 1000;
-  int32_t                  year = 126, mon = 11, mday = 20, hour = 12, min = 0;
+  int32_t                  year = 0, mon = 0, mday = 0, hour = 0, min = 0; // local pcTime, now by default
   std::vector<std::string> worlds = {"newworld"};
   std::string              pins; // game/mappins payload, empty: no entry
   std::string              fog;  // game/mapfog payload, empty: no entry
+
+  SaveSpec() {
+    const std::time_t now = std::time(nullptr);
+    const std::tm*    t   = std::localtime(&now);
+    year = t->tm_year;
+    mon  = t->tm_mon;
+    mday = t->tm_mday;
+    hour = t->tm_hour;
+    min  = t->tm_min;
+    }
   };
 
 // the "header" entry of a save game (SaveGameHeader::save, version 48)
@@ -162,7 +175,7 @@ static std::string headerBytes(const SaveSpec& s) {
   return b.take();
   }
 
-static bool writeSave(const fs::path& path, const SaveSpec& s) {
+static bool writeSave(const fs::path& path, const SaveSpec& s, mz_uint level = mz_uint(MZ_DEFAULT_LEVEL)) {
   std::vector<std::pair<std::string, std::string>> entries = {
     {"header", headerBytes(s)},
     {"game/session", "session data"}};
@@ -176,7 +189,7 @@ static bool writeSave(const fs::path& path, const SaveSpec& s) {
     return false;
   bool ok = true;
   for(auto& [n, d] : entries)
-    ok = ok && mz_zip_writer_add_mem(&zip, n.c_str(), d.data(), d.size(), mz_uint(MZ_DEFAULT_LEVEL));
+    ok = ok && mz_zip_writer_add_mem(&zip, n.c_str(), d.data(), d.size(), level);
   void*  buf  = nullptr;
   size_t size = 0;
   ok          = ok && mz_zip_writer_finalize_heap_archive(&zip, &buf, &size);
@@ -229,7 +242,7 @@ static std::string waypointPayload(std::string_view world, float x, float z, std
 // a save as GameSession::saveSlot does it: tmp .sav, then commitSave
 static bool saveLike(const fs::path& dir, const char* slot, const SaveSpec& s, MapStorage::Playthrough& pt,
                      std::vector<MapSidecar::Section> sections = {}, std::string waypoint = {},
-                     std::vector<MapSidecar::Section> keep = {}) {
+                     std::vector<MapSidecar::Section> keep = {}, std::string* warning = nullptr) {
   const auto path = (dir / slot).string();
   if(!writeSave(path + ".tmp", s))
     return false;
@@ -243,7 +256,25 @@ static bool saveLike(const fs::path& dir, const char* slot, const SaveSpec& s, M
   req.waypoint = waypoint.empty() ? waypointPayload("", 0, 0, "") : waypoint;
   pt.dir       = MapStorage::dirOf(path);
   std::string log;
-  return MapStorage::commitSave(req, pt, log);
+  return MapStorage::commitSave(req, pt, log, warning);
+  }
+
+// labels of a world as a set (order-free checks of merged pins)
+static std::set<std::string> labelSet(const std::string& payload, std::string_view world) {
+  auto v = pinLabels(payload, world);
+  return std::set<std::string>(v.begin(), v.end());
+  }
+
+// the section ids of a sidecar file, in order
+static std::vector<std::string> sectionIds(const fs::path& path) {
+  std::vector<std::string> ret;
+  for(auto& s : MapSidecar::decode(readBytes(path)).sections)
+    ret.push_back(s.id);
+  return ret;
+  }
+
+static bool uniqueIds(const std::vector<std::string>& ids) {
+  return std::set<std::string>(ids.begin(), ids.end()).size() == ids.size();
   }
 
 static std::string slotPath(const fs::path& dir, const char* slot) {
@@ -336,6 +367,8 @@ static void testContainer() {
 static void testBinding() {
   SaveSpec s;
   s.worlds = {"newworld", "oldworld"};
+  s.year = 126;
+  s.hour = 12;
   MapStorage::SaveInfo info;
   CHECK(MapStorage::parseHeader(headerBytes(s), info));
   CHECK(info.version == 48 && info.name == "Test" && info.world == "newworld.zen" && info.playTime == 1000);
@@ -409,6 +442,21 @@ static void testBinding() {
   sav.parsed = false;
   bd.worlds  = {"newworld"};
   CHECK(MapStorage::decideState(sav, ok, &bd) == St::StaleForeign);
+  // stricter adopt: the save must be written after the sidecar (local pcTime against its unix time, a day of slack)
+  sav.parsed  = true;
+  bd.unixTime = uint64_t(std::time(nullptr));
+  sav.pcTime[5] = 100; // 2000-01-01
+  sav.pcTime[3] = 1;
+  CHECK(MapStorage::decideState(sav, ok, &bd) == St::StaleForeign);
+  {
+  const std::time_t now = std::time(nullptr);
+  const std::tm     t   = *std::localtime(&now);
+  const int32_t     tm[9] = {t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon, t.tm_year, 0, 0, 0};
+  std::memcpy(sav.pcTime, tm, sizeof(tm));
+  }
+  CHECK(MapStorage::decideState(sav, ok, &bd) == St::StaleAdoptable);
+  sav.pcTime[5] -= 1; // a year before the sidecar: an old .sav put back
+  CHECK(MapStorage::decideState(sav, ok, &bd) == St::StaleForeign);
   CHECK(std::string(MapStorage::stateId(St::StaleAdoptable)) == "stale-adoptable");
 
   // paths
@@ -477,6 +525,7 @@ static void testLoadRules() {
   SaveSpec   a  = late, b = late;
   a.pins        = pinsPayload({{"newworld.zen", "a"}});
   b.pins        = pinsPayload({{"newworld.zen", "b"}});
+  a.hour        = 12;
   b.hour        = 13;
   CHECK(writeSave(d2 / "save_slot_7.sav", b));
   CHECK(writeSave(d2 / "save_slot_8.sav", a));
@@ -526,19 +575,26 @@ static void testLoadRules() {
   CHECK(w.load(in, err) && w.has() && w.get()->world == "newworld.zen" && w.get()->label == "go");
   }
 
-  // a missing playthrough file: the pins of the loaded save (zip seed)
+  // the legacy playthrough file lost while saves use it: the union of all old and legacy-bound saves, with the
+  // original pins of slot 4 from its legacypins section (saved over once from the legacy seed)
   {
   fs::remove(dir / "playthrough_legacy.ogmap");
   auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_4.sav"));
-  CHECK(plan.state == St::Bound && plan.pinSource == PS::ZipSeed);
-  CHECK(pinLabels(plan.pins, "newworld.zen") == std::vector<std::string>{"late"});
+  CHECK(plan.state == St::Bound && plan.pinSource == PS::LegacyUnion && plan.seedCount == 3);
+  CHECK(labelSet(plan.pins, "newworld.zen") == (std::set<std::string>{"late", "early", "loaded"}));
+  CHECK(labelSet(plan.pins, "oldworld.zen") == (std::set<std::string>{"late old"}));
+  CHECK(plan.log.find("pins=legacy union of 3 saves") != std::string::npos);
+  // an old save sees the same
+  auto old = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+  CHECK(old.state == St::None && old.pinSource == PS::LegacyUnion &&
+        labelSet(old.pins, "newworld.zen") == labelSet(plan.pins, "newworld.zen"));
   }
 
-  // a damaged playthrough file: zip seed, renamed to .damaged on the next write, never lost
+  // a damaged playthrough file: the union as well, renamed to .damaged on the next write, never lost
   {
   CHECK(writeBytes(dir / "playthrough_legacy.ogmap", "OGMAP garbage"));
   auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_4.sav"));
-  CHECK(plan.pinSource == PS::ZipSeed && plan.playthrough.damaged);
+  CHECK(plan.pinSource == PS::LegacyUnion && plan.playthrough.damaged);
   CHECK(plan.log.find("damaged") != std::string::npos);
   auto        p = plan.playthrough;
   std::string err;
@@ -556,7 +612,7 @@ static void testLoadRules() {
   std::memcpy(newer.data() + 20, &crc, 4);
   CHECK(writeBytes(dir / "playthrough_legacy.ogmap", newer));
   auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_4.sav"));
-  CHECK(plan.playthrough.readOnly && plan.pinSource == PS::ZipSeed);
+  CHECK(plan.playthrough.readOnly && plan.pinSource == PS::LegacyUnion);
   auto        p = plan.playthrough;
   std::string err;
   CHECK(!MapStorage::writePlaythrough(p, plan.pins, "", "test build", err) && !err.empty());
@@ -593,10 +649,26 @@ static void testLoadRules() {
   // 1.0.5 changed the pins
   theirs.pins = pinsPayload({{"newworld.zen", "changed by 1.0.5"}});
   CHECK(writeSave(dir / "save_slot_6.sav", theirs));
-  auto changed = MapStorage::planLoad(slotPath(dir, "save_slot_6.sav"));
-  CHECK(changed.pinSource == PS::AdoptedStale &&
-        pinLabels(changed.pins, "newworld.zen") == std::vector<std::string>{"changed by 1.0.5"});
-  CHECK(changed.log.find("pins=adopted stale") != std::string::npos);
+  const auto fileBefore = readBytes(dir / ("playthrough_" + p3.id + ".ogmap"));
+  auto       changed    = MapStorage::planLoad(slotPath(dir, "save_slot_6.sav"));
+  // never replaced: the union of the shared set and the save's pins, the file kept as .bak on the first write
+  CHECK(changed.pinSource == PS::AdoptedStale && changed.playthrough.backup &&
+        labelSet(changed.pins, "newworld.zen") == (std::set<std::string>{"mine", "changed by 1.0.5"}));
+  CHECK(changed.log.find("pins=adopted stale") != std::string::npos && changed.log.find(".bak") != std::string::npos);
+  CHECK(!fs::exists(dir / ("playthrough_" + p3.id + ".ogmap.bak"))); // a load never writes
+  {
+  auto        pa = changed.playthrough;
+  std::string err;
+  CHECK(MapStorage::writePlaythrough(pa, changed.pins, "", "test build", err));
+  CHECK(readBytes(dir / ("playthrough_" + p3.id + ".ogmap.bak")) == fileBefore && !pa.backup);
+  CHECK(MapStorage::writePlaythrough(pa, changed.pins, "", "test build", err));
+  CHECK(!fs::exists(dir / ("playthrough_" + p3.id + ".ogmap.bak.2"))); // once, not on every write
+  }
+  // a .sav put back from before the sidecar (older pcTime) is not adopted
+  SaveSpec restored = theirs;
+  restored.year -= 1;
+  CHECK(writeSave(dir / "save_slot_6.sav", restored));
+  CHECK(MapStorage::planLoad(slotPath(dir, "save_slot_6.sav")).state == St::StaleForeign);
 
   // another game in the slot (rollback to 1.0.5, new game, saved there): foreign, the sidecar is not used
   SaveSpec foreign;
@@ -605,7 +677,11 @@ static void testLoadRules() {
   foreign.pins     = pinsPayload({{"newworld.zen", "foreign"}});
   CHECK(writeSave(dir / "save_slot_6.sav", foreign));
   auto f = MapStorage::planLoad(slotPath(dir, "save_slot_6.sav"));
-  CHECK(f.state == St::StaleForeign && f.apply.empty() && f.playthrough.id == "legacy");
+  // never mapped to legacy: the save's own pins under a new playthrough id
+  CHECK(f.state == St::StaleForeign && f.apply.empty() && f.playthrough.id != "legacy" &&
+        f.playthrough.id != p3.id && MapStorage::isValidPlaythroughId(f.playthrough.id));
+  CHECK(f.pinSource == PS::ZipSeed && pinLabels(f.pins, "newworld.zen") == std::vector<std::string>{"foreign"});
+  CHECK(f.log.find("(new playthrough)") != std::string::npos);
   // saving over it keeps the foreign sidecar as .stale
   const auto oldSide = readBytes(dir / "save_slot_6.ogmap");
   auto       p4      = f.playthrough;
@@ -618,7 +694,8 @@ static void testLoadRules() {
   {
   CHECK(writeBytes(dir / "save_slot_1.ogmap", "OGMAP damaged sidecar"));
   auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
-  CHECK(plan.state == St::Unreadable && plan.apply.empty());
+  CHECK(plan.state == St::Unreadable && plan.apply.empty() && plan.playthrough.id != "legacy");
+  CHECK(plan.pinSource == PS::ZipSeed && pinLabels(plan.pins, "newworld.zen") == std::vector<std::string>{"early"});
   fs::remove(dir / "save_slot_1.ogmap");
   }
 
@@ -636,9 +713,11 @@ static void testLoadRules() {
   bool future = false, fogV2 = false;
   for(auto& k : plan.keep) {
     future = future || (k.id == "future" && k.version == 3 && k.payload == "keep me");
-    fogV2  = fogV2 || (k.id == "fog" && k.version == 2);
+    fogV2  = fogV2 || (k.id == "fog~v2" && k.version == 2 && k.payload == "fog v2");
     }
-  CHECK(future && !fogV2); // a known id is written by this build, its newer version is not kept twice
+  // a newer version of a known id survives under its own id, next to the version this build writes
+  CHECK(future && fogV2);
+  CHECK(uniqueIds(sectionIds(dir / "save_slot_10.ogmap")));
   // a newer section version of a known id is not applied but kept
   auto side = MapSidecar::decode(readBytes(dir / "save_slot_10.ogmap"));
   for(auto& sec : side.sections)
@@ -650,7 +729,7 @@ static void testLoadRules() {
   CHECK(p2.state == St::Bound && p2.apply.count("fog") == 0);
   bool keptFog = false, keptTemp = false;
   for(auto& k : p2.keep) {
-    keptFog  = keptFog || (k.id == "fog" && k.version == 2);
+    keptFog  = keptFog || (k.id == "fog~v2" && k.version == 2);
     keptTemp = keptTemp || k.id == "temp";
     }
   CHECK(keptFog && !keptTemp);
@@ -820,6 +899,330 @@ static void testStores() {
   CHECK(!h2.load(hcut, err) && h2.count() == 1);
   }
 
+// --- review fixes of PR #25 ---
+
+static void testReviewFixes() {
+  using PS = MapStorage::PinSource;
+  using St = MapStorage::SidecarState;
+  std::string err;
+
+  // pin union: all of a, then what b adds; same world in any case, same pin once; damaged input: what was read
+  {
+  const auto a = pinsPayload({{"newworld.zen", "a1"}, {"newworld.zen", "a2"}});
+  MapBytes   b;
+  b.write(uint32_t(2), std::string("NewWorld.zen"), uint32_t(2), 100.f, -100.f, uint8_t(MapPins::Type::Note),
+          std::string("a1"), 7.f, 8.f, uint8_t(MapPins::Type::Note), std::string("b1"), std::string("oldworld.zen"),
+          uint32_t(1), 1.f, 2.f, uint8_t(MapPins::Type::Note), std::string("o1"));
+  const auto m = MapStorage::mergePins(a, b.bytes());
+  CHECK(pinLabels(m, "newworld.zen") == (std::vector<std::string>{"a1", "a2", "b1"}));
+  CHECK(pinLabels(m, "oldworld.zen") == std::vector<std::string>{"o1"});
+  CHECK(MapStorage::mergePins(a, a) == MapStorage::mergePins(a, ""));
+  CHECK(MapStorage::pinsDigest(MapStorage::mergePins("", a)) == MapStorage::pinsDigest(a));
+  CHECK(pinLabels(MapStorage::mergePins(a, b.bytes().substr(0, 40)), "newworld.zen") ==
+        (std::vector<std::string>{"a1", "a2"}));
+  CHECK(MapStorage::pinsDigest(MapStorage::mergePins("", "")) == MapStorage::pinsDigest(""));
+  }
+
+  // files: missing vs. unreadable, sync, generations
+  {
+  const auto dir = tempDir("files");
+  std::string out;
+  CHECK(MapStorage::readFileEx((dir / "none").string(), out) == MapStorage::ReadResult::Missing);
+  fs::create_directories(dir / "adir");
+  CHECK(MapStorage::readFileEx((dir / "adir").string(), out) == MapStorage::ReadResult::Error);
+  CHECK(writeBytes(dir / "f", "data") && MapStorage::syncFile((dir / "f").string()));
+  CHECK(!MapStorage::syncFile((dir / "none").string()));
+  CHECK(MapStorage::syncDir(MapStorage::dirOf((dir / "f").string())));
+  // .stale / .damaged / .bak: up to 3 generations, the newest without a number
+  for(int i = 1; i <= 4; ++i) {
+    CHECK(writeBytes(dir / "s.ogmap", "gen" + std::to_string(i)));
+    CHECK(MapStorage::keepAside((dir / "s.ogmap").string(), ".stale", i % 2 == 0, err));
+    }
+  CHECK(readBytes(dir / "s.ogmap.stale") == "gen4" && readBytes(dir / "s.ogmap.stale.2") == "gen3" &&
+        readBytes(dir / "s.ogmap.stale.3") == "gen2" && !fs::exists(dir / "s.ogmap.stale.4"));
+  CHECK(fs::exists(dir / "s.ogmap")); // copy=true for gen4 keeps the file
+  // rotation: path.1 (newest) .. path.3
+  for(int i = 1; i <= 4; ++i) {
+    CHECK(writeBytes(dir / "p.ogmap", "rev" + std::to_string(i)));
+    CHECK(MapStorage::rotateGenerations((dir / "p.ogmap").string(), err));
+    }
+  CHECK(readBytes(dir / "p.ogmap.1") == "rev4" && readBytes(dir / "p.ogmap.2") == "rev3" &&
+        readBytes(dir / "p.ogmap.3") == "rev2" && !fs::exists(dir / "p.ogmap.4") && readBytes(dir / "p.ogmap") == "rev4");
+  CHECK(MapStorage::rotateGenerations((dir / "nothing.ogmap").string(), err) && !fs::exists(dir / "nothing.ogmap.1"));
+  fs::remove_all(dir);
+  }
+
+  // playthrough generations: rotated on the first write of a session, then at most every 10 minutes
+  {
+  const auto dir = tempDir("rotate");
+  MapStorage::Playthrough pt;
+  pt.dir        = MapStorage::dirOf((dir / "x").string());
+  pt.id         = "abc";
+  const auto pf = dir / "playthrough_abc.ogmap";
+  CHECK(MapStorage::writePlaythrough(pt, pinsPayload({{"newworld.zen", "r1"}}), "", "test build", err));
+  CHECK(!fs::exists(dir / "playthrough_abc.ogmap.1")); // nothing to keep yet
+  CHECK(MapStorage::writePlaythrough(pt, pinsPayload({{"newworld.zen", "r2"}}), "", "test build", err));
+  CHECK(!fs::exists(dir / "playthrough_abc.ogmap.1")); // same session, within 10 minutes
+  const auto r2 = readBytes(pf);
+  // a new session: the first write keeps the file as it was
+  MapStorage::Playthrough s2 = pt;
+  s2.rotated                 = 0;
+  CHECK(MapStorage::writePlaythrough(s2, pinsPayload({{"newworld.zen", "deleted by mistake"}}), "", "test build", err));
+  CHECK(readBytes(dir / "playthrough_abc.ogmap.1") == r2);
+  for(int i = 0; i < 5; ++i)
+    CHECK(MapStorage::writePlaythrough(s2, pinsPayload({{"newworld.zen", "w"}}), "", "test build", err));
+  CHECK(readBytes(dir / "playthrough_abc.ogmap.1") == r2 && !fs::exists(dir / "playthrough_abc.ogmap.2"));
+  // 10 minutes later: one more generation
+  const auto before = readBytes(pf);
+  s2.rotated -= MapStorage::RotateSeconds;
+  CHECK(MapStorage::writePlaythrough(s2, pinsPayload({{"newworld.zen", "w2"}}), "", "test build", err));
+  CHECK(readBytes(dir / "playthrough_abc.ogmap.1") == before && readBytes(dir / "playthrough_abc.ogmap.2") == r2);
+  // getting a pin back: copy a generation into place (game closed); the load sees it
+  fs::copy_file(dir / "playthrough_abc.ogmap.2", pf, fs::copy_options::overwrite_existing);
+  SaveSpec s;
+  s.pins = pinsPayload({{"newworld.zen", "zip"}});
+  CHECK(writeSave(dir / "save_slot_1.sav", s));
+  MapStorage::Bind b;
+  b.fingerprint   = MapStorage::readSave((dir / "save_slot_1.sav").string()).fingerprint;
+  b.playTime      = s.playTime;
+  b.worlds        = s.worlds;
+  b.unixTime      = uint64_t(std::time(nullptr));
+  b.playthroughId = "abc";
+  b.playthroughRevision = 2; // the save was written at the revision of the restored generation
+  b.pinsDigest    = MapStorage::pinsDigest(s.pins);
+  CHECK(writeBytes(dir / "save_slot_1.ogmap", MapSidecar::encode({{"bind", 1, 0, MapStorage::encodeBind(b)}})));
+  auto plan = MapStorage::planLoad((dir / "save_slot_1.sav").string());
+  CHECK(plan.state == St::Bound && plan.pinSource == PS::PlaythroughFile &&
+        pinLabels(plan.pins, "newworld.zen") == std::vector<std::string>{"r2"});
+  fs::remove_all(dir);
+  }
+
+  // a playthrough file older than the save (backup put back): union with the save's pins, the file kept as .bak
+  {
+  const auto dir = tempDir("older");
+  MapStorage::Playthrough pt;
+  pt.id = MapStorage::newPlaythroughId();
+  SaveSpec s;
+  s.pins = pinsPayload({{"newworld.zen", "first"}});
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt));
+  const auto pf  = dir / ("playthrough_" + pt.id + ".ogmap");
+  const auto old = readBytes(pf); // revision 1
+  s.pins         = pinsPayload({{"newworld.zen", "first"}, {"newworld.zen", "second"}});
+  s.playTime     = 2000;
+  CHECK(saveLike(dir, "save_slot_2.sav", s, pt));
+  CHECK(pt.revision == 2);
+  CHECK(writeBytes(pf, old)); // install-release.sh rollback with --with-saves, or a copy by hand
+  auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_2.sav"));
+  CHECK(plan.state == St::Bound && plan.pinSource == PS::OlderFile && plan.playthrough.backup);
+  CHECK(labelSet(plan.pins, "newworld.zen") == (std::set<std::string>{"first", "second"}));
+  CHECK(plan.playthrough.revision == 2 && plan.log.find("pins=older file merged") != std::string::npos);
+  CHECK(readBytes(pf) == old && !fs::exists(dir / ("playthrough_" + pt.id + ".ogmap.bak")));
+  auto p = plan.playthrough;
+  CHECK(MapStorage::writePlaythrough(p, plan.pins, "", "test build", err));
+  CHECK(readBytes(dir / ("playthrough_" + pt.id + ".ogmap.bak")) == old && p.revision == 3);
+  auto again = MapStorage::planLoad(slotPath(dir, "save_slot_2.sav"));
+  CHECK(again.pinSource == PS::PlaythroughFile && !again.playthrough.backup);
+  // the older save of the playthrough reads the file as usual
+  CHECK(MapStorage::planLoad(slotPath(dir, "save_slot_1.sav")).pinSource == PS::PlaythroughFile);
+  // a missing file of a bound save: zip pins, and the next write goes past the save's revision
+  fs::remove(pf);
+  auto gone = MapStorage::planLoad(slotPath(dir, "save_slot_2.sav"));
+  CHECK(gone.pinSource == PS::ZipSeed && gone.playthrough.revision == 2);
+  fs::remove_all(dir);
+  }
+
+  // sections keyed by id and version; a sidecar with a damaged section is copied to .damaged before a save
+  {
+  const auto dir = tempDir("sections");
+  MapStorage::Playthrough pt;
+  pt.id = MapStorage::newPlaythroughId();
+  pt.keep = {MapSidecar::Section{"pins", 2, MapSidecar::KeepIfUnknown, "pins v2"}};
+  SaveSpec s;
+  s.pins = pinsPayload({{"newworld.zen", "p"}});
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt,
+                 {MapSidecar::Section{"hints", 1, MapSidecar::KeepIfUnknown, "hints v1"},
+                  MapSidecar::Section{"mapitems", 1, MapSidecar::KeepIfUnknown, "items v1"}},
+                 {}, {MapSidecar::Section{"hints", 2, MapSidecar::KeepIfUnknown, "hints v2"}}));
+  const auto ptIds = sectionIds(dir / ("playthrough_" + pt.id + ".ogmap"));
+  CHECK(uniqueIds(ptIds) && std::count(ptIds.begin(), ptIds.end(), "pins~v2") == 1);
+  const auto sideIds = sectionIds(dir / "save_slot_1.ogmap");
+  CHECK(uniqueIds(sideIds) && std::count(sideIds.begin(), sideIds.end(), "hints~v2") == 1);
+  auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+  CHECK(plan.pinSource == PS::PlaythroughFile && !plan.playthrough.damaged && plan.apply["hints"] == "hints v1");
+  // a playthrough file with pins of a newer version only: not damaged, its pins kept
+  {
+  const auto pfPath = dir / ("playthrough_" + pt.id + ".ogmap");
+  const auto all    = readBytes(pfPath);
+  std::vector<MapSidecar::Section> secs;
+  for(auto& x : MapSidecar::decode(all).sections)
+    if(x.id != "pins")
+      secs.push_back(x);
+  CHECK(writeBytes(pfPath, MapSidecar::encode(secs)));
+  auto np   = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+  bool kept = false;
+  for(auto& k : np.playthrough.keep)
+    kept = kept || (k.id == "pins~v2" && k.payload == "pins v2");
+  CHECK(!np.playthrough.damaged && np.pinSource == PS::ZipSeed && kept);
+  CHECK(writeBytes(pfPath, all));
+  }
+  // flip one payload byte of the hints section: dropped at load, the file copied to .damaged at the next save
+  auto bytes = readBytes(dir / "save_slot_1.ogmap");
+  const auto at = bytes.find("hints v1");
+  CHECK(at != std::string::npos);
+  bytes[at] = 'H';
+  CHECK(writeBytes(dir / "save_slot_1.ogmap", bytes));
+  auto damaged = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+  CHECK(damaged.state == St::Bound && damaged.apply.count("hints") == 0 &&
+        damaged.log.find("1 damaged sidecar section") != std::string::npos);
+  auto pd = damaged.playthrough;
+  s.playTime = 3000;
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pd, {}, {}, damaged.keep));
+  CHECK(readBytes(dir / "save_slot_1.ogmap.damaged") == bytes);
+  fs::remove_all(dir);
+  }
+
+  // a sidecar write that fails: reported, the save in place, the old sidecar never moved or overwritten
+  {
+  const auto dir = tempDir("sidefail");
+  MapStorage::Playthrough pt;
+  pt.id = MapStorage::newPlaythroughId();
+  SaveSpec s;
+  s.pins = pinsPayload({{"newworld.zen", "x"}});
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt));
+  const auto side = readBytes(dir / "save_slot_1.ogmap");
+  fs::create_directories(dir / "save_slot_1.ogmap.tmp"); // the sidecar's temp file cannot be created
+  std::string warning;
+  s.playTime = 5000;
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt, {}, {}, {}, &warning));
+  CHECK(warning.find("sidecar not written") != std::string::npos);
+  CHECK(readBytes(dir / "save_slot_1.ogmap") == side);
+  CHECK(MapStorage::readSave(slotPath(dir, "save_slot_1.sav")).playTime == 5000);
+  // another game in the slot: its sidecar is not moved to .stale when the new one cannot be written
+  SaveSpec other;
+  other.playTime = 10;
+  other.name     = "Other";
+  MapStorage::Playthrough p2;
+  p2.id = MapStorage::newPlaythroughId();
+  warning.clear();
+  CHECK(saveLike(dir, "save_slot_1.sav", other, p2, {}, {}, {}, &warning));
+  CHECK(!warning.empty() && readBytes(dir / "save_slot_1.ogmap") == side && !fs::exists(dir / "save_slot_1.ogmap.stale"));
+  // the next load: the save's own pins under a new playthrough, never legacy
+  auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+  CHECK(plan.state == St::StaleForeign && plan.playthrough.id != "legacy" && plan.pinSource == PS::Empty);
+  // all fine again: no warning
+  fs::remove(dir / "save_slot_1.ogmap.tmp");
+  warning = "x";
+  CHECK(saveLike(dir, "save_slot_1.sav", other, p2, {}, {}, {}, &warning) && warning.empty());
+  CHECK(readBytes(dir / "save_slot_1.ogmap.stale") == side);
+  fs::remove_all(dir);
+  }
+
+  // durability: a new save with a broken entry (CRC) never replaces the slot
+  {
+  const auto dir = tempDir("validate");
+  MapStorage::Playthrough pt;
+  pt.id = MapStorage::newPlaythroughId();
+  SaveSpec s;
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt));
+  const auto good = readBytes(dir / "save_slot_1.sav");
+  CHECK(writeSave(dir / "save_slot_1.sav.tmp", s, 0)); // stored: the entry bytes are in the file as they are
+  CHECK(MapStorage::validateSave(slotPath(dir, "save_slot_1.sav.tmp")));
+  auto       tmp = readBytes(dir / "save_slot_1.sav.tmp");
+  const auto at  = tmp.find("session data");
+  CHECK(at != std::string::npos);
+  tmp[at] = 'S';
+  CHECK(writeBytes(dir / "save_slot_1.sav.tmp", tmp));
+  CHECK(MapStorage::readSave(slotPath(dir, "save_slot_1.sav.tmp")).readable); // the header alone looks fine
+  CHECK(!MapStorage::validateSave(slotPath(dir, "save_slot_1.sav.tmp")));
+  MapStorage::SaveRequest req;
+  req.savPath = slotPath(dir, "save_slot_1.sav");
+  req.tmpPath = req.savPath + ".tmp";
+  std::string log;
+  CHECK(!MapStorage::commitSave(req, pt, log) && log.find("unchanged") != std::string::npos);
+  CHECK(readBytes(dir / "save_slot_1.sav") == good && !fs::exists(dir / "save_slot_1.sav.tmp"));
+  fs::remove_all(dir);
+  }
+
+  // legacy pins: the first save of a slot without a sidecar keeps the slot's own pins; they stay with the slot
+  {
+  const auto dir = tempDir("legacypins");
+  SaveSpec   own;
+  own.playTime = 100;
+  own.pins     = pinsPayload({{"newworld.zen", "only in slot 20"}});
+  SaveSpec best;
+  best.playTime = 900;
+  best.pins     = pinsPayload({{"newworld.zen", "best"}});
+  CHECK(writeSave(dir / "save_slot_20.sav", own));
+  CHECK(writeSave(dir / "save_slot_2.sav", best));
+  auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_20.sav"));
+  CHECK(plan.pinSource == PS::LegacySeed && plan.seedSlot == "save_slot_2.sav");
+  auto     pt   = plan.playthrough;
+  SaveSpec next = own;
+  next.pins     = plan.pins; // the session shows the legacy pins: slot 20's own pin is not in them
+  CHECK(saveLike(dir, "save_slot_20.sav", next, pt, {}, {}, plan.keep));
+  auto lp = [&]() {
+    auto f = MapSidecar::decode(readBytes(dir / "save_slot_20.ogmap"));
+    auto* s = MapSidecar::find(f, "legacypins");
+    return s == nullptr ? std::string("none") : s->payload;
+    };
+  CHECK(pinLabels(lp(), "newworld.zen") == std::vector<std::string>{"only in slot 20"});
+  // saved again from a session of this slot, and from another session: still there
+  auto again = MapStorage::planLoad(slotPath(dir, "save_slot_20.sav"));
+  next.playTime = 200;
+  CHECK(saveLike(dir, "save_slot_20.sav", next, pt, {}, {}, again.keep));
+  CHECK(pinLabels(lp(), "newworld.zen") == std::vector<std::string>{"only in slot 20"});
+  next.playTime = 300;
+  CHECK(saveLike(dir, "save_slot_20.sav", next, pt));
+  CHECK(pinLabels(lp(), "newworld.zen") == std::vector<std::string>{"only in slot 20"});
+  CHECK(uniqueIds(sectionIds(dir / "save_slot_20.ogmap")));
+  // playthrough_legacy damaged: the union brings it back
+  CHECK(writeBytes(dir / "playthrough_legacy.ogmap", "OGMAP garbage"));
+  auto un = MapStorage::planLoad(slotPath(dir, "save_slot_20.sav"));
+  CHECK(un.pinSource == PS::LegacyUnion &&
+        labelSet(un.pins, "newworld.zen") == (std::set<std::string>{"best", "only in slot 20"}));
+  fs::remove_all(dir);
+  }
+
+#if !defined(_WIN32)
+  // a file that exists but cannot be read is never treated as missing (skipped when run as root)
+  {
+  const auto dir = tempDir("eacces");
+  MapStorage::Playthrough pt;
+  pt.id = MapStorage::newPlaythroughId();
+  SaveSpec s;
+  s.pins = pinsPayload({{"newworld.zen", "p"}});
+  CHECK(saveLike(dir, "save_slot_1.sav", s, pt));
+  const auto side = dir / "save_slot_1.ogmap";
+  const auto sideBytes = readBytes(side);
+  fs::permissions(side, fs::perms::none);
+  std::string probe;
+  if(MapStorage::readFileEx(side.string(), probe) == MapStorage::ReadResult::Error) {
+    auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
+    CHECK(plan.state == St::Unreadable && plan.playthrough.id != pt.id && plan.playthrough.id != "legacy");
+    // a save keeps it as .stale (a rename needs no read permission), never overwrites it
+    auto p2 = plan.playthrough;
+    CHECK(saveLike(dir, "save_slot_1.sav", s, p2));
+    CHECK(fs::exists(dir / "save_slot_1.ogmap.stale"));
+    fs::permissions(dir / "save_slot_1.ogmap.stale", fs::perms::owner_read | fs::perms::owner_write);
+    CHECK(readBytes(dir / "save_slot_1.ogmap.stale") == sideBytes);
+    // an unreadable playthrough file: moved to .damaged on the next write
+    const auto pf = dir / ("playthrough_" + pt.id + ".ogmap");
+    fs::permissions(pf, fs::perms::none);
+    MapStorage::Playthrough q = pt;
+    q.damaged                 = true;
+    CHECK(MapStorage::writePlaythrough(q, s.pins, "", "test build", err));
+    CHECK(fs::exists(dir / ("playthrough_" + pt.id + ".ogmap.damaged")));
+    fs::permissions(dir / ("playthrough_" + pt.id + ".ogmap.damaged"), fs::perms::owner_read | fs::perms::owner_write);
+    }
+  else {
+    std::printf("eacces checks skipped (running as root?)\n");
+    }
+  fs::permissions(side, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+  fs::remove_all(dir);
+  }
+#endif
+  }
+
 // --- the real saves of a scratch dir (optional) ---
 
 static void testScratchSaves() {
@@ -835,6 +1238,7 @@ static void testScratchSaves() {
       continue;
     auto info = MapStorage::readSave(e.path().string());
     CHECK(info.readable && info.parsed);
+    CHECK(MapStorage::validateSave(e.path().string())); // the commitSave read-back accepts real saves
     auto plan = MapStorage::planLoad(e.path().string());
     std::printf("%s\n", plan.log.c_str());
     ++loaded;
@@ -850,6 +1254,7 @@ int runMapStorageTests() {
   testLoadRules();
   testAtomicSave();
   testStores();
+  testReviewFixes();
   testScratchSaves();
   return failures;
   }

@@ -218,9 +218,9 @@ GameSession::GameSession(Serialize &fin, std::string_view slot) {
   }
 
 GameSession::~GameSession() {
-  // pins changed while the game was paused (map open, menu) and not written yet
+  // pins changed while the game was paused (map open, menu) or within the last 2 s, not written yet
   try {
-    flushMapShared();
+    flushMapShared(true);
     }
   catch(...) {
     }
@@ -329,14 +329,29 @@ void GameSession::saveSlot(std::string_view slot, std::string_view name, const P
     }
 
   mapPlaythrough.dir = MapStorage::dirOf(path);
-  std::string log;
-  if(!MapStorage::commitSave(req, mapPlaythrough, log))
+  const auto  rev0   = mapPlaythrough.revision;
+  std::string log, warning;
+  if(!MapStorage::commitSave(req, mapPlaythrough, log, &warning))
     throw std::runtime_error(log);
-  Log::i(log);
-  mapPinsRev         = pins.revision();
-  mapWaypointRev     = waypoint.revision();
-  mapStatus.sidecar  = MapStorage::stateId(MapStorage::SidecarState::Bound);
+  if(mapPlaythrough.revision != rev0) {
+    // only a written playthrough file clears the pending change; else the next tick tries again
+    mapPinsRev     = pins.revision();
+    mapWaypointRev = waypoint.revision();
+    }
   mapStatus.revision = mapPlaythrough.revision;
+  if(warning.empty()) {
+    Log::i(log);
+    mapStatus.sidecar      = MapStorage::stateId(MapStorage::SidecarState::Bound);
+    mapStatus.mapDataSaved = true;
+    mapStatus.lastError.clear();
+    } else {
+    // the save game is in place, map data is not (or only partly): say so, never silently
+    Log::e(log);
+    Log::e("mapstorage: map data not saved: ", warning);
+    mapStatus.mapDataSaved = false;
+    mapStatus.lastError    = warning;
+    mapWarnPending         = true; // runs on the loading thread: printed by the next tick
+    }
   }
 
 void GameSession::applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave) {
@@ -385,21 +400,45 @@ void GameSession::applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave) {
   mapStatus.pinSource   = MapStorage::pinSourceId(plan.pinSource);
   mapStatus.seedSlot    = plan.seedSlot;
   mapStatus.revision    = mapPlaythrough.revision;
+  mapStatus.mapDataSaved = true;
+  mapStatus.lastError.clear();
+  mapFlushFailed = false;
   }
 
-void GameSession::flushMapShared() {
+// Writes the shared pins and waypoint after a change: at once after a quiet time, then at most every 2 s while
+// they keep changing (dragging a pin), the last change at most 2 s later; force: now (session end).
+void GameSession::flushMapShared(bool force) {
   if(pins.revision() == mapPinsRev && waypoint.revision() == mapWaypointRev)
     return;
-  mapPinsRev     = pins.revision();
-  mapWaypointRev = waypoint.revision();
-  MapBytes p, w;
+  const auto now = std::chrono::steady_clock::now();
+  if(!force && now - mapFlushAt < std::chrono::seconds(2))
+    return;
+  mapFlushAt          = now;
+  const auto pinsRev  = pins.revision();
+  const auto pointRev = waypoint.revision();
+  MapBytes   p, w;
   pins.save(p);
   waypoint.save(w);
   std::string error;
-  if(MapStorage::writePlaythrough(mapPlaythrough, p.bytes(), w.bytes(), appBuild, error))
-    mapStatus.revision = mapPlaythrough.revision;
-  else
+  if(MapStorage::writePlaythrough(mapPlaythrough, p.bytes(), w.bytes(), appBuild, error)) {
+    // the baseline moves only after a successful write, so a failed one is tried again
+    mapPinsRev             = pinsRev;
+    mapWaypointRev         = pointRev;
+    mapStatus.revision     = mapPlaythrough.revision;
+    mapStatus.mapDataSaved = true;
+    mapStatus.lastError.clear();
+    mapFlushFailed = false;
+    if(!mapPlaythrough.warning.empty())
+      Log::e("mapstorage: playthrough ", mapPlaythrough.id, ": ", mapPlaythrough.warning);
+    return;
+    }
+  mapStatus.mapDataSaved = false;
+  mapStatus.lastError    = error;
+  if(!mapFlushFailed) {
+    mapFlushFailed = true; // once per streak, not every 2 s
     Log::e("mapstorage: playthrough ", mapPlaythrough.id, " not written: ", error);
+    mapWarnPending = true;
+    }
   }
 
 void GameSession::setupSettings() {
@@ -485,7 +524,9 @@ void GameSession::tick(uint64_t dt) {
   vm->tick(dt);
   wrld->tick(dt);
   updateMapFog(dt);
-  flushMapShared();
+  flushMapShared(false);
+  if(mapWarnPending.exchange(false))
+    Gothic::inst().onPrint("Map data not saved");
   // std::this_thread::sleep_for(std::chrono::milliseconds(60));
 
   if(exitSessionFlg) {
