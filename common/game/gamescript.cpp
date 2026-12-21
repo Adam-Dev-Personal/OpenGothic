@@ -3388,6 +3388,7 @@ void GameScript::log_settopicstatus(std::string_view topicName, int status) {
 
 void GameScript::log_addentry(std::string_view topicName, std::string_view entry) {
   quests.addEntry(topicName,entry);
+  owner.hintRuntime().onLogEntry(owner, entry); // dialog hints (L15-H2)
   }
 
 void GameScript::equipitem(std::shared_ptr<zenkit::INpc> npcRef, int cls) {

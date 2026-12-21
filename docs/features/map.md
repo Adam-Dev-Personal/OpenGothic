@@ -14,6 +14,8 @@
 | 2 | T18 | done | chests you have used stay marked while they are locked or not empty |
 | 3 | T16 | done | people you have met: tags for NPCs you talked to or targeted, with trader and teacher icons; zone names easier to read |
 | 3 | T17 | done | quest people: people you have met who are named in a running quest get a gold ring |
+| 3 | L15-H2 | done | dialog hints: a line or log entry that tells you where something is shows "Hint unlocked" and opens the map |
+| 3 | L15-H3 | planned | the hint's target is marked on the map |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
 
@@ -86,6 +88,18 @@ Details on this page may change while the feature is built; the page is updated 
   - Point at a ringed marker: the tooltip shows the name and, after a dash, the quest.
   - Ringed markers are drawn above the other people markers.
 
+### Dialog hints
+
+*(L15-H2)*
+
+- Some dialog lines and quest log entries tell you where something is: a place, a person, a group of monsters, an item. When you hear such a line for the first time in a playthrough (or get such a log entry), **"Hint unlocked"** shows at the top of the screen for about 1.5 seconds.
+- Then the game **pauses and opens the map** of the world you are in. Close it (M, Esc or the inventory key) and the conversation goes on where it stopped. Marking the place on the map follows in L15-H3.
+- The line you are hearing plays to the end first; skipping it shows the hint as well. A hint that comes during a cutscene waits until the cutscene is over.
+- If the place is in another world, or the map cannot be opened there, you only see the banner. With *Auto-open the map* off (see [Settings](#settings)) you also only see the banner.
+- Each hint unlocks once per save. A hint that only points at places earlier hints already told you about is noted silently, without banner or map.
+- Unlocked hints are kept with the save (see [Saves and pins](#saves-and-pins)). A hint that was waiting to be shown when you saved shows after you load that save; one waiting when you change worlds shows in the new world.
+- The list of hints is made from the game's own data on the owner's machine and ships with the release as `hints.tsv` ([hints.md](../tech/hints.md)). Without it, or when it was made for a different version of the game's scripts, there are no hints and nothing else changes.
+
 ## Saves and pins
 
 *(L15-T2, OpenGothic fork 1.0.6)*
@@ -134,7 +148,11 @@ A left click on the map acts when you release the button, so that dragging can m
 
 ## Settings
 
-None yet.
+| Setting (`Gothic.ini`) | Default | Meaning |
+| --- | --- | --- |
+| `[GAME] mapHintAutoJump` | 1 | 1: an unlocked dialog hint opens the map after the banner; 0: banner only *(L15-H2)* |
+
+There is no menu entry yet; change it in `Gothic.ini`.
 
 ## Known limitations
 
@@ -158,6 +176,7 @@ None yet.
 - Teachers are recognised from how the game's dialogs are named, so a few people are marked as teachers who only tell you where to learn (in the original game: Kardif in the harbour tavern), and mods may show fewer teachers. Traders are recognised reliably.
 - Someone marked as friendly keeps the green marker even if they attack you later. People who look alike and share one name in the game's scripts get one marker.
 - Saves with NPC tags can still be loaded by OpenGothic builds without this feature; those builds ignore the tags, and saving there drops them.
+- Dialog hints: the banner text is English. The map opens without a marker until L15-H3. A hint that comes while another document (a letter, a map item) is open shows only the banner.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).

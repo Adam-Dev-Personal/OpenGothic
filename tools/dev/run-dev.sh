@@ -12,6 +12,8 @@
 #   OG_DEV_DIR     dev environment root     (default: ~/Dev/OpenGothic-dev)
 #   OG_BIN         Gothic2Notr binary       (default: ~/Dev/OpenGothic/build/opengothic/Gothic2Notr)
 #   OG_STABLE_DIR  stable data dir to guard (default: ~/Library/Application Support/OpenGothic)
+#   OG_HINTS       dialog hint table        (default: $OG_DEV_DIR/generated/hints.tsv; only set when unset,
+#                  see docs/tech/hints.md - a missing table just turns the hints off)
 #
 # See docs/tech/dev-environment.md.
 
@@ -45,6 +47,9 @@ for arg in "$@"; do
     die "do not pass -g; the launcher always uses $DEV/gamedata"
   fi
 done
+
+# dialog hints (L15-H2): the game reads OG_HINTS; keep a value the caller set
+export OG_HINTS="${OG_HINTS:-$DEV/generated/hints.tsv}"
 
 cd "$DEV/run" || die "cannot cd into $DEV/run"
 exec "$BIN" -g "$DEV/gamedata" "$@"

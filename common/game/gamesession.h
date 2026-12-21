@@ -15,6 +15,7 @@
 #include "mapzones.h"
 #include "mapchests.h"
 #include "maphints.h"
+#include "hintruntime.h"
 #include "mapopeneditems.h"
 #include "mapstorage.h"
 #include "mapwaypoint.h"
@@ -119,6 +120,9 @@ class GameSession final {
     const MapOpenedItems& mapOpenedItems() const { return openedItems; }
     MapHints&             mapHints() { return hints; }
     const MapHints&       mapHints() const { return hints; }
+    // dialog hints waiting for their banner and map (L15-H2)
+    HintRuntime&          hintRuntime() { return hintRun; }
+    const HintRuntime&    hintRuntime() const { return hintRun; }
 
     // where the map data of this session came from (debug interface, D-024)
     struct MapStorageStatus {
@@ -183,6 +187,7 @@ class GameSession final {
     MapWaypoint                      waypoint;
     MapOpenedItems                   openedItems;
     MapHints                         hints;
+    HintRuntime                      hintRun;
     QuestNpcCache                  questNpcs;
     MapStorage::Playthrough          mapPlaythrough;
     std::vector<MapSidecar::Section> mapSidecarKeep;
