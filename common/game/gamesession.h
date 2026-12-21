@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <string_view>
+#include <unordered_map>
 
 #include "game/gamescript.h"
 #include "camera.h"
@@ -110,6 +112,15 @@ class GameSession final {
     void tagFocusedNpc(Npc& npc);
     auto mapNpcMarkers() -> std::vector<MapNpcMarker>;
 
+    // NPCs unveiled by opened map items (L15-T5, D-029): living, human, non-hostile NPCs of the current world inside
+    // the area of an item the hero has used, other than `tagged` ones (they keep their tag marker). Derived, not stored.
+    struct MapUnveiledNpc {
+      Npc*        npc = nullptr;
+      bool        quest = false; // its name is in an open quest (gold ring, as for tags)
+      std::string questTopic;    // the first such quest, cp1252
+      };
+    auto mapUnveiledNpcs(const std::vector<MapNpcMarker>& tagged) -> std::vector<MapUnveiledNpc>;
+
     MapChests&       mapChests() { return chests; }
     const MapChests& mapChests() const { return chests; }
 
@@ -151,6 +162,18 @@ class GameSession final {
       std::vector<std::string> topic; // per tag index, empty = no open quest names the NPC
       };
 
+    // unveiled NPCs (L15-T5, D-029): the candidates of the last scan, refreshed when the key changes or after a second
+    struct UnveiledCache {
+      const World*             world = nullptr;
+      std::string              worldName;
+      uint32_t                 npcCount = 0;
+      uint64_t                 openedRev = 0, questRev = 0;
+      bool                     valid = false;
+      std::chrono::steady_clock::time_point at;
+      std::vector<Npc*>        npcs;
+      std::vector<std::string> topic; // per npc, empty = no open quest names it
+      };
+
     struct HeroStorage {
       void                 save(Npc& npc);
       void                 putToWorld(World &owner, std::string_view wayPoint) const;
@@ -165,6 +188,9 @@ class GameSession final {
     auto         implChangeWorld(std::unique_ptr<GameSession> &&game, std::string_view world, std::string_view wayPoint) -> std::unique_ptr<GameSession>;
     auto         findStorage(std::string_view name) -> const WorldStateStorage&;
     void         updateQuestNpcs(const std::vector<MapNpcMarker>& markers);
+    auto         npcNameCounts() const -> std::unordered_map<std::string_view, size_t>;
+    static std::string questTopicOf(const QuestLog& log, std::string_view name,
+                                    const std::unordered_map<std::string_view, size_t>& names);
     void         applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave);
     void         flushMapShared(bool force);
 
@@ -189,6 +215,7 @@ class GameSession final {
     MapHints                         hints;
     HintRuntime                      hintRun;
     QuestNpcCache                  questNpcs;
+    UnveiledCache                  unveiled;
     MapStorage::Playthrough          mapPlaythrough;
     std::vector<MapSidecar::Section> mapSidecarKeep;
     uint64_t                         mapPinsRev = 0, mapWaypointRev = 0;

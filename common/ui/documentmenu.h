@@ -222,12 +222,13 @@ class DocumentMenu : public Tempest::Widget {
 
     // map NPC tags (T16, D-021): tagged NPCs of the pin world at their live position, with the pin condition
     struct NpcMarker {
-      std::string_view instance; // MapNpcs::Tag::instance
+      std::string      instance; // MapNpcs::Tag::instance; "@<address>" for an unveiled NPC (L15-T5): the hover key
       std::string_view name;     // Npc::displayName()
       MapNpcs::Kind    kind = MapNpcs::Kind::Friendly;
       float            x = 0, z = 0;
       bool             quest = false; // named in an open quest (T17, D-023): gold ring
       std::string      questTopic;
+      bool             unveiled = false; // not met: shown because an opened map item covers its area (L15-T5, D-029)
       };
     bool  hasNpcs() const;
     auto  npcMarkers() const -> std::vector<NpcMarker>;

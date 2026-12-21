@@ -1654,6 +1654,10 @@ auto DebugInterface::buildData() -> std::string {
       shown += m.shown ? 1 : 0;
       quest += m.quest ? 1 : 0;
       }
+    const auto unveiled      = g.gameSession()->mapUnveiledNpcs(markers);
+    size_t     unveiledQuest = 0;
+    for(auto& m : unveiled)
+      unveiledQuest += m.quest ? 1 : 0;
     w.StartObject();
     key(w, "count");
     w.Uint64(markers.size());
@@ -1661,6 +1665,40 @@ auto DebugInterface::buildData() -> std::string {
     w.Uint64(shown);
     key(w, "quest");
     w.Uint64(quest);
+    key(w, "tagged");
+    w.Uint64(shown);
+    key(w, "unveiled");
+    w.Uint64(unveiled.size());
+    key(w, "unveiledQuest");
+    w.Uint64(unveiledQuest);
+    key(w, "unveiledNpcs");
+    w.StartArray();
+    for(auto& m : unveiled) {
+      const auto pos = m.npc->position();
+      w.StartObject();
+      key(w, "instance");
+      if(auto sym = world->script().findSymbol(m.npc->instanceSymbol()))
+        str(w, sym->name());
+      else
+        w.Null();
+      key(w, "name");
+      str(w, m.npc->displayName());
+      key(w, "x");
+      w.Int(int(std::lround(pos.x)));
+      key(w, "z");
+      w.Int(int(std::lround(pos.z)));
+      key(w, "quest");
+      w.Bool(m.quest);
+      key(w, "questTopic");
+      if(m.quest)
+        str(w, m.questTopic);
+      else
+        w.Null();
+      key(w, "unveiled");
+      w.Bool(true);
+      w.EndObject();
+      }
+    w.EndArray();
     key(w, "tags");
     w.StartArray();
     for(auto& m : markers) {
