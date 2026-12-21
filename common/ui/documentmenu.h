@@ -101,6 +101,8 @@ class DocumentMenu : public Tempest::Widget {
     // (H3): never switches to a sub-map and never looks at discovery state. False if no map is open, the zone is
     // unknown or the target lies outside the page.
     bool focusOn(const FocusTarget& target, bool highlight);
+    // text of the hint marker under the pointer (L15-H3), empty if none
+    std::string hoveredHint() const;
     // selected area: zone id (empty for a rectangle or none), true while any area is selected
     std::string_view selectedZoneId() const;
     bool             hasSelection() const { return !selection.empty(); }
@@ -240,6 +242,14 @@ class DocumentMenu : public Tempest::Widget {
     void  drawNpcs(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void  drawNpcIcon(Tempest::Painter& p, float cx, float cy, float r, MapNpcs::Kind kind, bool highlight) const;
 
+    // hint markers (L15-H3): from GameSession::mapHintMarkers(), drawn above the fog. While the map opens for a
+    // pending hint the view is fitted to its targets once; until the player changes the view Esc closes the map.
+    void  focusPendingHint();
+    void  drawHintMarkers(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+    float hintRadius() const;
+    int   hintAt(const Tempest::Point& pos) const; // index into GameSession::mapHintMarkers(), -1 if none
+    bool  isHintView() const;
+
     // chests (T18): touched chests of the pin world that are still locked or hold items, state read live
     bool hasChests() const;
     void syncChests();
@@ -322,5 +332,7 @@ class DocumentMenu : public Tempest::Widget {
     int hoverPlace     = -1;
 
     std::string hoverNpc; // instance name of the NPC marker under the pointer (T16), empty if none
+
+    std::optional<MapView> hintView; // the view the pending hint's focus set (L15-H3)
   };
 

@@ -4,6 +4,7 @@
 
 #include "hinttests.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,8 @@
 #include <string_view>
 
 #include "game/hinttable.h"
+#include "game/maphintmarkers.h"
+#include "game/mapzones.h"
 #include "game/maphints.h"
 
 namespace fs = std::filesystem;
@@ -363,6 +366,94 @@ static void testReviewFixes() {
   }
   }
 
+// marker rules of L15-H3 (common/game/maphintmarkers.h)
+static void testMarkerParse() {
+  using namespace MapHintMarkers;
+  auto is = [](std::string_view key, Kind kind, std::string_view name, std::string_view extra) {
+    Target t;
+    return parse(key, t) && t.kind == kind && t.name == name && t.extra == extra;
+    };
+  CHECK(is("zone:test_harbour", Kind::Zone, "test_harbour", ""));
+  CHECK(is("place:test_farm/old_well", Kind::Place, "test_farm", "old_well"));
+  CHECK(is("npc:TST_100_ALPHA", Kind::Npc, "TST_100_ALPHA", ""));
+  CHECK(is("monster:TST_WOLF@TST_WP_07", Kind::Monster, "TST_WOLF", "TST_WP_07"));
+  CHECK(is("item:TST_ITEM_KEY", Kind::Item, "TST_ITEM_KEY", ""));
+  CHECK(is("wp:TST_OW_01", Kind::Waypoint, "", "TST_OW_01"));
+  Target t;
+  for(std::string_view bad : {"", "zone", "zone:", "npc:", "wp:", "place:test_farm", "place:/well", "place:test_farm/",
+                              "monster:TST_WOLF", "monster:@TST_WP_07", "monster:TST_WOLF@", "door:x", ":x"})
+    CHECK(!parse(bad, t));
+  CHECK(std::string(kindId(Kind::Waypoint)) == "wp" && std::string(kindId(Kind::Monster)) == "monster");
+  }
+
+static void testMarkerSlug() {
+  using MapHintMarkers::slug;
+  CHECK(slug("Old Well") == "old_well");
+  CHECK(slug("Zorbo's Mill (upper)") == "zorbos_mill_upper");
+  CHECK(slug("  -- ") == "");
+  CHECK(slug("Gate 2") == "gate_2");
+  // every notable place of the shipped zone table has its own key inside its zone
+  for(auto& zone : MapZones::all()) {
+    std::vector<std::string> keys;
+    for(auto& place : zone.places) {
+      auto key = slug(place.nameEn);
+      if(key.empty())
+        key = slug(place.nameDe);
+      CHECK(!key.empty() && std::find(keys.begin(), keys.end(), key) == keys.end());
+      keys.push_back(key);
+      }
+    }
+  }
+
+static void testMarkerTargets() {
+  using MapHintMarkers::targetsFor;
+  using List = std::vector<std::string>;
+  HintTable t;
+  CHECK(t.parse(header() + Rows, Sha).ok);
+  const auto* alpha = t.find("DIA_TEST_ALPHA_01");
+  const auto* log   = t.find("LOG_E40C292C");
+  CHECK(alpha != nullptr && log != nullptr);
+  if(alpha == nullptr || log == nullptr)
+    return;
+  // table off or id unknown: the one stored target, only in the record's world
+  CHECK((targetsFor(nullptr, "newworld.zen", "newworld.zen", "zone:a", false) == List{"zone:a"}));
+  CHECK(targetsFor(nullptr, "oldworld.zen", "newworld.zen", "zone:a", false).empty());
+  CHECK(targetsFor(nullptr, "oldworld.zen", "newworld.zen", "zone:a", true).empty());
+  // table loaded: all targets of the record's world
+  CHECK((targetsFor(alpha, "newworld.zen", "newworld.zen", "npc:TST_100_ALPHA", false) ==
+         List{"npc:TST_100_ALPHA", "zone:test_harbour"}));
+  CHECK(targetsFor(alpha, "oldworld.zen", "newworld.zen", "wp:TST_OW_01", false).empty());
+  CHECK(targetsFor(alpha, "oldworld.zen", "newworld.zen", "wp:TST_OW_01", true).empty());
+  // any-world rows: in the record's world; elsewhere only while the hint is pending
+  CHECK((targetsFor(log, "newworld.zen", "newworld.zen", "item:TST_ITEM_KEY", false) == List{"item:TST_ITEM_KEY"}));
+  CHECK(targetsFor(log, "oldworld.zen", "newworld.zen", "item:TST_ITEM_KEY", false).empty());
+  CHECK((targetsFor(log, "oldworld.zen", "newworld.zen", "item:TST_ITEM_KEY", true) == List{"item:TST_ITEM_KEY"}));
+  }
+
+static void testMarkerGeometry() {
+  MapHintMarkers::Bounds b;
+  b.pad(100);
+  CHECK(b.empty);
+  b.add(10, -20);
+  CHECK(!b.empty && b.x0 == 10 && b.x1 == 10 && b.z0 == -20 && b.z1 == -20);
+  b.pad(100);
+  CHECK(b.x0 == -40 && b.x1 == 60 && b.z0 == -70 && b.z1 == 30);
+  b.add(500, -300);
+  CHECK(b.x0 == -40 && b.x1 == 500 && b.z0 == -300 && b.z1 == 30);
+
+  struct M {
+    int   kind     = 0;
+    float x        = 0;
+    float z        = 0;
+    bool  resolved = true;
+    bool  pending  = false;
+    };
+  std::vector<M> list = {{0, 1, 1, true, false}, {0, 1.2f, 1, true, true}, {1, 1, 1, true, false},
+                         {0, 9, 9, true, false}, {0, 0, 0, false, false}, {0, 0, 0, false, false}};
+  MapHintMarkers::dedupe(list);
+  CHECK(list.size() == 5 && list[0].pending && !list[1].pending);
+  }
+
 int runHintTests() {
   failures = 0;
   testLogIds();
@@ -371,5 +462,9 @@ int runHintTests() {
   testChecksumAndFiles();
   testUnlock();
   testReviewFixes();
+  testMarkerParse();
+  testMarkerSlug();
+  testMarkerTargets();
+  testMarkerGeometry();
   return failures;
   }

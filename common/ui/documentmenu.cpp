@@ -69,6 +69,8 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   hoverPlace     = -1;
   chestValid     = false; // the chests may have changed since the map was last open
   hoverNpc.clear();
+  hintView.reset();
+  focusPendingHint();
   update();
   }
 
@@ -150,8 +152,9 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
       resetView();
       return;
       }
-    // Esc steps back before it closes: sub-map -> world map, zoom or selection -> whole map (L15-T4)
-    if(e.key == Event::K_ESCAPE && backStep())
+    // Esc steps back before it closes: sub-map -> world map, zoom or selection -> whole map (L15-T4). The focus of a
+    // pending hint is no step of the player's: Esc closes then, so the dialog goes on (L15-H3)
+    if(e.key == Event::K_ESCAPE && !isHintView() && backStep())
       return;
     if(ch == U'+' || ch == U'=') {
       zoomBy(MapView::Step, centre);
@@ -571,6 +574,7 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     drawZones(p, viewR, pg.rect);
     drawChests(p, viewR, pg.rect);
     drawNpcs(p, viewR, pg.rect);
+    drawHintMarkers(p, viewR, pg.rect);
     drawPins(p, viewR, pg.rect);
     drawWaypoint(p, viewR, pg.rect);
     drawPlayer(p, viewR, pg.rect);
@@ -1277,6 +1281,9 @@ void DocumentMenu::drawTooltip(Painter& p) {
     text      = pinTypeName(pin.type);
     if(!pin.label.empty())
       text += ": " + MapPins::labelToCp1252(pin.label);
+    }
+  else if(auto hint = hoveredHint(); !hint.empty()) {
+    text = std::move(hint);
     }
   else if(!hoverNpc.empty()) {
     // a tagged NPC (T16): its name, and what it offers
@@ -2153,6 +2160,154 @@ void DocumentMenu::drawNpcs(Painter& p, const MapView::RectF& viewR, const Rect&
     if(m.quest)
       drawQuestGlow(p, c.x, c.y, r);
     drawNpcIcon(p, c.x, c.y, r, m.kind, m.instance == hoverNpc);
+    }
+  p.popState();
+  }
+
+// --- hint markers (L15-H3) ---
+
+// a zone marker sits this many marker radii above the zone's label point, so it does not cover the name
+static constexpr float ZoneMarkerLift = 2.4f;
+
+bool DocumentMenu::isHintView() const {
+  return hintView && !parent && view.zoom == hintView->zoom && view.cu == hintView->cu && view.cv == hintView->cv;
+  }
+
+void DocumentMenu::focusPendingHint() {
+  auto game = Gothic::inst().gameSession();
+  if(!isMap() || pinWorld.empty() || game == nullptr)
+    return;
+  const auto* pending = game->hintRuntime().pending();
+  if(pending == nullptr || !pending->mapOpened)
+    return;
+
+  MapHintMarkers::Bounds bounds;
+  const MapZones::Zone*  zone    = nullptr;
+  size_t                 targets = 0;
+  for(auto& m : game->mapHintMarkers()) {
+    if(!m.pending || !m.resolved)
+      continue;
+    ++targets;
+    bounds.add(m.x, m.z);
+    if(auto z = m.zone.empty() ? nullptr : MapZones::find(pinWorld, m.zone); z != nullptr) {
+      zone = z;
+      for(auto& pt : z->outline)
+        bounds.add(pt.x, pt.z);
+      }
+    }
+  if(bounds.empty)
+    return; // nothing to show: the whole map, as without markers
+
+  if(targets == 1 && zone != nullptr) {
+    if(!focusOn(FocusTarget::ofZone(zone->id), true))
+      return;
+    }
+  else {
+    // several targets are fitted together, the zone among them stays highlighted
+    static constexpr float MinFocus = 8000.f; // world units around a single point
+    bounds.pad(MinFocus);
+    if(!focusOn(FocusTarget::ofRect(bounds.x0, bounds.z0, bounds.x1 - bounds.x0, bounds.z1 - bounds.z0), false))
+      return;
+    if(zone != nullptr) {
+      selection.assign(zone->outline.begin(), zone->outline.end());
+      selectedZone = int(zone - MapZones::all().data());
+      }
+    }
+  hintView = view;
+  }
+
+float DocumentMenu::hintRadius() const {
+  return pinRadius() * 1.2f;
+  }
+
+int DocumentMenu::hintAt(const Point& pos) const {
+  auto game = Gothic::inst().gameSession();
+  if(!isMap() || pinWorld.empty() || game == nullptr)
+    return -1;
+  const float hit   = hintRadius() + 4.f * Gothic::interfaceScale(this);
+  float       best  = hit * hit;
+  int         ret   = -1;
+  auto&       list  = game->mapHintMarkers();
+  auto        pgs   = pageLayout();
+  const auto  viewR = viewRect(pgs);
+  for(auto& pg : pgs)
+    for(size_t i = 0; i < list.size(); ++i) {
+      PointF c;
+      if(!list[i].resolved || !zoneScreenPos(viewR, pg.rect, MapZones::Point{list[i].x, list[i].z}, c))
+        continue;
+      if(list[i].kind == MapHintMarkers::Kind::Zone)
+        c.y -= hintRadius() * ZoneMarkerLift;
+      const float dx = c.x - float(pos.x), dy = c.y - float(pos.y);
+      if(dx * dx + dy * dy <= best) {
+        best = dx * dx + dy * dy;
+        ret  = int(i);
+        }
+      }
+  return ret;
+  }
+
+std::string DocumentMenu::hoveredHint() const {
+  // pins, the waypoint, the picker and popups come first: a hint marker never takes their pointer
+  if(popupOpen() || dragging || hoverPin >= 0 || hoverWaypoint || pickerCellAt(mousePos) >= 0)
+    return {};
+  const int i = hintAt(mousePos);
+  if(i < 0)
+    return {};
+  const auto& m = Gothic::inst().gameSession()->mapHintMarkers()[size_t(i)];
+  return m.name.empty() ? std::string("Hint") : "Hint: " + m.name;
+  }
+
+void DocumentMenu::drawHintMarkers(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  auto game = Gothic::inst().gameSession();
+  if(!isMap() || pinWorld.empty() || game == nullptr)
+    return;
+  auto& list = game->mapHintMarkers();
+  if(list.empty())
+    return;
+  const auto* pending = game->hintRuntime().pending();
+  const bool  live    = pending != nullptr && pending->mapOpened;
+
+  const float  r = hintRadius();
+  const float  o = std::max(1.5f, r * 0.22f);
+  const Color  magenta(0.86f, 0.12f, 0.62f, 1.f); // no other marker uses it
+  const Color  dark(0.08f, 0.06f, 0.04f, 1.f);
+  const double phase = double(Application::tickCount() % 1200) / 1200.0;
+  p.pushState();
+  p.setScissor(pageClip(view, viewR, page));
+  for(auto& m : list) {
+    PointF c;
+    if(!m.resolved || !zoneScreenPos(viewR, page, MapZones::Point{m.x, m.z}, c))
+      continue;
+    if(m.kind == MapHintMarkers::Kind::Zone)
+      c.y -= r * ZoneMarkerLift;
+    // a thin ring marks a hint; the pending one pulses
+    if(live && m.pending) {
+      const float grow = float(phase);
+      strokeCircle(p, c.x, c.y, r * (1.8f + 1.6f * grow), o * 1.4f, Color(0.86f, 0.12f, 0.62f, 1.f - grow));
+      update();
+      }
+    fillCircle(p, c.x, c.y, r * 1.55f + o, Color(1.f, 0.97f, 0.9f, 0.7f));
+    strokeCircle(p, c.x, c.y, r * 1.55f + o, o, magenta);
+
+    switch(m.kind) {
+      case MapHintMarkers::Kind::Npc:
+        drawNpcIcon(p, c.x, c.y, r, MapNpcs::Kind::Friendly, false);
+        break;
+      case MapHintMarkers::Kind::Monster:
+        drawNpcIcon(p, c.x, c.y, r, MapNpcs::Kind::Enemy, false);
+        break;
+      case MapHintMarkers::Kind::Item:
+        drawPinIcon(p, c.x, c.y, r * 0.85f, MapPins::Type::Loot, false);
+        break;
+      case MapHintMarkers::Kind::Zone:
+      case MapHintMarkers::Kind::Place:
+      case MapHintMarkers::Kind::Waypoint:
+        // a small pin head on the spot
+        fillCircle(p, c.x, c.y, r * 0.65f + o, dark);
+        fillCircle(p, c.x, c.y, r * 0.65f, magenta);
+        fillCircle(p, c.x, c.y, r * 0.22f, Color(1.f, 1.f, 1.f, 1.f));
+        break;
+      }
     }
   p.popState();
   }

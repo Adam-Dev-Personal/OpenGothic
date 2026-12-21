@@ -373,3 +373,16 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - Unveiling is computed, not stored: `MapUnveil` (pure, unit-tested) takes the opened items of the current world (`MapOpenedItems`, written by `Inventory::use()`, D-028) and the rectangle of each (`MapItemRects`: whole world, or the city rectangle), and `GameSession::mapUnveiledNpcs()` marks every living, human, non-monster, non-hostile NPC of the current world inside it (other than the hero and NPCs that already have a tag marker). Hostility is the live `Npc::isEnemy(hero)`, so an NPC that turns hostile or dies disappears and one that turns friendly appears. The scan is cached by world, NPC count, opened-items revision and quest-log revision, refreshed after one second; positions are live. Unveiled NPCs use the friendly marker and, if a running mission names them under the unique-name rule of D-023, the gold ring (the "only met NPCs" limit of D-023 is relaxed for them). The debug interface reports them in `data.mapNpcs` (`unveiled`, `unveiledNpcs[]`).
 
 **Consequences** - [map.md](map.md#unveiled-npcs-l15-t5), [features/map.md](../features/map.md). **Nothing is persisted**: no new save entry or sidecar section, `Serialize::Version` stays 55, a load never writes, 1.0.5 reads new saves as before. Only the current world is handled (NPCs of other worlds are not loaded). Every NPC is a separate marker, so a crowded area shows many.
+
+## D-030 Hint map markers are derived from the hint store
+
+- Date: 2026-12-21
+- Status: accepted; builds on D-024, D-027, D-028
+- Decided by: owner (the map zooms to the hint's target and marks it, the marker stays: D111 #10, #11) and dev-lead L15 (no new persistence, one stored target is enough, marker above the fog, fallbacks; implemented in L15-H3)
+
+**Context** - D-027 opens the map for a new hint but marks nothing. The per-save hint store keeps one target per hint id; the table has the full list.
+
+**Decision** - Markers are computed from the store (and, when loaded, the table) each time the map is open, for the records of the current world; nothing new is saved and the store format does not change. Positions are resolved at run time ([hints.md](hints.md#map-markers)): zone label point, place position, live NPC, monster waypoint, item lying in the world, waypoint; a target without a position draws nothing and the hint's other targets stand in. A pending hint also focuses the view once, on open, through `focusOn()`; Esc closes the map while that view is unchanged. Markers have their own magenta ring (pulsing only for the pending hint), lie above the fog without revealing it and below pins.
+
+**Consequences** - [hints.md](hints.md#map-markers), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers), [debug-interface.md](debug-interface.md). Old saves and 1.0.5 are unaffected. Limits: without the table only the stored first target shows; an NPC or item not in the world has no own marker; the marker shows the current state, not the state at unlock time; other worlds show only there. The debug manifest is now two string arrays joined at run time, because MSVC limits one concatenated literal to 64 KiB.
+
