@@ -395,6 +395,17 @@ static void testActions() {
   CHECK(ac("map_click", R"({"u":1.2,"v":-0.1,"button":"none"})") && act.button == 0);
   CHECK(!ac("map_click", R"({"u":3,"v":0})") && !ac("map_click", R"({"u":0.5})"));
   CHECK(!ac("map_click", R"({"u":0.5,"v":0.5,"button":"middle"})"));
+  CHECK(ac("map_click", R"({"cell":"pin"})") && act.text == "pin" && act.button == 1);
+  CHECK(!ac("map_click", R"({"cell":"pin","u":0.5})") && !ac("map_click", R"({"cell":"pin","button":"right"})"));
+  CHECK(!ac("map_click", R"({"cell":""})") && !ac("map_click", R"({"cell":5})"));
+  CHECK(ac("map_waypoint", R"({"op":"set","x":10.5,"z":-20})") && act.text == "set" && act.hasPos && act.x == 10.5f &&
+        act.z == -20.f);
+  CHECK(ac("map_waypoint", R"({"op":"set"})") && !act.hasPos);
+  CHECK(ac("map_waypoint", R"({"op":"clear"})") && act.text == "clear");
+  CHECK(!ac("map_waypoint", "{}") && !ac("map_waypoint", R"({"op":"move"})") &&
+        !ac("map_waypoint", R"({"op":"set","x":1})"));
+  CHECK(!ac("map_waypoint", R"({"op":"clear","x":1,"z":2})") && !ac("map_waypoint", R"({"op":"set","x":1e9,"z":0})"));
+  CHECK(!ac("map_waypoint", R"({"op":"set","y":1})"));
   CHECK(ac("map_zoom", R"({"level":2.5})") && act.level == 2.5f && act.u == 0.5f && act.v == 0.5f);
   CHECK(ac("map_zoom", R"({"level":4,"centerU":0.25,"centerV":1})") && act.level == 4.f && act.u == 0.25f &&
         act.v == 1.f);
@@ -487,17 +498,17 @@ static void testManifest() {
     CHECK(states.count(j.GetString()) == 1);
 
   const auto states2 = DebugProtocol::actionStates(json);
-  CHECK(states2.size() == 18);
+  CHECK(states2.size() == 19);
   for(auto& [id, in] : states2)
     if(id == "close_inventory")
       CHECK(in.size() == 1 && in[0] == "inventory");
 
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 18);
+  CHECK(actions.size() == 19);
   std::set<std::string> actionSet(actions.begin(), actions.end());
   for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
-                 "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
-                 "add_map_pin", "remove_map_pin", "map_click", "map_zoom"})
+              "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
+              "add_map_pin", "remove_map_pin", "map_click", "map_zoom", "map_waypoint"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -623,9 +634,18 @@ static void testReleaseReview() {
       }
     }
   static const char* expected[] = {"menu/main",        "menu/status",      "world/start-xardas", "world/khorinis-market",
-                              "inventory/player", "map/fog-start",     "map/fog-explored",   "map/pins",
-                              "map/pin-picker",   "map/zoomed",        "map/real-map-pins",  "document/letter",
-                              "dialog/xardas-choices"};
+                              "inventory/player",
+                              "map/fog-start",
+                              "map/fog-explored",
+                              "map/pins",
+                              "map/pin-picker",
+                              "map/zoomed",
+                              "map/real-map-pins",
+                              "document/letter",
+                              "dialog/xardas-choices",
+                              "map/context-menu",
+                              "map/delete-confirm",
+                              "map/waypoint"};
   for(auto id : expected)
     CHECK(scenarios.count(id) == 1);
   CHECK(clips >= 1);

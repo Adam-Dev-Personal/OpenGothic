@@ -25,6 +25,13 @@ class MapWaypoint final {
     auto     get() const -> const std::optional<Waypoint>& { return wp; }
     uint64_t revision() const { return rev; }
 
+    // Reached radius (D111 #7): about 15 m, 1 m = 100 world units (MapFog::CellSize 1000 = 10 m).
+    static constexpr float ReachedRadius = 1500.f;
+
+    // true if a waypoint of `world` exists and the hero (hx, hz) is within `radius` of it, x/z only (inclusive).
+    // A waypoint of another world is never reached. `world` is compared as MapPins::key.
+    bool isReached(std::string_view world, float hx, float hz, float radius = ReachedRadius) const;
+
     // u8 present, then str world, f32 x, f32 z, str label
     template<class Stream>
     void save(Stream& fout) const {

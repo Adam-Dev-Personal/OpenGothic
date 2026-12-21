@@ -107,13 +107,15 @@ Details on this page may change while the feature is built; the page is updated 
 | Input | Effect | Phase |
 | --- | --- | --- |
 | M | open the map of the current world; press again to close it | 1 |
-| Esc, Tab (inventory key) | close the map | 1 |
-| Right click | close the map (on a pin: delete the pin; with the icon bar open: close the bar) | 1, 2 |
+| Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar) | 1, L15-T3 |
+| Right click | open the context menu: **Pin** or **Waypoint** on an empty spot, **Remove pin** on a pin, **Remove waypoint** on the waypoint. It never closes the map | L15-T3 |
 | Mouse wheel | zoom in / out around the pointer (whole map up to 4x) | T14 |
 | +, - | zoom in / out around the middle of the map | T14 |
 | Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
 | Home, double click on an empty spot | show the whole map again | T14 |
-| Left click on an empty spot | set a pin and open the icon bar next to it (on release of the button) | 2 |
+| Left click on an empty spot | nothing (a later phase zooms in here); a second click within 0.4 s resets the zoom | L15-T3 |
+| Menu item **Pin** | set a pin there and open the icon bar next to it | L15-T3 |
+| Menu item **Waypoint** | set the one waypoint there (a teal flag); an older waypoint is replaced | L15-T3 |
 | Left click on a pin | select the pin and open the icon bar (change icon, label, delete) | 2 |
 | Left click on an icon in the bar | set the pin's icon and close the bar | 2 |
 | Left click outside the bar | close the bar (keeps a typed label); no new pin | 2 |
@@ -121,9 +123,10 @@ Details on this page may change while the feature is built; the page is updated 
 | Pointing at a discovered zone | outline the zone, darken the rest of the map slightly | T15 |
 | Pointing at a place dot | tooltip with the place's name | T15 |
 | Pointing at a person's marker | tooltip with the name, and trader / teacher | T16 |
-| Delete or Backspace | delete the selected pin, or the pin under the pointer | 2 |
+| Delete or Backspace | ask to delete the selected pin, or the pin under the pointer | 2, L15-T3 |
+| Delete in the question **Delete pin?** | delete the pin; **Cancel** or Esc keeps it. Every way to delete a pin asks first | L15-T3 |
 | Typing, Return (icon bar open) | write the pin's label; Return keeps it | 2 |
-| Esc | while typing a label: discard the change; with the icon bar open: close the bar; otherwise close the map | 1, 2 |
+| Esc | while typing a label: discard the change; otherwise closes, one at a time: the delete question, the context menu, the icon bar, the map | 1, 2, L15-T3 |
 
 M is the default of *Map* in *Settings -> Controls* (`keyShowMap`); a different binding works the same way. The map opens when you release the key. It does not open during a dialog or while a menu or the inventory is open. Alt/Option cannot be used for the map ([mouse cursor](mouse-cursor.md#controls)).
 
@@ -148,7 +151,7 @@ None yet.
 - Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
 - Holding Backspace does not repeat; press it once per character.
 - The zoom is not saved: each map opens showing the whole map.
-- The double click that resets the zoom removes the pin its first click placed. To set two pins close together, click a little more slowly.
+- There is one waypoint. It disappears by itself when the hero comes within about 15 m of it, also while the map is closed. It is saved with the playthrough.
 - Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
 - Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly; neighbouring zones may overlap a little along their borders. Some areas belong to no zone. Zones end at the edge of the parchment. Zone and place names are German.
 - Saves with discovered zones can still be loaded by OpenGothic builds without this feature; those builds ignore the zones, and saving there drops them.

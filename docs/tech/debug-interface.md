@@ -178,6 +178,7 @@ Fields that need a game session are `null` outside one and while loading. Only t
 | `mapPins` | object / null | own map pins of the current world ([map.md](map.md#own-map-pins-t2c)); `null` while no world is loaded |
 | `mapPins.count` | int | pins in the current world (at most 200) |
 | `mapPins.pins[]` | `{index, type, label, x, z}` | in list order; `index` is what `remove_map_pin` takes, `type` one of `merchant`, `teacher`, `loot`, `quest`, `danger`, `note`, `x` / `z` world units rounded to int |
+| `mapWaypoint` | object / null | the waypoint of the current world: `{world, x, z, label, distance}` (`distance` in world units from the hero); `null` when there is none (L15-T3) |
 | `mapZones` | object / null | discovered map zones of the current world ([map.md](map.md#zones-t15)); `null` while no world is loaded |
 | `mapZones.count`, `mapZones.total` | int | discovered zones, zones of the current world in the zone table |
 | `mapZones.discovered[]` | string | zone ids in the order they were discovered (e.g. `city_harbour`) |
@@ -247,8 +248,9 @@ Loads answer when loading is done and the game reached `in_world`; intro videos 
 | `dialog_choose` | `index` | `dialog` | moves the selection with the Down key and confirms with Return, like the player; `{index, title}`; only while `data.dialog.choices` is not empty |
 | `add_map_pin` | `x`, `z` (numbers, world units as `data.player.position`), `type` (`merchant`, `teacher`, `loot`, `quest`, `danger`, `note`), `label` (optional, valid UTF-8, cut to 24 characters) | `in_world`, `document` | adds an own pin to the current world (T2c); `{count, pin: {index, type, label, x, z}}`; refused when the world has 200 pins |
 | `remove_map_pin` | `index` or `all: true` | `in_world`, `document` | removes the pin at `data.mapPins.pins[index]`; later pins move down; `{count, pin}` with the removed pin. `all: true` removes every pin of the current world: `{count, removed}`. Pins are shared by the saves of a playthrough and written to `playthrough_<id>.ogmap` at once ([map.md](map.md#storage-l15-t2)) |
-| `map_click` | `u`, `v` (fractions of the first page, 0..1 on the page, -1..2 accepted), `button` (`left` default, `right`, `none` = move only) | `document` | a pointer event on the open map through the same code as the mouse (`DocumentMenu::pointerAt()`): left places or selects a pin and opens the picker, or picks a picker cell; right deletes a pin, closes the picker or closes the document; none hovers (tooltip). Only on maps with pins (`showPlayer` and world bounds). `{count, open, hover, selected, picker, editing, zone, cells: [{id, u, v}]}`; `zone` is the id of the discovered zone under the pointer (T15) or null; `cells` are the picker cells (the six types, `label`, `delete`) in page fractions, so a second `map_click` can pick one. Zoomed in (T14), `u` and `v` are fractions of the visible map area (the first page at zoom 1). Typing a label needs the keyboard and is not covered |
+| `map_click` | `u`, `v` (fractions of the first page, 0..1 on the page, -1..2 accepted) or `cell` (a cell id from the last result; not with `u`/`v`, left button only), `button` (`left` default, `right`, `none` = move only) | `document` | a pointer event on the open map through the same code as the mouse (`DocumentMenu::pointerAt()`): left selects a pin or picks a picker, menu or dialog cell (an empty left click does nothing, L15-T3); right opens the context menu (`Pin` / `Waypoint` on an empty spot, `Remove pin`, `Remove waypoint`) or closes the picker, and never closes the map; none hovers (tooltip). `cell` resolves in priority: delete dialog, menu, picker. Only on maps with pins (`showPlayer` and world bounds). `{count, open, hover, selected, picker, editing, zone, cells: [{id, u, v}], menu: {open, kind, cells}, confirm: {open, cells}}`; `kind` is `empty`, `pin` or `waypoint`; menu cells `pin`, `waypoint`, `remove`; dialog cells `delete`, `cancel`; `zone` is the id of the discovered zone under the pointer (T15) or null; picker `cells` are the six types, `label`, `delete`. Zoomed in (T14), `u` and `v` are fractions of the visible map area. Typing a label needs the keyboard and is not covered |
 | `map_zoom` | `level` (1-4), `centerU`, `centerV` (0..1, default 0.5: the map point shown in the middle) | `document` | zooms the open map document (map view or map item) as the mouse wheel does (T14, [map.md](map.md#zoom-and-pan-t14)); the centre is clamped so the map fills the view; `{zoom, centerU, centerV}` after clamping. The zoom resets when a document opens |
+| `map_waypoint` | `op` (`set`, `clear`), `x`, `z` (world units, both or neither; `set` without them uses the hero position; not with `clear`) | `in_world`, `document` | sets or clears the one map waypoint (L15-T3); `{waypoint: {world, x, z, label, distance}}` or `{waypoint: null}`. The waypoint is removed by itself within 15 m of the hero ([map.md](map.md#context-menu-and-waypoint-l15-t3)) |
 
 `disabledActions` follows the same checks: an action is listed when the current state is not in its `availableIn`, while loading, or when its own precondition fails (no hero, dead hero for `quick_save`, choices shown or not for the dialog actions, no game session for the pin actions, no map with pins open for `map_click`, no map open for `map_zoom`).
 
@@ -269,7 +271,7 @@ The manifest ships four flows (product `opengothic`); run them with `run_flow`, 
 | `smoke` | dev save → screenshot → `open_inventory` (state `inventory`, mode `player`) → screenshot → `close_inventory` |
 | `teleport-screenshot` | dev save → `teleport_waypoint NW_XARDAS_TOWER_IN1_26` (nearest waypoint matches) → screenshot |
 | `save-load-roundtrip` | dev save → gold 1234 → `quick_save` → gold 0 → `load_save q` → gold is 1234 again |
-| `release-review` | dev save → one review scenario per player-visible feature (below) → new game; about 20 s, 69 steps |
+| `release-review` | dev save → one review scenario per player-visible feature (below) → new game; about 20 s |
 
 `save-load-roundtrip` overwrites the quick save (`save_slot_0.sav`) in the dev run directory and, since L15-T2, writes its map files there (`save_slot_0.ogmap`, `playthrough_<id>.ogmap`). Pins set by a flow are kept in the playthrough file of the dev run directory: `release-review` clears the pins of the current world (`remove_map_pin {all: true}`) before and after its pin scenarios.
 
@@ -287,7 +289,10 @@ Captures the scenarios a release candidate is reviewed with in the hub's Review 
 | `world/khorinis-market` | clip, 5 s at 6 fps | market stall (`NW_CITY_MERCHANT_PATH_36`) at noon; about 5.9 fps reached (145 ms per frame) |
 | `map/fog-explored` | screenshot | fog after 1 s stops at Lobart's farm, the tavern, the lake by Onar's farm and the market |
 | `map/pins` | screenshot | four pins with umlaut labels (`add_map_pin`), tooltip of the market pin (`map_click` hover) |
-| `map/pin-picker` | screenshot | left click on an empty spot (`map_click`): new pin and icon picker |
+| `map/context-menu` | screenshot | right click on an empty spot: the `Pin` / `Waypoint` menu |
+| `map/pin-picker` | screenshot | menu item `Pin` (`map_click {cell: "pin"}`): new pin and icon picker |
+| `map/delete-confirm` | screenshot | picker `delete`: the `Delete pin?` dialog |
+| `map/waypoint` | screenshot | menu item `Waypoint`: the waypoint flag |
 | `map/zoomed` | screenshot | the map view at 3x around the market and Lobart's farm (`map_zoom`), with the five pins (T14) |
 | `document/letter` | screenshot | the pass `ItWr_Passierschein` (`open_document`) |
 | `map/real-map-pins` | screenshot | `ItWr_Map_NewWorld` (whole map, no fog) with the five pins, tooltip of the quest pin |

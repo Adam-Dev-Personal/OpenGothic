@@ -62,7 +62,8 @@ class DebugProtocol final {
     // Validated arguments of an action command. Fields used depend on the action, see parseAction().
     struct Action {
       std::string id;
-      std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item
+      std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item,
+                              // map_click: cell id, map_waypoint: set / clear
       int         count  = 1; // give_item
       int         hour   = 0; // set_time
       int         minute = 0;
@@ -78,6 +79,7 @@ class DebugProtocol final {
       int         button = 1; // map_click: 0 none (move only), 1 left, 2 right
       float       level  = 1; // map_zoom: zoom level, 1 = whole map
       bool        intro  = false; // new_game: play the intro video instead of skipping it
+      bool        hasPos = false; // map_waypoint set: x / z given (else the hero's position); text = set / clear
       bool        all    = false; // remove_map_pin: every pin of the current world instead of `index`
       };
 
