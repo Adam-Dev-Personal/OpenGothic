@@ -378,26 +378,29 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
   drawTooltip(p);
   }
 
+static void drawHeroArrow(Painter& p, float cx, float cy, float dx, float dy, float size);
+
 void DocumentMenu::drawPlayer(Painter& p, const MapView::RectF& viewR, const Rect& page) {
   auto pl = Gothic::inst().player();
-  if(!document.showPlayer || cursor == nullptr || pl == nullptr)
+  if(!document.showPlayer || pl == nullptr || document.wbounds.w == 0 || document.wbounds.h == 0)
     return;
 
   auto  pos = pl->position();
   float wx  = (pos.x - float(document.wbounds.x)) / float(document.wbounds.w);
   float wy  = (pos.z - float(document.wbounds.y)) / float(document.wbounds.h);
 
-  p.setBrush(*cursor);
   float sx = 0, sy = 0;
   view.toScreen(viewR, float(page.x) + wx * float(page.w), float(page.y) + wy * float(page.h), sx, sy);
-  const int cx = int(sx);
-  const int cy = int(sy);
 
-  p.pushState();
-  p.translate(cx, cy);
-  p.rotate(-pl->rotation() - 90);
-  p.drawRect(-cursor->w() / 2, -cursor->h() / 2, cursor->w(), cursor->h());
-  p.popState();
+  // facing as a step on the page: the same world to page mapping as the position, so the arrow follows the
+  // map's orientation (G2 maps have a negative wbounds.h). Zoom scales both axes alike.
+  const float rot = pl->rotationRad();
+  const float dx  = std::cos(rot) * float(page.w) / float(document.wbounds.w);
+  const float dy  = std::sin(rot) * float(page.h) / float(document.wbounds.h);
+
+  // constant on screen at zoom 1, grows mildly (fourth root of the zoom, x1.4 at the largest zoom)
+  const float size = 12.f * Gothic::interfaceScale(this) * std::pow(std::max(view.zoom, MapView::MinZoom), 0.25f);
+  drawHeroArrow(p, sx, sy, dx, dy, size);
   }
 
 void DocumentMenu::loadFogMask() {
@@ -1109,6 +1112,40 @@ static void drawSegment(Painter& p, const PointF& a, const PointF& b, float widt
   // same winding as fillCircle(): the painter drops triangles of the other winding
   const PointF q[4] = {a - n, b - n, b + n, a + n};
   fillPolygon(p, q, 4, cl);
+  }
+
+// the hero: a gold arrowhead (tip, two wings, notch) with a dark outline on a pale halo, so it reads on light
+// parchment and on dark fog. (dx, dy) is the facing on the screen; size is the half-width of the wings.
+static void drawHeroArrow(Painter& p, float cx, float cy, float dx, float dy, float size) {
+  const float len = std::sqrt(dx * dx + dy * dy);
+  if(len <= 0.f)
+    return;
+  const float  fx = dx / len, fy = dy / len; // forward
+  const float  rx = -fy, ry = fx;            // right-hand side of forward
+
+  auto at = [&](float f, float r) { return PointF(cx + fx * f * size + rx * r * size, cy + fy * f * size + ry * r * size); };
+  const PointF tip   = at(1.9f, 0.f);
+  const PointF left  = at(-1.2f, -1.f);
+  const PointF notch = at(-0.5f, 0.f);
+  const PointF right = at(-1.2f, 1.f);
+  const PointF outline[4] = {tip, right, notch, left};
+
+  // soft halo
+  fillCircle(p, cx, cy, size * 2.3f, Color(1.f, 1.f, 0.9f, 0.35f));
+  fillCircle(p, cx, cy, size * 1.7f, Color(1.f, 1.f, 0.9f, 0.35f));
+
+  // outline: edges as segments with round joints, then the fill on top
+  const Color dark(0.08f, 0.04f, 0.02f, 1.f);
+  const float ow = std::max(2.5f, size * 0.28f);
+  for(size_t i = 0; i < 4; ++i) {
+    drawSegment(p, outline[i], outline[(i + 1) % 4], ow, dark);
+    fillCircle(p, outline[i].x, outline[i].y, ow * 0.5f, dark);
+    }
+  // two triangles (tip, right, notch) and (tip, notch, left); both clockwise on the screen like fillCircle()
+  const Color fill(1.f, 0.85f, 0.15f, 1.f);
+  fillPolygon(p, outline, 3, fill);
+  const PointF other[3] = {tip, notch, left};
+  fillPolygon(p, other, 3, fill);
   }
 
 // a capsule around a text rectangle, grown by pad; one convex polygon, so overlapping parts are not drawn twice
