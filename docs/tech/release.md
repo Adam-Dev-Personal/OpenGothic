@@ -44,7 +44,9 @@ The version string needs the `game/build.h` change from T7; a build of an older 
 | Icon | colour, from `icon.ico` | grayscale | colour |
 | Debug interface | RCs: yes (for the hub review); finals: never | yes | no |
 
-Inside: `Contents/MacOS/Gothic2Notr`, `Contents/Info.plist`, `Contents/PkgInfo`, `Contents/Resources/opengothic.icns`. `Gothic2Notr` links only system libraries, so nothing else is needed. The bundle is signed ad hoc (`codesign -s -`) and **not notarized**; notarization needs a paid Apple developer account (the owner's decision, open). The architecture is arm64 (Apple Silicon) only.
+Inside: `Contents/MacOS/Gothic2Notr`, `Contents/Info.plist`, `Contents/PkgInfo`, `Contents/Resources/opengothic.icns`, and `Contents/Resources/hints.tsv` when a hint table exists. `Gothic2Notr` links only system libraries, so nothing else is needed. The bundle is signed ad hoc (`codesign -s -`) and **not notarized**; notarization needs a paid Apple developer account (the owner's decision, open). The architecture is arm64 (Apple Silicon) only.
+
+**Hint table:** `make-release.sh` copies the locally generated `$OG_DEV_DIR/generated/hints.tsv` (default `~/Dev/OpenGothic-dev/generated/hints.tsv`) into `Contents/Resources/hints.tsv`. The table is built from the game data on the owner's machine with [`tools/dev/gen-hints.py`](../../tools/dev/gen-hints.py) and is never in the repo ([hints.md](hints.md), [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat)). Missing: the plan prints a warning and the release has no dialog hints. The script refuses a file whose line 1 is not `# opengothic-hints v<n> gothic_dat_sha256=<64 hex>`, whose line 2 is not the column line, or that has no rows. It also compares the checksum in line 1 with the SHA-256 of the dev `GOTHIC.DAT` (`$OG_DEV_DIR/gamedata`, found the way `gen-hints.py dat-sha` finds it) and refuses on a mismatch or when that file cannot be read, since the game would turn hints off; `--hints-any-dat` bundles the table anyway. Regenerate the table before a release when `GOTHIC.DAT` changed.
 
 ## Build a release: `make-release.sh`
 
@@ -64,6 +66,7 @@ tools/release/make-release.sh -v 1.0.0                      # final from the new
 | `--no-rc` | finals only: build without a matching RC, from `-c` or `origin/master` (no review summary) |
 | `--ignore-review` | finals only: build even if the hub reports open or rejected items of the RC |
 | `--no-smoke` | finals only: skip the smoke start |
+| `--hints-any-dat` | bundle `generated/hints.tsv` even if its checksum is not the dev `GOTHIC.DAT`'s ([the release bundle](#the-release-bundle)) |
 | `-n` | dry run: checks, review summary and plan, nothing written |
 
 | Environment | |
@@ -79,7 +82,7 @@ What it does:
 5. Checks that the clone is clean (`git status --porcelain --ignore-submodules=none` empty, submodules at their pinned commits) before and after the build.
 6. Configures and builds `Gothic2Notr` with `CMAKE_BUILD_TYPE=Release`, `OPENGOTHIC_DEBUG_INTERFACE=ON` for RCs and `OFF` for finals (a final with ON is refused) and `-DOPENGOTHIC_FORK_VERSION="<version>+<short commit>"` (via `CMAKE_CXX_FLAGS`), checks `CMakeCache.txt`. For RCs CMake warns that the debug interface is ON in a Release build; that is expected and the script says so.
 7. Verifies the binary: `nm -C | grep -i debuginterface` finds symbols for RCs and none for finals; it links only `/System` and `/usr/lib` libraries.
-8. Writes the bundle, signs it, checks `codesign --verify --deep --strict`. RCs get "release candidate with debug interface, not for players" in `CFBundleGetInfoString`.
+8. Writes the bundle (with `hints.tsv` if present, see [the release bundle](#the-release-bundle)), signs it, checks `codesign --verify --deep --strict`. RCs get "release candidate with debug interface, not for players" in `CFBundleGetInfoString`.
 9. Finals: smoke start. `tools/dev/run-dev.sh -window` with `OG_DEV_DIR=<scratch>/smoke` (a symlink to `$OG_DEV_DIR/gamedata` and an empty `run/`: no saves, no `Gothic.ini`) and `OG_BIN` = the bundle's binary. It waits up to 30 s for stdout to show `DmPerformance: Playing segment`: the main menu's music, started once the menu scripts (MENU.DAT) are loaded and the main menu exists (about 1 s on an M4 Max). Then it checks that the first line is `OpenGothic fork <version>+<short commit>` and that no `debug-interface` line appears, and stops the game by its pid. On failure it removes `<releases>/<version>` and keeps the scratch dir with `smoke/stdout.log`. The window shows for about a second.
 10. Zips it with `ditto -c -k --keepParent`, writes the `.sha256`, unzips the zip again and checks the copy's signature and contents.
 11. Writes `RELEASE_NOTES.md` from [`tools/release/RELEASE_NOTES.template.md`](../../tools/release/RELEASE_NOTES.template.md): the feature list (linking `docs/features/` at the built commit), install hint, `git log` since the last `fork-v*` tag before the commit (or since the fork base `3b571ef8`), and the checksum. RC notes start with "Release candidate with debug interface - not for players".

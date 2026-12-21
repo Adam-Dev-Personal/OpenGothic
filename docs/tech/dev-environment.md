@@ -21,6 +21,7 @@ Never write to `/Applications/OpenGothic.app` or `~/Library/Application Support/
   gamedata/            game data (Data/, _work/, system/, ...) without save games and Gothic.ini
   run/                 working dir: dev save games, Gothic.ini, log.txt
   OpenGothic Dev.app   optional: dev build as app bundle (tools/dev/make-dev-app.sh)
+  generated/           optional: files generated from the game data, never committed (hint table: hints.md)
 ```
 
 `gamedata/` is an APFS clone (`cp -c`): it shares disk blocks with the stable data until one side changes, so it costs almost no space. Changes in one copy never affect the other.

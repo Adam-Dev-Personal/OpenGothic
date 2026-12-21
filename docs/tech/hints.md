@@ -1,0 +1,176 @@
+# Dialog hints: hint table and generator
+
+A **hint** is a dialog line (or a quest log entry) that tells the hero where something is: a zone or place, a person, a group of monsters, an item or a waypoint. When the engine plays such a line it can show "Hint unlocked" and the map with the target marked. The engine side (reading the table, the notification, the map marker) is L15-H2/H3 and not described here yet; this page covers the **hint table** and the offline tool that builds it. Decision: [D-025](decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat).
+
+| Part | Status |
+| --- | --- |
+| H1: generator `tools/dev/gen-hints.py`, table format, release bundling | done (this page) |
+| H2/H3: runtime (load the table, "Hint unlocked", map marker) | planned |
+
+## Copyright rule
+
+The table is generated from the game's own scripts and texts, which belong to the publisher (D111 #10). Therefore:
+
+- **Nothing generated is committed.** No dialog text, no extracted game data, no hint table in the repo, in PRs or in screenshots. The repo holds only the generator, these docs and tests with made-up fixtures.
+- The pipeline runs on the owner's machine against the local game data and writes to `~/Dev/OpenGothic-dev/generated/` (outside the repo).
+- The final `hints.tsv` holds **ids only** (output-unit names, script symbol names, zone ids, waypoint names, a hash for log entries), never text. `make-release.sh` copies it into the release bundle at build time.
+
+## Pipeline
+
+```
+GOTHIC.DAT + Ou.lsc + world dumps + mapzonedata.cpp
+        │  extract
+        ▼
+hint-candidates.json ──ai-batch──► ai/batch-NNN.jsonl, keys.tsv, PROMPT.md, README.txt
+        │                                 │  AI classification (dev-lead, not the script)
+        │                                 ▼
+        │                          ai/answers-NNN.jsonl
+        └────────────── merge ◄───────────┘
+                          ▼
+                 hints-review.json ──review-sheet──► hints-review.html (owner reviews,
+                          │                           exports hints-decisions.json)
+                          └──────── build-table ◄──── hints-decisions.json
+                                        ▼
+                                    hints.tsv  ──make-release.sh──► OpenGothic.app/Contents/Resources/hints.tsv
+```
+
+All files except `hints.tsv` contain game text and are local only. `hints-review.html` is a local file opened from disk, never published.
+
+### Generating the table
+
+```sh
+G=~/Dev/OpenGothic-dev/generated
+python3 -I tools/dev/gen-hints.py extract --gamedata ~/Dev/OpenGothic-dev/gamedata --out $G
+python3 -I tools/dev/gen-hints.py ai-batch --in $G/hint-candidates.json --out $G/ai --size 40
+# dev-lead: run the classifier over $G/ai (README.txt holds the prompt to hand to the agent)
+python3 -I tools/dev/gen-hints.py merge --candidates $G/hint-candidates.json --ai $G/ai --out $G/hints-review.json
+python3 -I tools/dev/gen-hints.py review-sheet --in $G/hints-review.json --out $G/hints-review.html
+# owner: open hints-review.html, decide, "Export hints-decisions.json"
+python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
+```
+
+Python 3 standard library only; `-I` keeps the game-data directory out of the import path. `extract` takes about 5 s.
+
+Every output is written to `<file>.tmp` and then renamed over the target, so an interrupted run never leaves half a file. Every subcommand refuses to start when an output path (after resolving links) is one of its inputs, e.g. `merge --out` = `--candidates`, or `ai-batch --in` pointing at a batch file it would delete. `dat-sha --gamedata <dir>` prints the SHA-256 of the `GOTHIC.DAT` that `extract` would read (used by `make-release.sh`).
+
+**Inputs of `extract`:**
+
+- `--gamedata`: the game dir. `GOTHIC.DAT` and `Ou.lsc` come from `_work/Data/Scripts/_compiled/` and `_work/Data/Scripts/content/CUTSCENE/` (case-insensitive), else from the `Data/*.vdf` archives; `--gothic-dat` and `--ou` name the files directly. `Ou.bin` (binary output units) is not supported.
+- `--dumps` (default `<out>/dumps`): `NEWWORLD.tsv`, `OLDWORLD.tsv`, `ADDONWORLD.tsv` from [`tools/dev/map-zones/dump-world.cpp`](../../tools/dev/map-zones/dump-world.cpp), the same dumps [`gen-map-zones.py`](../../tools/dev/gen-map-zones.py) uses (way net, freepoints, placed items). Without them waypoints, NPC homes, monster spawns and item places have no world or zone.
+- `--zones` (default this repo's [`common/game/mapzonedata.cpp`](../../common/game/mapzonedata.cpp)): zone ids, names, outlines and notable places ([map.md](map.md#zones-t15)).
+
+### What `extract` reads from the scripts
+
+`GOTHIC.DAT` is parsed directly (symbol table and bytecode). The tool walks every function and records:
+
+- `AI_Output(self, other, "<OU>")` and `AI_Output(other, self, ...)`: NPC lines and hero lines, by output unit; the info they belong to (`C_INFO` instances whose `information` function or one of its `Info_AddChoice` branches holds the call), its NPC and `description`.
+- `B_LogEntry` / `Log_AddEntry` with a literal topic and text: quest log entries.
+- `TA_*(self, h, m, h, m, "<WP>")` in daily routines: the NPC's home waypoint (the routine waypoint used most often, else the waypoint the NPC is inserted at); `Wld_InsertNpc(<INST>, "<WP>")` (monster spawns) and `Wld_InsertItem`, with the world taken from the startup or init function name or the waypoint.
+- `C_NPC` names and guilds (humans vs monsters), `C_ITEM` names.
+
+It then matches each NPC line and log entry against the vocabulary of the lookup tables (zone and place names in English and German plus a few aliases, NPC names, monster names with plurals, unique item names) and looks for place cues ("near", "behind", "you'll find", "where", "hinter", "bei", ...). A line becomes a **candidate** if it mentions a known target together with a cue, or answers a "where" question of the hero. Each target gets a confidence (strong cue 0.8, answer to a "where" question 0.7, weak cue 0.6, none 0.4; lowered for NPC and item mentions, single-word zone names, targets in another world than the speaker's and ambiguous names); targets at or above 0.6 are proposed without an AI answer.
+
+### `hint-candidates.json`
+
+`{schema: 1, kind: "hint-candidates", gothic_dat_sha256, sources, stats, candidates: [...], lookup: {...}}`
+
+Each candidate: `id`, `source` (`dialog` or `log`), `tier` (`A` place cue and mention, `where` answer to a where-question, `B` weaker, `log`), `speaker` (NPC instance), `info` (C_INFO symbol), `context` (`info` or `choice`), `text`, `question` (the hero's preceding line, or the info's description or choice text), `topic` (log entries), `info_logs`, `targets: [{key, world, confidence, why}]`.
+
+`lookup`: `zones` (world, id, names, places), `npcs` (instance → name, guild, home `{world, wp, x, z, zone}`), `monsters`, `spawns` (`monster:<INST>@<WP>` → world, zone, position), `items` (instance → name, placements), `waypoints` (per world: name → x, z, zone).
+
+### AI batches
+
+`ai-batch` writes `batch-001.jsonl` ... (up to `--size` candidates each; old batch files are removed first), `keys.tsv` (every valid target key: `key`, `world`, readable label), `PROMPT.md` (the classifier instructions) and `README.txt` (a one-paragraph prompt to hand to the agent that runs the pass, with the batch range). Each batch line holds the id, source, speaker and home zone, topic, info title, question, text, linked log entries and the candidate keys with labels.
+
+The answers go to `answers-NNN.jsonl` in the same directory, one JSON object per candidate:
+
+```json
+{"id": "<candidate id>", "hint": true, "targets": ["zone:<id>", "npc:<INSTANCE>"], "note": "<short reason, own words>"}
+```
+
+The exact prompt is the `AI_PROMPT` and `LEAD_PROMPT` text in `gen-hints.py` (written to `PROMPT.md` and `README.txt`). Its core rules: one line per candidate, ids copied exactly, targets **only** from the candidate's keys or `keys.tsv`, `[]` when not a hint, a note of at most 12 words, never quote game text.
+
+### `merge` and `hints-review.json`
+
+`merge` reads every `answers*.jsonl` / `answers*.json` in `--ai` (a missing or empty dir is fine: then only the auto-matches count). Unreadable lines and unknown keys are dropped and counted. Per candidate:
+
+- AI says hint with valid targets → proposal `accept` with those targets;
+- AI says no hint → `reject`;
+- no AI answer → `review` with the auto targets of confidence ≥ 0.6, or `none` if there are none.
+
+`{schema: 1, kind: "hints-review", gothic_dat_sha256, rows: [...], keys: [[key, world, label], ...]}`; each row has `id`, `source`, `tier`, `speaker`, `speaker_name`, `home_world`, `title`, `question`, `text`, `topic`, `auto`, `ai`, `origin` (`ai` or `auto`), `proposal` and `proposed: [{key, world}]`.
+
+### Review sheet
+
+`review-sheet` writes one self-contained HTML file (data embedded, no network, no external files). One row per proposed hint (all rows with the "all" filter): the line, the hero's question, the speaker, the proposed targets as readable chips. Filters: world, source, state (undecided, all, accepted, rejected), text search. Per row: accept, reject, undo, remove a target (chip ×), add a target (search over all keys).
+
+Keyboard: `j`/`k` or arrow keys move, `a` accept, `Enter` accept and go to the next row, `r` reject, `u` undo, `e` add a target (`Enter` in the target search picks the highlighted hit, `Escape` leaves it), `Backspace` remove the last target, `/` text search.
+
+Only the decision values `accept`, `reject` and empty (undecided) are taken from `localStorage` or an imported file, with `<key> <world>` targets; anything else is dropped. Decisions are kept in the browser's `localStorage` (key `og-hints-decisions:<GOTHIC.DAT sha256>`) and exported with **Export hints-decisions.json** as a download; **Import** loads such a file back (asking first if it is for another `GOTHIC.DAT`).
+
+```json
+{"schema": 1, "kind": "hints-decisions", "gothic_dat_sha256": "<64 hex>",
+ "decisions": {"<hint id>": {"decision": "accept", "targets": [{"key": "zone:<id>", "world": "newworld.zen"}]}}}
+```
+
+A decision without `targets` takes the row's proposed targets; bare key strings are accepted too (world: the speaker's if the key exists there, else the first).
+
+### `build-table`
+
+Writes `hints.tsv` from the accepted decisions only. It refuses when the decisions' `gothic_dat_sha256` differs from the review's (`--force` overrides) and skips, with a message, targets that are not valid keys of the given world, worlds other than the three game worlds and `*`, sources other than `[a-z_]+`, ids other than `[A-Z0-9_]+` and accepted hints left without a target. Keys, ids and sources are matched in full and ASCII only (a trailing newline or a non-ASCII letter fails), and the table text is checked again before it is written.
+
+## Keys
+
+| Thing | Format | Example |
+| --- | --- | --- |
+| Hint id, dialog | the line's output-unit name, upper case | `DIA_<NPC>_<TOPIC>_07_01` |
+| Hint id, log entry | `LOG_` + FNV-1a 32 of the entry text, 8 upper-case hex digits | `LOG_1A2B3C4D` |
+| Zone | `zone:<zone id>` | `zone:<id from mapzonedata.cpp>` |
+| Notable place | `place:<zone id>/<place key>` | place key = lower-case ASCII slug of the place's English name |
+| NPC (met or not) | `npc:<INSTANCE>` | script instance name, upper case |
+| Monster group | `monster:<INSTANCE>@<WAYPOINT>` | the `Wld_InsertNpc` instance and waypoint |
+| Item | `item:<INSTANCE>` | |
+| Waypoint or freepoint | `wp:<WAYPOINT>` | |
+| World | `newworld.zen`, `oldworld.zen`, `addonworld.zen`; `*` | `*` = no fixed world (NPC without a home, item that is only carried); the runtime looks the target up in the current world |
+
+**Log hint id:** FNV-1a 32 (offset basis `0x811C9DC5`, prime `0x01000193`) over the entry text exactly as the script passes it to `B_LogEntry` / `Log_AddEntry`, encoded as cp1252 bytes. Log entries have no symbol of their own; the text is a string literal in `GOTHIC.DAT`, so the hash is stable for one `GOTHIC.DAT` and the runtime computes it from the same string.
+
+Zone ids are not unique across worlds (`pass`, `swamp`): a key is always read together with its world.
+
+## Table format (`hints.tsv`, schema 1)
+
+ASCII text, LF line ends, tab-separated:
+
+```
+# opengothic-hints v1 gothic_dat_sha256=<64 lower-case hex>
+hint_id	source	world	targets
+DIA_<NPC>_<TOPIC>_07_01	dialog	newworld.zen	place:<zone>/<place>	npc:<INSTANCE>
+DIA_<NPC>_<TOPIC>_07_01	dialog	oldworld.zen	zone:<zone>
+LOG_1A2B3C4D	log	newworld.zen	zone:<zone>
+```
+
+- Line 1: magic `# opengothic-hints`, schema `v1`, the SHA-256 of the `GOTHIC.DAT` the table was generated from.
+- Line 2: column header (fixed text).
+- Then one row per (hint, world): `hint_id`, `source` (`dialog` or `log`), `world` of the targets, and one or more target keys from column 4 on, in the reviewed order, no duplicates. A hint with targets in two worlds has two rows. Rows are sorted by hint id, then world.
+- Readers skip lines starting with `#` after line 1 and ignore unknown sources. A different schema number means "not readable": feature off.
+
+## Runtime contract (for H2/H3)
+
+**Where the engine finds the table** (first match wins):
+
+1. Dev: the environment variable `OG_HINTS` (absolute path). `tools/dev/run-dev.sh` is to set it to `$OG_DEV_DIR/generated/hints.tsv` when unset (H2 adds that; `run-dev.sh` is unchanged by H1).
+2. Release: `<app bundle>/Contents/Resources/hints.tsv`, i.e. `../Resources/hints.tsv` relative to the executable, bundled by [`make-release.sh`](../../tools/release/make-release.sh) ([release.md](release.md#the-release-bundle)).
+
+**Binding to the game data:** the engine computes the SHA-256 of the `GOTHIC.DAT` it loaded and compares it with the header. Table missing, unreadable, other schema or a different checksum → the hint feature is off for the session and the engine writes **one** log line saying why (path and reason, e.g. `hints: off, GOTHIC.DAT checksum differs from hints.tsv`). Nothing else changes; no error dialog.
+
+**Unlocking:** when an output unit listed as a `dialog` hint is played, or a log entry whose `LOG_` id is listed is added, the hint unlocks. The player gets one notification per **target key** (a key already unlocked by an earlier hint does not notify again). Targets in another world than the current one are allowed; the marker shows on that world's map. Monster, NPC and item targets resolve their position at runtime (live NPC, spawn waypoint, item placement) where possible.
+
+## Tests
+
+Synthetic fixtures only (a tiny made-up script compiled into the DAT layout in the test, a made-up Ou.lsc, zone source and world dump, a minimal VDF):
+
+```sh
+python3 -I -B -m unittest discover -s tools/dev/tests
+```
+
+They cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers, review-sheet escaping and the table round trip with the checksum guard.
