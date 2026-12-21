@@ -1,5 +1,6 @@
 #include "mapstorage.h"
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES // miniz would #define crc32, which clashes with MapSidecar::crc32
 #include <miniz.h>
 
 #include <algorithm>

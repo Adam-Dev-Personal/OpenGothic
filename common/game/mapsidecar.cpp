@@ -1,5 +1,6 @@
 #include "mapsidecar.h"
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES // miniz would #define crc32, which clashes with MapSidecar::crc32
 #include <miniz.h>
 
 static const char magic[8] = {'O', 'G', 'M', 'A', 'P', 0, 0, 0};

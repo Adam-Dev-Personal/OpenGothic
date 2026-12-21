@@ -5,6 +5,7 @@
 
 #include "mapstoragetests.h"
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES // miniz would #define crc32, which clashes with MapSidecar::crc32
 #include <miniz.h>
 
 #include <cmath>
@@ -175,7 +176,7 @@ static bool writeSave(const fs::path& path, const SaveSpec& s) {
     return false;
   bool ok = true;
   for(auto& [n, d] : entries)
-    ok = ok && mz_zip_writer_add_mem(&zip, n.c_str(), d.data(), d.size(), MZ_DEFAULT_COMPRESSION);
+    ok = ok && mz_zip_writer_add_mem(&zip, n.c_str(), d.data(), d.size(), mz_uint(MZ_DEFAULT_LEVEL));
   void*  buf  = nullptr;
   size_t size = 0;
   ok          = ok && mz_zip_writer_finalize_heap_archive(&zip, &buf, &size);
