@@ -766,12 +766,12 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     const auto button = act.button == 0   ? Tempest::Event::ButtonNone
                         : act.button == 2 ? Tempest::Event::ButtonRight
                                           : Tempest::Event::ButtonLeft;
-    float u = act.u, v = act.v;
+    float      u = act.u, v = act.v;
     if(!act.text.empty()) {
       // a cell of the topmost popup: the confirmation, then the context menu, then the icon picker
-      const auto cur = ui.document.pinUiState();
+      const auto cur   = ui.document.pinUiState();
       const std::vector<std::pair<std::string, Tempest::PointF>>* lists[] = {&cur.confirmCells, &cur.menuCells, &cur.cells};
-      bool found = false;
+      bool       found = false;
       for(auto* l : lists) {
         if(found || (l == &cur.menuCells && cur.confirm) || (l == &cur.cells && (cur.confirm || cur.menu)))
           continue;
@@ -783,7 +783,8 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
             }
         }
       if(!found)
-        return fail(what + "no cell \"" + act.text + "\" is open; right click on the map first (see the cells of the last result)");
+        return fail(what + "no cell \"" + act.text +
+                         "\" is open; right click on the map first (see the cells of the last result)");
       }
     ui.document.pointerAt(u, v, button);
     const auto st   = ui.document.pinUiState();

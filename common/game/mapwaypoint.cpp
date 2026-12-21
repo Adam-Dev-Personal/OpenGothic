@@ -27,5 +27,5 @@ bool MapWaypoint::isReached(std::string_view world, float hx, float hz, float ra
     return false;
   const double dx = double(hx) - double(wp->x);
   const double dz = double(hz) - double(wp->z);
-  return dx*dx + dz*dz <= double(radius)*double(radius);
+  return dx * dx + dz * dz <= double(radius) * double(radius);
   }

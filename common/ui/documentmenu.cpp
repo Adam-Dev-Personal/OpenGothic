@@ -850,11 +850,11 @@ void DocumentMenu::pinHover(const Point& pos) {
   mousePos = pos;
   if(popupOpen()) {
     // a popup is on top: only its own entries are hovered
-    menuHover     = menuOpen ? menuItemAt(pos) : -1;
-    confirmHover  = confirmOpen ? confirmCellAt(pos) : -1;
-    pickerHover   = -1;
-    hoverPin      = -1;
-    hoverWaypoint = false;
+    menuHover      = menuOpen ? menuItemAt(pos) : -1;
+    confirmHover   = confirmOpen ? confirmCellAt(pos) : -1;
+    pickerHover    = -1;
+    hoverPin       = -1;
+    hoverWaypoint  = false;
     hoverZone      = -1;
     hoverPlaceZone = -1;
     hoverPlace     = -1;
@@ -864,7 +864,7 @@ void DocumentMenu::pinHover(const Point& pos) {
     }
   const int cell = pickerCellAt(pos);
   const int pin  = cell >= 0 ? -1 : pinAt(pos);
-  const bool wp  = cell < 0 && pin < 0 && waypointAt(pos);
+  const bool wp   = cell < 0 && pin < 0 && waypointAt(pos);
   if(cell != pickerHover || pin != hoverPin || wp != hoverWaypoint)
     update();
   pickerHover   = cell;
@@ -906,11 +906,12 @@ auto DocumentMenu::pinUiState() const -> PinUiState {
   st.picker   = pickerOpen;
   st.editing  = editingLabel;
   {
-    auto        pgs0 = pageLayout();
+    auto pgs0 = pageLayout();
     auto        frac = [&](float cx, float cy) {
       const auto& page = pgs0[0].rect;
-      return PointF((cx - float(page.x)) / float(std::max(page.w, 1)), (cy - float(page.y)) / float(std::max(page.h, 1)));
-      };
+      return PointF((cx - float(page.x)) / float(std::max(page.w, 1)),
+                    (cy - float(page.y)) / float(std::max(page.h, 1)));
+    };
     Rect mp;
     int  row = 0;
     if(!pgs0.empty() && menuLayout(mp, row)) {
@@ -928,7 +929,7 @@ auto DocumentMenu::pinUiState() const -> PinUiState {
       st.confirmCells.emplace_back("delete", frac(float(cd.x + cd.w / 2), float(cd.y + cd.h / 2)));
       st.confirmCells.emplace_back("cancel", frac(float(cc.x + cc.w / 2), float(cc.y + cc.h / 2)));
       }
-  }
+    }
   Rect panel;
   int  cell = 0;
   auto pgs  = pageLayout();
@@ -1147,7 +1148,8 @@ auto DocumentMenu::menuItems() const -> std::vector<MenuItem> {
   switch(menuKind) {
     case MenuKind::Pin:      return {{"remove", "Remove pin"}};
     case MenuKind::Waypoint: return {{"remove", "Remove waypoint"}};
-    case MenuKind::Empty:    break;
+  case MenuKind::Empty:
+    break;
     }
   return {{"pin", "Pin"}, {"waypoint", "Waypoint"}};
   }
@@ -1260,8 +1262,8 @@ void DocumentMenu::chooseMenuItem(int item) {
   const std::string id   = items[size_t(item)].id;
   const MenuKind    kind = menuKind;
   const int         pin  = menuPin;
-  menuOpen = false;
-  menuPin  = -1;
+  menuOpen               = false;
+  menuPin                = -1;
   if(id == "pin") {
     placePin(menuWx, menuWz, menuPage);
     }
@@ -1359,10 +1361,10 @@ bool DocumentMenu::waypointScreenPos(const MapView::RectF& viewR, const Rect& pa
 static constexpr float WaypointScale = 1.6f;
 
 bool DocumentMenu::waypointAt(const Point& pos) const {
-  auto       pgs   = pageLayout();
-  const auto viewR = viewRect(pgs);
-  const float r    = pinRadius() * WaypointScale;
-  const float hit  = r * 2.2f + 4.f * Gothic::interfaceScale(this);
+  auto        pgs   = pageLayout();
+  const auto  viewR = viewRect(pgs);
+  const float r     = pinRadius() * WaypointScale;
+  const float hit   = r * 2.2f + 4.f * Gothic::interfaceScale(this);
   for(auto& pg : pgs) {
     PointF c;
     if(!waypointScreenPos(viewR, pg.rect, c))
@@ -1393,14 +1395,14 @@ void DocumentMenu::drawWaypoint(Painter& p, const MapView::RectF& viewR, const R
   // a flag on a pole standing on a small diamond, a teal that no pin type uses
   const float top = c.y - r * 3.f;
   const PointF baseOut[4] = {PointF(c.x, c.y - r * 0.6f - o), PointF(c.x + r * 0.8f + o, c.y), PointF(c.x, c.y + r * 0.6f + o),
-                             PointF(c.x - r * 0.8f - o, c.y)};
+                         PointF(c.x - r * 0.8f - o, c.y)};
   const PointF base[4]    = {PointF(c.x, c.y - r * 0.6f), PointF(c.x + r * 0.8f, c.y), PointF(c.x, c.y + r * 0.6f),
-                             PointF(c.x - r * 0.8f, c.y)};
+                      PointF(c.x - r * 0.8f, c.y)};
   fillPolygon(p, baseOut, 4, dark);
   fillPolygon(p, base, 4, teal);
   fillBox(p, c.x - o * 0.5f - o * 0.6f, top - o * 0.6f, c.x + o * 0.5f + o * 0.6f, c.y, dark);
   const PointF flagOut[3] = {PointF(c.x - o * 0.5f, top - o * 1.4f), PointF(c.x + r * 2.1f + o * 1.6f, top + r * 0.8f),
-                             PointF(c.x - o * 0.5f, top + r * 1.6f + o * 1.4f)};
+                         PointF(c.x - o * 0.5f, top + r * 1.6f + o * 1.4f)};
   const PointF flag[3]    = {PointF(c.x, top), PointF(c.x + r * 2.1f, top + r * 0.8f), PointF(c.x, top + r * 1.6f)};
   fillPolygon(p, flagOut, 3, dark);
   fillPolygon(p, flag, 3, teal);
@@ -1417,14 +1419,14 @@ void DocumentMenu::drawPopups(Painter& p) {
   int         row = 0;
   if(menuLayout(panel, row)) {
     fillBox(p, float(panel.x - 1), float(panel.y - 1), float(panel.x + panel.w + 1), float(panel.y + panel.h + 1),
-            Color(0.85f, 0.7f, 0.35f, 0.9f));
+                    Color(0.85f, 0.7f, 0.35f, 0.9f));
     fillBox(p, float(panel.x), float(panel.y), float(panel.x + panel.w), float(panel.y + panel.h), back);
     int i = 0;
     for(auto& it : menuItems()) {
       const int y = panel.y + i * row;
       if(i == menuHover)
         fillBox(p, float(panel.x + 1), float(y + 1), float(panel.x + panel.w - 1), float(y + row - 1),
-                Color(1.f, 1.f, 1.f, 0.22f));
+                        Color(1.f, 1.f, 1.f, 0.22f));
       fnt.drawText(p, panel.x + 2 * pad, y + pad + fnt.pixelSize(), it.text);
       ++i;
       }

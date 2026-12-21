@@ -848,29 +848,29 @@ static void testStores() {
   MapBytes cut(wb.bytes().substr(0, 5));
   CHECK(!w2.load(cut, err) && !w2.has());
 
-  // waypoint reached (D111 #7): 15 m = 1500 units, x/z only, own world only
+    // waypoint reached (D111 #7): 15 m = 1500 units, x/z only, own world only
   {
-  MapWaypoint r;
-  CHECK(!r.isReached("newworld.zen", 0.f, 0.f)); // none set
-  CHECK(r.set("NewWorld.ZEN", 1000.f, 2000.f, "x"));
-  CHECK(MapWaypoint::ReachedRadius == 1500.f);
-  CHECK(r.isReached("newworld.zen", 1000.f, 2000.f));
-  CHECK(r.isReached("NEWWORLD.ZEN", 2500.f, 2000.f));   // exactly the radius
-  CHECK(r.isReached("newworld.zen", 1000.f, 500.f));    // exactly, z
-  CHECK(r.isReached("newworld.zen", 2499.f, 2000.f));   // just inside
-  CHECK(!r.isReached("newworld.zen", 2501.f, 2000.f));  // just outside
-  CHECK(!r.isReached("newworld.zen", 2200.f, 3200.f));  // diagonal, 1612 away
-  CHECK(r.isReached("newworld.zen", 2000.f, 2900.f));   // diagonal, 1030 away
-  CHECK(!r.isReached("oldworld.zen", 1000.f, 2000.f));  // other world, never
-  CHECK(!r.isReached("", 1000.f, 2000.f));
-  CHECK(!r.isReached("newworld.zen", std::nanf(""), 0.f));
-  CHECK(r.isReached("newworld.zen", 1000.f, 2000.f, 0.f) && !r.isReached("newworld.zen", 1001.f, 2000.f, 0.f));
-  // set replaces the old one
-  CHECK(r.set("oldworld.zen", -500.f, 0.f));
-  CHECK(r.get()->world == "oldworld.zen" && !r.isReached("newworld.zen", 1000.f, 2000.f));
-  CHECK(r.isReached("oldworld.zen", -500.f, 0.f));
-  CHECK(r.clear() && !r.isReached("oldworld.zen", -500.f, 0.f));
-  }
+    MapWaypoint r;
+    CHECK(!r.isReached("newworld.zen", 0.f, 0.f)); // none set
+    CHECK(r.set("NewWorld.ZEN", 1000.f, 2000.f, "x"));
+    CHECK(MapWaypoint::ReachedRadius == 1500.f);
+    CHECK(r.isReached("newworld.zen", 1000.f, 2000.f));
+    CHECK(r.isReached("NEWWORLD.ZEN", 2500.f, 2000.f));  // exactly the radius
+    CHECK(r.isReached("newworld.zen", 1000.f, 500.f));   // exactly, z
+    CHECK(r.isReached("newworld.zen", 2499.f, 2000.f));  // just inside
+    CHECK(!r.isReached("newworld.zen", 2501.f, 2000.f)); // just outside
+    CHECK(!r.isReached("newworld.zen", 2200.f, 3200.f)); // diagonal, 1612 away
+    CHECK(r.isReached("newworld.zen", 2000.f, 2900.f));  // diagonal, 1030 away
+    CHECK(!r.isReached("oldworld.zen", 1000.f, 2000.f)); // other world, never
+    CHECK(!r.isReached("", 1000.f, 2000.f));
+    CHECK(!r.isReached("newworld.zen", std::nanf(""), 0.f));
+    CHECK(r.isReached("newworld.zen", 1000.f, 2000.f, 0.f) && !r.isReached("newworld.zen", 1001.f, 2000.f, 0.f));
+    // set replaces the old one
+    CHECK(r.set("oldworld.zen", -500.f, 0.f));
+    CHECK(r.get()->world == "oldworld.zen" && !r.isReached("newworld.zen", 1000.f, 2000.f));
+    CHECK(r.isReached("oldworld.zen", -500.f, 0.f));
+    CHECK(r.clear() && !r.isReached("oldworld.zen", -500.f, 0.f));
+    }
 
   // opened map items: upper case, monotonic set
   MapOpenedItems o;

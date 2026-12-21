@@ -64,11 +64,11 @@ class DocumentMenu : public Tempest::Widget {
       // picker cells as fractions of the first page (u, v), for map_click
       std::vector<std::pair<std::string, Tempest::PointF>> cells;
       // context menu (L15-T3): kind is empty, pin or waypoint; cells as above (ids pin, waypoint, remove)
-      bool        menu = false;
-      std::string menuKind;
+      bool                                                 menu = false;
+      std::string                                          menuKind;
       std::vector<std::pair<std::string, Tempest::PointF>> menuCells;
       // delete confirmation: cells delete and cancel
-      bool        confirm = false;
+      bool                                                 confirm = false;
       std::vector<std::pair<std::string, Tempest::PointF>> confirmCells;
       };
     // Debug interface (map_click): a pointer event at a fraction of the first page, through the same
@@ -118,7 +118,7 @@ class DocumentMenu : public Tempest::Widget {
     void        zoomBy(float factor, const Tempest::Point& at);
     void        leftClick(const Tempest::Point& pos);
     // T4: click to zoom hooks in here. A left click on empty parchment, not on a pin, picker or popup; no-op for now.
-    void        leftClickMap(const Tempest::Point& pos);
+    void leftClickMap(const Tempest::Point& pos);
 
     void drawPlayer(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawFog   (Tempest::Painter& p, const MapView::RectF& page);
@@ -248,17 +248,17 @@ class DocumentMenu : public Tempest::Widget {
     MapPins::Type             lastType     = MapPins::Type::Note;
     Tempest::Point            mousePos;
 
-    bool                      menuOpen  = false;
-    MenuKind                  menuKind  = MenuKind::Empty;
-    Tempest::Point            menuAt;               // where the menu opened (panel corner before clamping)
-    float                     menuWx = 0, menuWz = 0; // world position under the pointer when it opened
-    int                       menuPage  = 0;
-    int                       menuPin   = -1;       // MenuKind::Pin: the pin
-    int                       menuHover = -1;
-    bool                      confirmOpen  = false;
-    int                       confirmPin   = -1;
-    int                       confirmHover = -1;
-    bool                      hoverWaypoint = false;
+    bool           menuOpen = false;
+    MenuKind       menuKind = MenuKind::Empty;
+    Tempest::Point menuAt;                 // where the menu opened (panel corner before clamping)
+    float          menuWx = 0, menuWz = 0; // world position under the pointer when it opened
+    int            menuPage      = 0;
+    int            menuPin       = -1; // MenuKind::Pin: the pin
+    int            menuHover     = -1;
+    bool           confirmOpen   = false;
+    int            confirmPin    = -1;
+    int            confirmHover  = -1;
+    bool           hoverWaypoint = false;
 
     struct ChestMark {
       float x = 0, z = 0;
