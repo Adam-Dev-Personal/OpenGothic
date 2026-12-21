@@ -1,4 +1,5 @@
 #include "gamescript.h"
+#include "game/mapitemrects.h"
 
 #include <Tempest/Log>
 #include <Tempest/SoundEffect>
@@ -1264,27 +1265,8 @@ int GameScript::playerHotKeyScreenMap(Npc& pl) {
   return map;
   }
 
-// Gothic II map items per world, from their use functions (Doc_SetLevelCoords: left, top, right, bottom).
-// Most mission maps are the whole world with marks; only the city map covers a smaller region.
-// The first entry of each world is the map the map view shows.
-static const struct {
-  std::string_view world, item;
-  bool             whole;
-  int32_t          left, top, right, bottom;
-  } worldMapItems[] = {
-    {"newworld.zen",   "ItWr_Map_NewWorld",                 true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_NewWorld_Ornaments_Addon", true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_NewWorld_Dexter",          true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_Shrine_MIS",               true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_Caves_MIS",                true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_OrcElite_MIS",             true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_ShatteredGolem_MIS",           true,  0, 0, 0, 0},
-    {"newworld.zen",   "ItWr_Map_NewWorld_City",            false, -6900, 11800, 21600, -9400},
-    {"oldworld.zen",   "ItWr_Map_OldWorld",                 true,  0, 0, 0, 0},
-    {"oldworld.zen",   "ItWr_Map_OldWorld_Oremines_MIS",    true,  0, 0, 0, 0},
-    {"addonworld.zen", "ItWr_Map_AddonWorld",               true,  0, 0, 0, 0},
-    {"addonworld.zen", "ItWr_Addon_TreasureMap",            true,  0, 0, 0, 0},
-    };
+// Gothic II map items per world: MapItemRects::worldMapItems (game/mapitemrects.h)
+using MapItemRects::worldMapItems;
 
 bool GameScript::hasMapView() const {
   if(owner.version().game != 2 || owner.world() == nullptr)
@@ -1311,12 +1293,18 @@ bool GameScript::ownsWholeMap(const Npc& pl, std::vector<Tempest::Rect>* regions
   return false;
   }
 
-bool GameScript::playerWorldMap(Npc& pl) {
+std::string_view GameScript::mapItemName(size_t cls) {
+  auto sym = vm.find_symbol_by_index(uint32_t(cls));
+  if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE)
+    return {};
+  auto it = MapItemRects::find({}, sym->name());
+  return it != nullptr ? it->item : std::string_view();
+  }
+
+bool GameScript::captureMapItem(Npc& pl, std::string_view itemName, DocumentMenu::Show& out) {
   if(!hasMapView())
     return false;
-
-  auto it  = std::find_if(std::begin(worldMapItems),std::end(worldMapItems),[&](auto& m){ return m.world==owner.world()->name(); });
-  auto sym = vm.find_symbol_by_name(it->item);
+  auto sym = vm.find_symbol_by_name(itemName);
   if(sym == nullptr || sym->type() != zenkit::DaedalusDataType::INSTANCE)
     return false;
 
@@ -1341,7 +1329,19 @@ bool GameScript::playerWorldMap(Npc& pl) {
   doc->fog     = !ownsWholeMap(pl, &doc->fogRegions);
   if(!doc->fog)
     doc->fogRegions.clear();
-  Gothic::inst().onShowDocument(*doc);
+  out = std::move(*doc);
+  return true;
+  }
+
+bool GameScript::playerWorldMap(Npc& pl) {
+  if(!hasMapView())
+    return false;
+
+  auto it = std::find_if(std::begin(worldMapItems),std::end(worldMapItems),[&](auto& m){ return m.world==owner.world()->name(); });
+  DocumentMenu::Show doc;
+  if(!captureMapItem(pl, it->item, doc))
+    return false;
+  Gothic::inst().onShowDocument(doc);
   return true;
   }
 

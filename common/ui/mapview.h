@@ -87,6 +87,24 @@ struct MapView {
     clamp();
     }
 
+  // Zooms so that the layout rectangle `target` fills the view with a relative margin (0.15 = 15 % room around it)
+  // and centres it (L15-T4): zoom = min(view.w / target.w, view.h / target.h) / (1 + margin), clamped to
+  // MinZoom..MaxZoom (a target as large as the map shows the whole map, a tiny one stops at MaxZoom); near a map
+  // edge clamp() moves the centre so that the map still fills the view. Unchanged, and false, for an empty view,
+  // an empty target or a non-finite value.
+  bool fitRect(const RectF& view, const RectF& target, float margin = 0.f) {
+    if(!(view.w > 0) || !(view.h > 0) || !(target.w > 0) || !(target.h > 0) || !std::isfinite(view.x) ||
+       !std::isfinite(view.y) || !std::isfinite(view.w) || !std::isfinite(view.h) || !std::isfinite(target.x) ||
+       !std::isfinite(target.y) || !std::isfinite(target.w) || !std::isfinite(target.h) || !std::isfinite(margin))
+      return false;
+    const float m = std::max(margin, 0.f);
+    zoom          = std::min(view.w / target.w, view.h / target.h) / (1.f + m);
+    cu            = (target.x + target.w * 0.5f - view.x) / view.w;
+    cv            = (target.y + target.h * 0.5f - view.y) / view.h;
+    clamp();
+    return true;
+    }
+
   // Moves the map with the pointer by (dx, dy) screen pixels.
   void panBy(const RectF& view, float dx, float dy) {
     if(view.w <= 0 || view.h <= 0)

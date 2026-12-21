@@ -19,6 +19,7 @@
 #include "game/constants.h"
 #include "game/aistate.h"
 #include "game/questlog.h"
+#include "ui/documentmenu.h"
 
 class GameSession;
 class World;
@@ -150,6 +151,11 @@ class GameScript final {
     int  playerHotKeyScreenMap_G1(Npc& pl);
     int  playerHotKeyScreenMap(Npc& pl);
     bool playerWorldMap(Npc& pl);
+    // The document of a map item of the current world as the map view shows it (mapView, fog as playerWorldMap),
+    // without the hero owning the item and without showing it (L15-T4: the sub-map of a map zone).
+    // Instance name of a map item (worldMapItems) by class index, empty if the class is no map item (L15-T4).
+    std::string_view mapItemName(size_t cls);
+    bool             captureMapItem(Npc& pl, std::string_view item, DocumentMenu::Show& out);
     bool hasMapView() const;
     bool ownsWholeMap(const Npc& pl, std::vector<Tempest::Rect>* regions);
     void playerHotLamePotion(Npc& pl);

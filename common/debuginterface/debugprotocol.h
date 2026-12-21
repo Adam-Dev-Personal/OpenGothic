@@ -63,7 +63,8 @@ class DebugProtocol final {
     struct Action {
       std::string id;
       std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item,
-                              // map_click: cell id, map_waypoint: set / clear
+                              // map_click: cell id, map_waypoint: set / clear,
+                              // map_focus: zone id, map_back: back / home, map_opened_item: add / clear (label = item)
       int         count  = 1; // give_item
       int         hour   = 0; // set_time
       int         minute = 0;
@@ -80,6 +81,9 @@ class DebugProtocol final {
       float       level  = 1; // map_zoom: zoom level, 1 = whole map
       bool        intro  = false; // new_game: play the intro video instead of skipping it
       bool        hasPos = false; // map_waypoint set: x / z given (else the hero's position); text = set / clear
+      float       w         = 0;     // map_focus: world rectangle extents (x, z, w, h)
+      float       h         = 0;
+      bool        highlight = true;  // map_focus: mark the area as selected
       bool        all    = false; // remove_map_pin: every pin of the current world instead of `index`
       };
 

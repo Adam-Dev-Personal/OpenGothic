@@ -209,11 +209,11 @@ Only on map documents (`isMap()`: the map view, or a document with world bounds)
 | --- | --- | --- |
 | Mouse wheel | `mouseWheelEvent()` | `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
 | `+` or `=`, `-` (by `KeyEvent::code`) | `keyDownEvent()` | zoom by 1.25 around the middle of the view; after the label editor and picker keys, so typing a label is not affected |
-| Home | `keyDownEvent()` | `view.reset()` |
+| Home | `keyDownEvent()` | `resetView()`: whole map, no selection, back from a sub-map ([click to zoom](#click-to-zoom-and-sub-map-l15-t4)) |
 | Left press | `mouseDownEvent()` | remembers the position (`leftDown`); nothing happens yet |
 | Drag with the left button | `mouseDragEvent()` | past `DragThreshold` = 4 px (and not started on a picker cell) the press becomes a pan: `panBy()` with the pointer movement, no hover meanwhile. Below the threshold the event is ignored, so `mouseMoveEvent()` hovers as before |
 | Left release | `mouseUpEvent()` | without a pan: `leftClick()` -> `pinPress()` as the T2c click |
-| Double click on an empty spot | `leftClick()` | a second click within `DoubleClickMs` = 400 ms and 8 px of a first click that hit no pin and no picker cell resets the zoom (`LastClick`; a left click on an empty spot no longer places a pin, `leftClickMap()` is the no-op hook for click-to-zoom, T4) |
+| Double click on empty parchment | `leftClick()` | a second click within `DoubleClickMs` = 400 ms and 8 px of a first click that hit no pin, no picker cell and no discovered zone calls `resetView()` (`LastClick.empty`; a first click on a zone zooms instead, L15-T4) |
 
 Right clicks act on press (open the context menu or close the picker). The picker stays anchored to its pin while zooming and panning. `show()` resets the view, so the zoom is never saved and every document opens with the whole map.
 
@@ -518,3 +518,34 @@ D-026. A left click on an empty spot places nothing; a right click opens a small
 Every pin delete path (picker `X`, Delete/Backspace, menu) goes through `requestRemovePin()`, which opens a modal dialog `Delete pin?` with `Delete` and `Cancel`. Esc closes dialog, menu, picker, map in that order. Dragging, zooming and the wheel close the menu. The 200-pin cap stays.
 
 The waypoint is the `MapWaypoint` of [storage](#storage-l15-t2), drawn after the pins (teal flag on a pole over a small diamond, 1.6x pin size, tooltip `Waypoint`). `GameSession::updateMapFog()` (1 s tick, map open or not) calls `MapWaypoint::isReached(world, x, z)`: same world and x/z distance at most `ReachedRadius` = 1500 units (15 m) clears it; `flushMapShared()` writes the change within 2 s.
+
+## Click to zoom and sub-map (L15-T4)
+
+D-028. A left click on the map (`leftClickMap()`, reached only for a click on the map that no pin, picker, menu or dialog took) zooms to the clicked area and highlights it. Nothing new is persisted: the selection and the sub-map are view state (the one saved effect is the opened-items writer, below).
+
+### Pure parts (unit-tested in `tests/debuginterface`)
+
+- `MapView::fitRect(view, target, margin)` ([`mapview.h`](../../common/ui/mapview.h)): `zoom = min(view.w / target.w, view.h / target.h) / (1 + margin)` clamped to 1..4 (`MaxZoom` stays 4: a small zone stops at 4x), centre = the target centre as a fraction of the view, then `clamp()`, so a zone at the map edge still fills the view. An empty view or target and non-finite values change nothing and return false. The click uses margin 0.2.
+- [`common/game/mapitemrects.h`](../../common/game/mapitemrects.h): `worldMapItems[]` (moved here from `gamescript.cpp`, same content), `zoneBounds()` (world bounding box of an outline), `covers(item, zone)` and `forZone(zone)`: a zone belongs to a map item when the item is partial (`whole == false`) and the zone's bounding box lies inside the item rectangle. Only `ItWr_Map_NewWorld_City` qualifies, with the six `city_*` quarters; `city_woods`, the lighthouse and all farms lie outside. Whole-world items never count.
+
+### `DocumentMenu`
+
+State: `selection` (the selected area as a world polygon: a zone outline or a rectangle), `selectedZone` (index into `MapZones::all()`, -1 for a rectangle), `parent` (the world map's `Show`, view and selection while a sub-map is shown) and `subMap` (upper-case item instance).
+
+| Function | What it does |
+| --- | --- |
+| `leftClickMap(pos)` | `zoneAt(pos)` (discovered zones only, the smallest wins); none: nothing. The selected zone while zoomed: nothing. Else `showSubMap(zone)` and `focusOn(zone, true)` |
+| `showSubMap(zone)` | `MapItemRects::forZone`, and `GameSession::mapOpenedItems().contains(ITEM)`, and the current document is not that item's rectangle already; then `GameScript::captureMapItem()` (the use function of the item in `Gothic::captureDocument()`, the hero need not own it; `mapView = true`, `fog` and `fogRegions` as `playerWorldMap()`; `playerWorldMap()` calls it too). The script's bounds must equal the table's rectangle. Then the world map document, view and selection go to `parent`, `document` is replaced, `fogValid = false`, view reset, popups closed. The pins, `pinWorld` and the hero arrow stay. Any failure: plain zoom |
+| `focusOn(target, highlight)` | **public, for map hints (H3)**: `FocusTarget::ofZone(id)` (a zone of the displayed world, discovery not checked) or `ofRect(x, z, w, h)` (world rectangle, either sign). Bounding box through `worldToPage()` on the first page, clipped to the page, then `fitRect()`; with `highlight` the area becomes the selection, without it a selection is cleared. Never switches to a sub-map, never reads discovery or opened-item state, closes the popups. False when no map is open, the zone is unknown or the box lies outside the page. The jump is immediate (no easing) |
+| `backStep()` | Esc without popup: in a sub-map `popSubMap()` (document, view and selection of the parent, `fogValid = false`); else zoom or selection: clear and `view.reset()`; else false and Esc closes the map. Popups are closed first by the existing Esc code |
+| `resetView()` | Home and the double click: `popSubMap()`, clear the selection, `view.reset()`; never closes |
+
+Drawing: `highlightPoly()` is the selection, else the hovered zone; `drawZoneShade()` and `drawZones()` use it. A selection darkens the page outside it by 0.38 (hover: 0.12) and draws a dark 5 px outline under the bright 2 px edge; its label is placed first. Panning, wheel and +/- keep the selection. A double click only counts on parchment outside every discovered zone, so the click that zoomed to a zone is never undone by its own second click; a click while a menu or the confirmation is open only closes it (`popupPress()`).
+
+### Opened items
+
+`Inventory::use()` calls `GameScript::mapItemName(cls)` after running a map item's use function for the hero and adds the name to `GameSession::mapOpenedItems()` (`MapOpenedItems`, [storage](#storage-l15-t2); saved with the sidecar section `mapitems`). The M key view, `open_document` and `captureMapItem()` do not add anything.
+
+### Debug interface
+
+`data.mapZoom` and `map_click`'s `zoom` are `{level, centerU, centerV, selectedZone, selected, subMap, parent}`; actions `map_focus` (`focusOn`), `map_back` (the Esc or Home key press) and `map_opened_item` (`add` / `clear` on the same store). See [debug-interface.md](debug-interface.md).

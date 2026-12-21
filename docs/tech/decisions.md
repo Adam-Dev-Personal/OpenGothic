@@ -337,3 +337,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - A left click on an empty spot does nothing (a marked no-op hook `leftClickMap()` for T4). A right click opens a hand-drawn context menu: `Pin` / `Waypoint` on an empty spot, `Remove pin` on a pin, `Remove waypoint` on the waypoint. There is one waypoint; setting a new one replaces it, and it clears itself within 1500 units (15 m, x/z only) of the hero, checked on the 1 s map tick, with the map open or closed. Every pin delete path asks `Delete pin?` (`Delete` / `Cancel`). The map closes only with Esc, M or Inventory; Esc closes the dialog, menu and picker first. The debug interface gets `map_click {cell}` and `map_waypoint`.
 
 **Consequences** - [map.md](map.md#context-menu-and-waypoint-l15-t3), [features/map.md](../features/map.md), [debug-interface.md](debug-interface.md). The old double-click-removes-pin quirk is gone. Storage is unchanged (D-024); the waypoint change is written by `flushMapShared()`.
+
+## D-028 Map click zooms to an area, highlights it and shows its own map
+
+- Date: 2026-12-21
+- Status: accepted; builds on D-019, D-020, D-024, D-026
+- Decided by: owner (left click zooms and highlights, the city map is shown for a click in the city: D111 #4, #5, #6) and dev-lead L15 (only discovered zones react, MaxZoom stays 4, the opened-items writer belongs to this task, English texts: D113)
+
+**Context** - After D-026 a left click on the map did nothing. Gothic II has one partial map, the Khorinis city map; the map should show it when the player clicks the city and has used that item.
+
+**Decision** - A left click on a discovered zone zooms to it (`MapView::fitRect`, 20 % margin, at most 4x) and highlights it (darker surroundings, dark outline with a bright inner edge) until the map closes, the zoom resets or another zone is clicked. Parchment outside every discovered zone does nothing; undiscovered zones do not react (D-020). A zone that lies inside a partial map item's rectangle (`MapItemRects::forZone`: the six city quarters and `ItWr_Map_NewWorld_City`) switches to that item's map when `MapOpenedItems` has the item, which `Inventory::use()` fills when the hero really uses a map item; otherwise the click only zooms. Esc steps back (city map -> world map -> whole map -> close), Home and a double click on empty parchment reset everything. `DocumentMenu::focusOn(target, highlight)` is the public entry for map hints (never switches maps, ignores discovery). Debug interface: `data.mapZoom`, `map_focus`, `map_back`, `map_opened_item`.
+
+**Consequences** - [map.md](map.md#click-to-zoom-and-sub-map-l15-t4), [features/map.md](../features/map.md), [debug-interface.md](debug-interface.md). Nothing new is saved except the opened-items set (existing sidecar section `mapitems`). Because a click on a zone zooms, the double click reset does not work inside a zone.

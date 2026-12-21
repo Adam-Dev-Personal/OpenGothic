@@ -107,13 +107,15 @@ Details on this page may change while the feature is built; the page is updated 
 | Input | Effect | Phase |
 | --- | --- | --- |
 | M | open the map of the current world; press again to close it | 1 |
-| Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar) | 1, L15-T3 |
+| Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar, then steps back out of a zoom or a city map, see below) | 1, L15-T3, L15-T4 |
 | Right click | open the context menu: **Pin** or **Waypoint** on an empty spot, **Remove pin** on a pin, **Remove waypoint** on the waypoint. It never closes the map | L15-T3 |
 | Mouse wheel | zoom in / out around the pointer (whole map up to 4x) | T14 |
 | +, - | zoom in / out around the middle of the map | T14 |
 | Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
-| Home, double click on an empty spot | show the whole map again | T14 |
-| Left click on an empty spot | nothing (a later phase zooms in here); a second click within 0.4 s resets the zoom | L15-T3 |
+| Home, double click on empty parchment | show the whole map again: no zoom, no highlight, back from a city map to the world map | T14, L15-T4 |
+| Left click on a discovered zone | zoom in on the zone and highlight it (the rest of the map gets darker, the zone gets a dark outline with a bright inner edge). In the city, on a quarter of Khorinis, the city map is shown instead when you have opened the city map before (see below). Clicking the highlighted zone again, or a click while a menu or question is open (it only closes that), does nothing more; clicking another zone zooms there | L15-T4 |
+| Left click on parchment outside every discovered zone | nothing; a second click within 0.4 s resets the zoom | L15-T3, L15-T4 |
+| Esc (no menu, question or icon bar open) | step back one level: city map -> world map; else zoom and highlight -> whole map; else close the map | L15-T4 |
 | Menu item **Pin** | set a pin there and open the icon bar next to it | L15-T3 |
 | Menu item **Waypoint** | set the one waypoint there (a teal flag); an older waypoint is replaced | L15-T3 |
 | Left click on a pin | select the pin and open the icon bar (change icon, label, delete) | 2 |
@@ -131,6 +133,14 @@ Details on this page may change while the feature is built; the page is updated 
 M is the default of *Map* in *Settings -> Controls* (`keyShowMap`); a different binding works the same way. The map opens when you release the key. It does not open during a dialog or while a menu or the inventory is open. Alt/Option cannot be used for the map ([mouse cursor](mouse-cursor.md#controls)).
 
 A left click on the map acts when you release the button, so that dragging can move the map instead.
+
+### Click to zoom and the city map
+
+A left click on a discovered zone (the same zones the pointer outlines, [Zones](#zones)) zooms in on it, up to 4x, and keeps it highlighted until you close the map, reset the zoom or click another zone. The wheel, +/- and dragging keep working and keep the highlight. Zones you have not discovered yet do not react, so the map does not give away unexplored places.
+
+The Khorinis city map is the one partial map of the game. When you click a quarter of the city (harbour, barracks, market square, temple square, lower town, upper quarter) **and you have used the city map item from your inventory at least once**, the city map is shown instead of the zoomed world map, with the quarter highlighted; you do not have to carry it any more. Without having opened it, the click only zooms. Esc returns from the city map to the world map as it was. Fog works as on the world map; the area of the city map is shown clear, as for a hero who carries it.
+
+Using a map item from the inventory is the only thing this feature saves: it remembers which map items you opened, per save game (in the map file next to the save). The zoom, the highlight and the city map view are never saved; each map opens showing the whole map.
 
 ## Settings
 
@@ -150,7 +160,10 @@ None yet.
 - At most 200 pins per world.
 - Labels take only the characters listed above; other keys are ignored while typing. The pin names in the tooltip and the icon bar are German.
 - Holding Backspace does not repeat; press it once per character.
-- The zoom is not saved: each map opens showing the whole map.
+- The zoom, the highlight and the city map view are not saved: each map opens showing the whole map.
+- Only the city map has its own map. Other maps in the game cover the whole world, so clicking their areas only zooms.
+- A click on a zone you have not discovered does nothing; so does a click on a place where no zone is. The double click reset does not work inside a zone (the click zooms there); press Home or Esc, or double click outside the zones.
+- The zoom and highlight use the zone borders ([Zones](#zones)), so the highlighted area follows roads and camps, not the painted map.
 - There is one waypoint. It disappears by itself when the hero comes within about 15 m of it, also while the map is closed. It is saved with the playthrough.
 - Zoomed in to 4x, the map picture gets soft, because it is the game's own texture enlarged.
 - Zone borders are drawn from the game's paths, so they follow the roads and camps and may not match the painted map exactly; neighbouring zones may overlap a little along their borders. Some areas belong to no zone. Zones end at the edge of the parchment. Zone and place names are German.
