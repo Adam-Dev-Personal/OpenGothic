@@ -534,10 +534,9 @@ static void testManifest() {
   const auto actions = DebugProtocol::actionIds(json);
   CHECK(actions.size() == 23);
   std::set<std::string> actionSet(actions.begin(), actions.end());
-  for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",
-              "open_inventory", "close_inventory", "open_map", "open_document", "dialog_skip", "dialog_choose",
-              "add_map_pin", "remove_map_pin", "map_click", "map_zoom", "map_waypoint", "map_focus", "map_back",
-              "map_opened_item", "trigger_hint"})
+  for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",        "open_inventory", "close_inventory", "open_map",    "open_document",
+              "dialog_skip",  "dialog_choose",     "add_map_pin",    "remove_map_pin",  "map_click",   "map_zoom",
+              "map_waypoint", "map_focus",         "map_back",       "map_opened_item", "trigger_hint"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
