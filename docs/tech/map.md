@@ -1,6 +1,6 @@
 # World map: implementation
 
-Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live).
+Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-005](decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves).
 
 | Part | Status |
 | --- | --- |
@@ -11,6 +11,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T15: zones (discovered areas, outlines, hover highlight, notable places) | done ([this page](#zones-t15)) |
 | T16: NPC tags (talked-to and targeted NPCs, trader and trainer icons), zone-name halo | done ([this page](#npc-tags-t16)) |
 | T17: quest NPCs (tagged NPCs named in running missions get a gold ring) | done ([this page](#quest-npcs-t17)) |
+| L15-T2: storage: map sidecar per save, pins and waypoint shared per playthrough, atomic saves | done ([this page](#storage-l15-t2)) |
 
 ## Map key flow
 
@@ -157,7 +158,7 @@ Written at the end of `GameSession::save()`, right after `game/mapfog`, in host 
 | per world, per pin: type | `uint8` (0 merchant, 1 teacher, 2 loot, 3 quest, 4 danger, 5 note) |
 | per world, per pin: label | `std::string` (UTF-8) |
 
-On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mappins"))`; a missing entry (saves of older builds) loads with no pins. A truncated entry keeps the pins read so far and logs `mappins: ...`; it never fails the load. Unknown type values become notes, labels are clamped, pins beyond 200 per world are dropped. There is no id field: the index is the id. `Serialize::Version` is unchanged; builds without T2c ignore the entry (checked with the T2b build, see the T2c PR).
+On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mappins"))`; a missing entry (saves of older builds) loads with no pins. Since L15-T2 the pins the session uses come from the playthrough file; the entry is still written, with the shared pins, so older builds keep reading them and it seeds the playthrough file ([Storage](#storage-l15-t2)). A truncated entry keeps the pins read so far and logs `mappins: ...`; it never fails the load. Unknown type values become notes, labels are clamped, pins beyond 200 per world are dropped. There is no id field: the index is the id. `Serialize::Version` is unchanged; builds without T2c ignore the entry (checked with the T2b build, see the T2c PR).
 
 ### Page to world mapping
 
@@ -406,3 +407,100 @@ Read only `if(fin.setEntry("game/mapchests"))`: older saves load with no chests.
 ### Debug interface
 
 `data.mapChests` = `{count, total, chests: [{id, x, z, locked, items}]}` for the current world: `count` chests shown on the map, `total` touched; `locked` and `items` are `null` when the container was not found. `null` without a world or session. See [debug-interface.md](debug-interface.md).
+
+## Storage (L15-T2)
+
+Decision: [D-024](decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves). Player view: [features/map.md](../features/map.md#saves-and-pins).
+
+### Files
+
+Next to the save games (the working dir: the dev run dir, or `~/Library/Application Support/OpenGothic` for the stable app):
+
+| File | Holds | Written |
+| --- | --- | --- |
+| `save_slot_<n>.sav` | the save game; still has its `game/map*` entries (fog, pins, zones, NPC tags, chests) as before | on save, as a temp file `save_slot_<n>.sav.tmp` renamed over the old one |
+| `save_slot_<n>.ogmap` | per-save sidecar: `bind` (which save it belongs to), copies of fog, zones, NPC tags and chests, and the new per-save data: opened map items (`mapitems`), unlocked hints (`hints`) | on save, after the `.sav` (temp file + rename) |
+| `playthrough_<id>.ogmap` | data shared by every save of a playthrough: `pt` (id, writer, time, revision), own `pins`, the one `waypoint` | when the pins or the waypoint change (checked every tick by revision, `GameSession::flushMapShared`, at most every 2 s; the last change is written within 2 s and when the session ends), and on save |
+| `playthrough_<id>.ogmap.1` … `.3` | generations: the file as it was before the first write of a session, and again at most every 10 minutes (`.1` newest) | copied before a write; the oldest is dropped only after the copy is complete |
+| `playthrough_<id>.ogmap.bak` | the file before the first write after its pins were merged with a save's (adopt, older file) or replaced by a rollback (`install-release.sh`) | copied once, never deleted |
+| `save_slot_<n>.ogmap.stale`, `*.ogmap.damaged` | an older sidecar of another save in the slot (or one that could not be read); a file with a damaged or unreadable part | renamed (or copied) before the next save / write, never deleted |
+
+`.stale`, `.damaged` and `.bak` keep 3 generations each (`.stale` newest, then `.stale.2`, `.stale.3`). A new generation is copied (or renamed) to `<name>.tmp` first; only when that worked do the older ones move up and the oldest go, so a full disk or a failed copy costs no old copy (only the temp file is removed, and a failed rotation is retried on the next write). Files are written through a temp file (`<name>.tmp`) that is synced (`F_FULLFSYNC` on macOS, `fsync` elsewhere) and renamed into place; the directory is synced after the rename. A symlinked save or `.ogmap` is replaced by a regular file on the next write, and extended attributes (Finder tags, quarantine) of the old file are not carried over.
+
+**Getting pins back** (deleted by mistake, a bad merge): close the game, then copy `playthrough_<id>.ogmap.1` (or `.2`, `.3`, `.bak`) over `playthrough_<id>.ogmap`. The next load uses it; if it is older than a save that was bound to a later revision, its pins are merged with that save's pins (**older file merged**).
+
+`<id>` is 16 random hex characters, made at New Game; 16 hex characters of the save's fingerprint for a save whose sidecar cannot be used (foreign, unreadable), so loading that save again finds the same file instead of starting another; or `legacy` for saves without a sidecar (OpenGothic before 1.0.6 and other builds): Gothic saves carry no hero identity, so all of them count as one playthrough.
+
+Code: `common/game/mapsidecar.{h,cpp}` (container, `MapBytes` stream), `common/game/mapstorage.{h,cpp}` (paths, save reading with miniz, binding, load rules, playthrough file, commit), `common/game/mapwaypoint.*`, `common/game/mapopeneditems.*`, `common/game/maphints.*` (stores). No Tempest or game code; all of it is compiled into `tests/debuginterface`. `GameSession` owns the stores and calls `MapStorage::planLoad` / `planNewGame` in its constructors and `GameSession::saveSlot` (from `MainWindow`'s save) to save. `MapFog::save()` / `load()` became stream templates so the fog can be written into the sidecar.
+
+### Container
+
+Little-endian, strings as `uint32` length + bytes (the `Serialize` layout), so the stores' `save()` / `load()` templates write the same payload into a section as into the zip entry:
+
+| Part | Layout |
+| --- | --- |
+| header | `"OGMAP\0\0\0"` · `u16 major` (1) · `u16 minor` (0) · `u32 flags` · `u32 sectionCount` · `u32 crc32` of the 20 bytes before it |
+| section | `str id` (1-16 ASCII) · `u16 version` · `u16 flags` (bit 0 `KeepIfUnknown`) · `u32 length` · `u32 crc32` of id..length and the payload · payload |
+
+A damaged header or another major: the file is not used (`Unreadable`; a newer major is `NewerMajor` and never overwritten). A file that exists but cannot be read (permissions, I/O error) is `Unreadable` too, never treated as missing. A section with a bad CRC is dropped, the others are used; the file is then copied to `.damaged` before it is overwritten. Sections are keyed by id and version, and a file never gets two sections with one id: this build uses the first section of a known id with version 1; a known id with a newer version is kept as `<id>~v<version>` (for example `pins~v2`) next to the version 1 this build writes, and written back unchanged. An unknown section with `KeepIfUnknown` is kept and written back unchanged on the next save; without the flag it is dropped. A playthrough file whose `pins` exist only in a newer version is not damaged. All sections are version 1:
+
+| Section | File | Payload |
+| --- | --- | --- |
+| `bind` | sidecar | `u64 fingerprint` (FNV-1a-64 of the save's raw `header` entry) · `u64 playTime` · `str name` · `str world` · `u32 n` + n × `str` visited worlds · `str writer` (build) · `u64 unixTime` · `str slot` · `str playthroughId` · `u32 playthroughRevision` · `u64 pinsDigest` (of the save's `game/mappins`, independent of the world order) |
+| `fog`, `zones`, `npcs`, `chests` | sidecar | as the `game/map*` entries |
+| `mapitems` | sidecar | `u32 n` + n × `str` upper-case item instance (`MapOpenedItems`, at most 256) |
+| `hints` | sidecar | `u32 n` + n × (`str id` upper case · `str target` · `str world` · `i64 unlocked` world time in ms · `u8 flags`, bit 0 seen) (`MapHints`, at most 4096). Targets: `zone:<id>`, `npc:<INSTANCE>`, `monster:<INSTANCE>@<WAYPOINT>`, `item:<INSTANCE>`, `wp:<WAYPOINT>`; unknown kinds of newer builds are kept on load |
+| `pt` | playthrough | `str id` · `str writer` · `u64 unixTime` · `u32 revision` (+1 per write) |
+| `pins` | playthrough | as `game/mappins` |
+| `waypoint` | playthrough | `u8 present`, then `str world` · `f32 x` · `f32 z` · `str label` (`MapWaypoint`) |
+| `legacypins` | sidecar | as `game/mappins`, no limit per world: the pins the slot's `.sav` had when this build first saved over a slot without a sidecar (a save from before 1.0.6), or over a slot whose sidecar belongs to another save and whose pins differ from the ones that sidecar recorded (an older build saved there since); also the pins a union left out over the limit. Carried along on every later save of the slot. A `legacypins` of a newer version is kept as `legacypins~v<n>` and never read as version 1 |
+
+### Load rules
+
+`MapStorage::planLoad` decides from the save, its sidecar and the playthrough file. It **never writes a file**: a session that only loads leaves the saves dir byte-identical (unit-tested with sha256 of every file).
+
+| Sidecar state | When | Per-save data | Playthrough |
+| --- | --- | --- | --- |
+| `bound` | `bind.fingerprint` = fingerprint of the save | sidecar sections on top of the `.sav` entries | `bind.playthroughId` |
+| `stale-adoptable` | another writer saved later in the same game: save playtime ≥ `bind.playTime`, `bind`'s worlds are a prefix of the save's, and the save's own time (`pcTime`, local) is not more than a day before `bind.unixTime` (1.0.5 saved over the slot, or a crash between the two renames; an old `.sav` put back by hand is not adopted) | sidecar sections, but the `.sav` entry wins where it exists | `bind.playthroughId` |
+| `stale-foreign` | another game in the slot; also a `stale-adoptable` save whose pins share none with the playthrough file's (both non-empty): another game after all | `.sav` only | the save's own id (from its fingerprint) |
+| `none` | no sidecar (old save) | `.sav` only | `legacy` |
+| `unreadable` | damaged, newer major, no `bind`, cannot be read | `.sav` only | the save's own id (from its fingerprint) |
+
+A save in a foreign or unreadable state gets its own playthrough id with the save's own pins the first time (later loads of it use that file): it never touches the shared pins of `legacy` or of another playthrough.
+
+Pins, the rule is **when in doubt, keep pins** (a pin kept by mistake costs a click, a lost one cannot be undone). First match:
+
+| Source | When | Pins |
+| --- | --- | --- |
+| **zip seed** | foreign / unreadable (the save's own id) without a file yet, or a bound save whose playthrough file is missing | the loaded save's pins |
+| **adopted stale** | `stale-adoptable` and the save's pins digest differs from `bind.pinsDigest` (the older build changed them), with at least one pin in common with the file (none: `stale-foreign`, see above) | the union of the playthrough file's pins and the save's; the file is copied to `.bak` before the next write |
+| **older file merged** | the playthrough file's revision is lower than `bind.playthroughRevision` (a backup or a rollback put an older file back) | the union of the file's pins and the save's; `.bak` as above; the next write continues after the save's revision |
+| **playthrough file** | a valid playthrough file | its pins |
+| **legacy union** | `legacy`, and `playthrough_legacy.ogmap` exists but is damaged or unreadable, or saves bound to `legacy` exist without the file | the union of all sidecar-less saves, saves bound to `legacy`, the `legacypins` of every sidecar (whichever playthrough it belongs to), and the loaded save; the rebuilt file continues after the highest revision those saves name, so they read it without another merge |
+| **legacy seed** | `legacy` without a playthrough file and without saves bound to it (the first start of 1.0.6) | the pins of the sidecar-less `save_slot_<n>.sav` (or the loaded save) with a `game/mappins` entry and the highest playtime, ties by the newer save time, then the file name |
+| **empty** | none of the above has pins | none |
+
+A union (`MapStorage::mergePins`) keeps every pin of the first set, then adds the pins of the second that are not already in it (same world, case-insensitive, same position bit for bit, same type and label, read as `MapPins::load` reads them: an unknown type is a note, labels clamped, pins off the map dropped). It stops at 200 per world (`MapPins::MaxPerWorld`) with the playthrough file's pins first (they stay in the `.bak` as well); the save's pins left out go into the `legacypins` of the next save's sidecar and are logged (`; N merged pin(s) over 200 per world left out`). A legacy union leaves them in their saves. The waypoint comes only from the playthrough file. A damaged playthrough file is renamed to `.damaged` before the next write; one of a newer major is read-only for this session.
+
+One log line per load, for tracing a "my pins are gone" report: `mapstorage: load save_slot_4.sav: sidecar=none playthrough=legacy pins=legacy seed from save_slot_2.sav (12 pins)`. New Game logs `mapstorage: new game: playthrough=<id> pins=empty (0 pins)`. The legacy seed stays in memory until the first pin change or save, which writes `playthrough_legacy.ogmap`. Merges add `; the playthrough file is kept as .bak on the next write`, a union adds `of N saves`, a new id adds `(new playthrough)` (or `(playthrough of this save)` when its file exists), a stale slot with no pin in common adds `; no pin in common with playthrough <id>: another game, that file is left alone`.
+
+**Known limit: deleted pins come back from a stale slot.** A union cannot tell a pin deleted on this build from one added by an older build, and deletions are not recorded (no tombstones: they would have to outlive every save and generation, and an older build that never sees them would still write the pin back). So a pin deleted here returns when a slot that an older build saved over after the deletion is loaded (**adopted stale**). It ends with the next save into that slot: the sidecar is then bound to the new `.sav` with its pins digest, the slot loads as `bound`, and the playthrough file wins. Loading a stale slot and leaving without saving into it repeats the union on the next load.
+
+### Save (`GameSession::saveSlot`)
+
+1. `GameSession::save()` writes the complete save game to `save_slot_<n>.sav.tmp` (an exception removes it; the old slot is untouched).
+2. `MapStorage::commitSave` syncs the temp file and reads it back: the header is parsed and the whole zip is checked (`mz_zip_validate_archive`, every entry's CRC). A save that fails is removed and the save fails, old slot unchanged. Then it writes the playthrough file (revision + 1) and builds the sidecar: `bind` from the temp file's header, the six per-save sections, the kept sections, `legacypins` (from the old sidecar, or the slot's `.sav` pins when the slot had no sidecar; with an old sidecar of another save, also the slot's `.sav` pins unless their digest is the one that sidecar recorded).
+3. The sidecar goes to `save_slot_<n>.ogmap.tmp` (synced), the `.sav.tmp` is renamed over the `.sav`, an old sidecar that was not bound to the replaced save is renamed to `.ogmap.stale`, one with a damaged section is copied to `.damaged`, the sidecar temp file is renamed into place and the directory is synced.
+
+If the sidecar or the playthrough file cannot be written, the `.sav` is still saved, the old sidecar is neither overwritten nor moved to `.stale`, and the error is logged (`mapstorage: … map data not saved: …`), shown in game as "Map data not saved" and reported in `data.mapStorage.mapDataSaved` / `lastError`. A failed write of the shared pins between saves does the same, once until a write succeeds again.
+
+A crash between the two renames leaves the new `.sav` with the previous sidecar, which then loads as `stale-adoptable`. A leftover `.tmp` is ignored by loads and overwritten by the next save. Save failures are thrown into the loading thread and logged there (as before).
+
+### Compatibility
+
+`Serialize::Version` stays 55 and the `.sav` keeps all `game/map*` entries, so 1.0.5 and older read every save of this build, including the current pins. They ignore the `.ogmap` files and never write them; a slot they save over loads here as `stale-adoptable` (same game) or `stale-foreign`. What 1.0.5 cannot see: the waypoint, opened map items and hints. `install-release.sh` backs up and restores the `.ogmap` files and their kept copies with the saves; a rollback keeps the current playthrough file as `.bak` ([release.md](release.md#install-and-roll-back-user-only-install-releasesh)).
+
+### Debug interface
+
+`data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)). `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.

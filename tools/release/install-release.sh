@@ -12,13 +12,17 @@
 #   2. checks the sha256, the bundle id, the version and the signature,
 #   3. prints the plan and asks for confirmation (y/N),
 #   4. backs up the current OpenGothic.app (ditto) and copies save_slot_*.sav,
-#      Saves/ and Gothic.ini of the data dir into <backups>/<timestamp>/
+#      the map files (*.ogmap), Saves/ and Gothic.ini into <backups>/<timestamp>/
 #      (copies only: the data dir is never changed),
 #   5. replaces OpenGothic.app.
 #
 # Rollback: restores OpenGothic.app from a chosen backup. The current app (and,
 # with --with-saves, the current saves) are backed up first. Saves are restored
-# only with --with-saves; extra saves in the data dir are kept.
+# only with --with-saves; extra saves in the data dir are kept. A shared pins
+# file (playthrough_<id>.ogmap) that differs from the backup's is kept next to it
+# as playthrough_<id>.ogmap.bak (older ones as .bak.2, .bak.3) before it is
+# replaced; kept copies (.1-.3, .bak*, .stale*, .damaged*) are restored only
+# where the data dir has none of that name (D-024).
 #
 # Usage:
 #   tools/release/install-release.sh [-n] <tag>                       install a release
@@ -131,6 +135,12 @@ new_backup_dir() {
 save_files() {   # data entries to back up, relative to $1
   local f
   for f in "$1"/save_slot_*.sav(N.); do print -- "${f:t}"; done
+  # map sidecars and shared pins (D-024): save_slot_<n>.ogmap, playthrough_<id>.ogmap and their kept copies
+  # (generations .1-.3, .bak, .stale, .damaged, each up to .3); never the *.tmp files of a write in progress
+  for f in "$1"/save_slot_*.ogmap(|.stale|.stale.2|.stale.3|.damaged|.damaged.2|.damaged.3)(N.) \
+           "$1"/playthrough_*.ogmap(|.1|.2|.3|.bak|.bak.2|.bak.3|.damaged|.damaged.2|.damaged.3)(N.); do
+    print -- "${f:t}"
+  done
   [[ -d "$1/Saves" ]] && print -- "Saves"
   [[ -f "$1/Gothic.ini" ]] && print -- "Gothic.ini"
   return 0
@@ -168,6 +178,14 @@ make_backup() {
     print -- "saved:  data/$e" >> "$bk/BACKUP_INFO.txt"
   done
   info "backed up ${#list} entries of $DATA -> $bk/data"
+}
+
+# Keeps file $1 as $1.bak before a restore replaces it (an older .bak becomes .bak.2, then .bak.3).
+keep_bak() {
+  local f="$1"
+  if [[ -f "$f.bak.2" ]]; then mv -f "$f.bak.2" "$f.bak.3" || return 1; fi
+  if [[ -f "$f.bak" ]]; then mv -f "$f.bak" "$f.bak.2" || return 1; fi
+  cp -p "$f" "$f.bak"
 }
 
 # Replaces $APP with the bundle at $1 (same volume moves, so a failure leaves the old app).
@@ -234,7 +252,8 @@ if [[ "$MODE" == "rollback" ]]; then
   info "  restore      $SRC/$APP_NAME ($(describe_app "$SRC/$APP_NAME"))"
   info "  backup first $BK (current app$( (( WITH_SAVES )) && print ' and saves'))"
   if (( WITH_SAVES )); then
-    info "  saves        copy ${#restore} entries from $SRC/data into $DATA (same names are overwritten, others kept): ${restore[*]}"
+    info "  saves        copy ${#restore} entries from $SRC/data into $DATA (same names are overwritten, others kept;"
+    info "               a differing playthrough_*.ogmap is kept as .bak first; kept map copies are not overwritten): ${restore[*]}"
   else
     info "  saves        not touched (add --with-saves to restore them)"
   fi
@@ -244,11 +263,22 @@ if [[ "$MODE" == "rollback" ]]; then
 
   make_backup "$BK" "before rollback to $SRC" "$WITH_SAVES"
   replace_app "$SRC/$APP_NAME"
+  done_n=0 kept=() skipped=()
   for e in "${restore[@]}"; do
+    # kept map copies (generations, .bak, .stale, .damaged) never replace the data dir's own
+    if [[ "$e" == *.ogmap.* && -e "$DATA/$e" ]]; then skipped+=("$e"); continue; fi
+    # shared pins: the current file stays next to the restored one (when in doubt, keep pins)
+    if [[ "$e" == playthrough_*.ogmap && -f "$DATA/$e" ]] && ! cmp -s "$SRC/data/$e" "$DATA/$e"; then
+      keep_bak "$DATA/$e" || die "cannot keep $DATA/$e as $e.bak; restore stopped (restored so far: $done_n)"
+      kept+=("$e")
+    fi
     if [[ -d "$SRC/data/$e" ]]; then ditto "$SRC/data/$e" "$DATA/$e" || die "restoring $e failed"
     else cp -p "$SRC/data/$e" "$DATA/$e" || die "restoring $e failed"; fi
+    (( done_n++ ))
   done
-  (( ${#restore} )) && info "restored ${#restore} save entries into $DATA"
+  (( done_n )) && info "restored $done_n save entries into $DATA"
+  (( ${#kept} )) && info "kept the current shared pins as .bak: ${kept[*]}"
+  (( ${#skipped} )) && info "not overwritten (the data dir has its own): ${skipped[*]}"
   info "done. The state before the rollback is in $BK"
   exit 0
 fi

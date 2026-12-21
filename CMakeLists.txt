@@ -263,6 +263,7 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
   enable_testing()
   add_executable(DebugInterfaceTests
     tests/debuginterface/main.cpp
+    tests/debuginterface/mapstoragetests.cpp
     common/debuginterface/wscodec.cpp
     common/debuginterface/debugprotocol.cpp
     common/debuginterface/debugmanifest.cpp
@@ -271,7 +272,13 @@ if(OPENGOTHIC_DEBUG_INTERFACE_TESTS)
     common/game/mappins.cpp
     common/game/mapchests.cpp
     common/game/mapzones.cpp
-    common/game/mapzonedata.cpp)
+    common/game/mapzonedata.cpp
+    common/game/mapsidecar.cpp
+    common/game/mapstorage.cpp
+    common/game/mapwaypoint.cpp
+    common/game/mapopeneditems.cpp
+    common/game/maphints.cpp)
+  target_link_libraries(DebugInterfaceTests miniz)
   if(NOT MSVC)
     target_compile_options(DebugInterfaceTests PRIVATE -Wall -Wconversion -Werror)
   endif()

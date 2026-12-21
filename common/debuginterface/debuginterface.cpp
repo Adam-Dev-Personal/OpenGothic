@@ -659,6 +659,18 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
       index = size_t(i);
       pin   = pins.pins(name)[index];
       }
+    else if(act.all) {
+      const size_t n = pins.count(name);
+      for(size_t i = n; i > 0; --i)
+        pins.remove(name, i - 1);
+      w.StartObject();
+      key(w, "count");
+      w.Uint64(pins.count(name));
+      key(w, "removed");
+      w.Uint64(n);
+      w.EndObject();
+      return success(sb.GetString());
+      }
     else {
       index = size_t(act.index);
       if(index >= pins.count(name))
@@ -1499,6 +1511,62 @@ auto DebugInterface::buildData() -> std::string {
       w.EndObject();
       }
     w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  key(w, "mapStorage");
+  if(g.gameSession() != nullptr) {
+    auto& gs = *g.gameSession();
+    auto& st = gs.mapStorageStatus();
+    w.StartObject();
+    key(w, "sidecar");
+    str(w, st.sidecar);
+    key(w, "playthrough");
+    str(w, st.playthrough);
+    key(w, "revision");
+    w.Uint64(st.revision);
+    key(w, "pinSource");
+    str(w, st.pinSource);
+    key(w, "seedSlot");
+    if(st.seedSlot.empty())
+      w.Null();
+    else
+      str(w, st.seedSlot);
+    key(w, "pinsTotal");
+    w.Uint64(gs.mapPins().total());
+    key(w, "mapDataSaved");
+    w.Bool(st.mapDataSaved);
+    key(w, "lastError");
+    if(st.lastError.empty())
+      w.Null();
+    else
+      str(w, st.lastError);
+    key(w, "waypoint");
+    if(auto& wp = gs.mapWaypoint().get()) {
+      w.StartObject();
+      key(w, "world");
+      str(w, wp->world);
+      key(w, "x");
+      w.Int(int(std::lround(wp->x)));
+      key(w, "z");
+      w.Int(int(std::lround(wp->z)));
+      key(w, "label");
+      str(w, wp->label);
+      w.EndObject();
+      }
+    else {
+      w.Null();
+      }
+    key(w, "openedMapItems");
+    w.StartArray();
+    for(auto& i : gs.mapOpenedItems().items())
+      str(w, i);
+    w.EndArray();
+    key(w, "hints");
+    w.Uint64(gs.mapHints().count());
     w.EndObject();
     }
   else {

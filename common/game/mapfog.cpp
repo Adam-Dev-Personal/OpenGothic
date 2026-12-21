@@ -1,12 +1,7 @@
 #include "mapfog.h"
 
-#include <Tempest/Log>
-
 #include <cctype>
 #include <cmath>
-#include <exception>
-
-#include "serialize.h"
 
 int32_t MapFog::cellOf(float v) {
   return int32_t(std::floor(v / float(CellSize)));
@@ -58,36 +53,4 @@ size_t MapFog::count(std::string_view world) const {
 void MapFog::clear() {
   worlds.clear();
   ++rev;
-  }
-
-void MapFog::save(Serialize& fout) const {
-  fout.write(uint32_t(worlds.size()));
-  for(auto& [name, c] : worlds) {
-    fout.write(name, uint32_t(c.size()));
-    for(auto i : c)
-      fout.write(int32_t(i >> 32), int32_t(i & 0xFFFFFFFF));
-    }
-  }
-
-void MapFog::load(Serialize& fin) {
-  clear();
-  // an optional entry: a damaged one must not break loading the save
-  try {
-    uint32_t count = 0;
-    fin.read(count);
-    for(uint32_t i = 0; i < count; ++i) {
-      std::string name;
-      uint32_t    size = 0;
-      fin.read(name, size);
-      auto& c = worlds[key(name)];
-      for(uint32_t r = 0; r < size; ++r) {
-        int32_t cx = 0, cz = 0;
-        fin.read(cx, cz);
-        c.insert(pack(cx, cz));
-        }
-      }
-    }
-  catch(const std::exception& e) {
-    Tempest::Log::e("mapfog: ", e.what(), "; keeping the cells read so far");
-    }
   }

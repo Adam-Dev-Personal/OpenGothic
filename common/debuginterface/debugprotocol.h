@@ -78,6 +78,7 @@ class DebugProtocol final {
       int         button = 1; // map_click: 0 none (move only), 1 left, 2 right
       float       level  = 1; // map_zoom: zoom level, 1 = whole map
       bool        intro  = false; // new_game: play the intro video instead of skipping it
+      bool        all    = false; // remove_map_pin: every pin of the current world instead of `index`
       };
 
     // Writable subset of the data, -1 = not in the patch.
