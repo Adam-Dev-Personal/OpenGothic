@@ -64,7 +64,7 @@ The texture and coordinates of the map view are read from the scripts at run tim
 | `isMap()`, `view` | the open document is a map (map view, or world bounds from `Doc_SetLevelCoords`); its zoom and pan (`MapView`) |
 | `close()` | for item and script documents ends the hero's map/reading interaction (`setInteraction(nullptr)`); the map view set none and skips it |
 
-Closing: Esc, the Inventory action and the Map action on key press; right mouse button (`mouseDownEvent()`). Other clicks are swallowed while the view is open; on maps the mouse wheel zooms, elsewhere it still goes to the camera. This applies to every document, not only the map view. On maps with pins, the pin UI takes some input first: right click on a pin, Esc while the picker or the label editor is open ([own pins](#own-map-pins-t2c)).
+Closing: Esc, the Inventory action and the Map action on key press; on non-map documents also the right mouse button (`mouseDownEvent()`); on maps the right button opens the [context menu](#context-menu-and-waypoint-l15-t3) and never closes (Esc, the Map action or Inventory close it). Other clicks are swallowed while the view is open; on maps the mouse wheel zooms, elsewhere it still goes to the camera. This applies to every document, not only the map view. On maps with pins, the pin UI takes some input first: right click on a pin, Esc while the picker or the label editor is open ([own pins](#own-map-pins-t2c)).
 
 `wbounds` keeps the script's orientation: G2 maps pass `top > bottom`, so `wbounds.h` is negative and the arrow math works with it.
 
@@ -180,7 +180,7 @@ On load, `GameSession(Serialize&)` reads it only `if(fin.setEntry("game/mappins"
 Input order:
 
 - Left click (on maps: on release, unless the press became a [pan](#zoom-and-pan-t14)): a picker cell (6 types, `Aa` = label, `X` = delete) acts on the selected pin; otherwise an open picker closes (a label being typed is kept) and the click selects a pin within the hit radius (pin radius plus 4 px, times the UI scale; the radius is 7 px × `MapView::pinScale(zoom)`, see [zoom](#zoom-and-pan-t14)) or, with no picker open before, places a new pin at the clicked world position if the point is inside a page and the world bounds. A full world (200) places nothing.
-- Right click: on a pin deletes it; with the picker open closes the picker; otherwise closes the document as before (T2a).
+- Right click: opens the context menu ([below](#context-menu-and-waypoint-l15-t3)); with the picker open the first right click closes the picker. A pin is deleted only through the confirmation.
 - Keys (`keyDownEvent()`): the label editor takes every key (Return commits, Esc cancels, Backspace deletes, whitelisted characters from `KeyEvent::code` are added). With the picker open, Esc closes it, and Return or a label character starts the editor. Delete or Backspace removes the selected pin, else the hovered one. Everything else behaves as before (Esc, Inventory and Map close the document).
 
 ### Draw order
@@ -213,9 +213,9 @@ Only on map documents (`isMap()`: the map view, or a document with world bounds)
 | Left press | `mouseDownEvent()` | remembers the position (`leftDown`); nothing happens yet |
 | Drag with the left button | `mouseDragEvent()` | past `DragThreshold` = 4 px (and not started on a picker cell) the press becomes a pan: `panBy()` with the pointer movement, no hover meanwhile. Below the threshold the event is ignored, so `mouseMoveEvent()` hovers as before |
 | Left release | `mouseUpEvent()` | without a pan: `leftClick()` -> `pinPress()` as the T2c click |
-| Double click on an empty spot | `leftClick()` | a second click within `DoubleClickMs` = 400 ms and 8 px of a first click that hit no pin and no picker cell resets the zoom; the pin the first click placed is removed again if the store did not change since (`LastClick`) |
+| Double click on an empty spot | `leftClick()` | a second click within `DoubleClickMs` = 400 ms and 8 px of a first click that hit no pin and no picker cell resets the zoom (`LastClick`; a left click on an empty spot no longer places a pin, `leftClickMap()` is the no-op hook for click-to-zoom, T4) |
 
-Right clicks still act on press (delete a pin, close the picker or the document). The picker stays anchored to its pin while zooming and panning. `show()` resets the view, so the zoom is never saved and every document opens with the whole map.
+Right clicks act on press (open the context menu or close the picker). The picker stays anchored to its pin while zooming and panning. `show()` resets the view, so the zoom is never saved and every document opens with the whole map.
 
 Hit tests use the screen positions: `pinScreenPos()` (layout position on the page, through the zoom, inside the view), `pinAt()` with the scaled radius, `pickerLayout()` next to the pin's screen position; a new pin is placed only inside the view.
 
@@ -504,3 +504,17 @@ A crash between the two renames leaves the new `.sav` with the previous sidecar,
 ### Debug interface
 
 `data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)). `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
+
+## Context menu and waypoint (L15-T3)
+
+D-026. A left click on an empty spot places nothing; a right click opens a small hand-drawn menu (state, layout, cell hit test and draw like the picker; no Tempest child widgets) at the click:
+
+| Target | Items |
+| --- | --- |
+| empty parchment | `Pin` (places a pin and opens the picker), `Waypoint` (sets the waypoint) |
+| pin | `Remove pin` (asks first) |
+| waypoint flag | `Remove waypoint` |
+
+Every pin delete path (picker `X`, Delete/Backspace, menu) goes through `requestRemovePin()`, which opens a modal dialog `Delete pin?` with `Delete` and `Cancel`. Esc closes dialog, menu, picker, map in that order. Dragging, zooming and the wheel close the menu. The 200-pin cap stays.
+
+The waypoint is the `MapWaypoint` of [storage](#storage-l15-t2), drawn after the pins (teal flag on a pole over a small diamond, 1.6x pin size, tooltip `Waypoint`). `GameSession::updateMapFog()` (1 s tick, map open or not) calls `MapWaypoint::isReached(world, x, z)`: same world and x/z distance at most `ReachedRadius` = 1500 units (15 m) clears it; `flushMapShared()` writes the change within 2 s.

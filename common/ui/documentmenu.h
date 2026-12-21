@@ -63,6 +63,13 @@ class DocumentMenu : public Tempest::Widget {
       bool editing  = false;
       // picker cells as fractions of the first page (u, v), for map_click
       std::vector<std::pair<std::string, Tempest::PointF>> cells;
+      // context menu (L15-T3): kind is empty, pin or waypoint; cells as above (ids pin, waypoint, remove)
+      bool        menu = false;
+      std::string menuKind;
+      std::vector<std::pair<std::string, Tempest::PointF>> menuCells;
+      // delete confirmation: cells delete and cancel
+      bool        confirm = false;
+      std::vector<std::pair<std::string, Tempest::PointF>> confirmCells;
       };
     // Debug interface (map_click): a pointer event at a fraction of the first page, through the same
     // code as the mouse. button: ButtonLeft / ButtonRight, ButtonNone = move only (hover).
@@ -110,6 +117,8 @@ class DocumentMenu : public Tempest::Widget {
     static auto viewRect(const std::vector<PageRect>& pgs) -> MapView::RectF;
     void        zoomBy(float factor, const Tempest::Point& at);
     void        leftClick(const Tempest::Point& pos);
+    // T4: click to zoom hooks in here. A left click on empty parchment, not on a pin, picker or popup; no-op for now.
+    void        leftClickMap(const Tempest::Point& pos);
 
     void drawPlayer(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     void drawFog   (Tempest::Painter& p, const MapView::RectF& page);
@@ -131,6 +140,29 @@ class DocumentMenu : public Tempest::Widget {
     void     pinHover(const Tempest::Point& pos);
     void     pickCell(int cell);
     void     removePin(int index);
+
+    // context menu, waypoint and delete confirmation (L15-T3, D111 #1 #7 #8): hand-drawn like the picker
+    enum class MenuKind : uint8_t { Empty, Pin, Waypoint };
+    struct MenuItem {
+      const char* id;
+      const char* text;
+      };
+    bool     popupPress(const Tempest::Point& pos, Tempest::Event::MouseButton button);
+    bool     popupOpen() const { return menuOpen || confirmOpen; }
+    void     closePopups();
+    void     openContextMenu(const Tempest::Point& pos);
+    void     chooseMenuItem(int item);
+    auto     menuItems() const -> std::vector<MenuItem>;
+    bool     menuLayout(Tempest::Rect& panel, int& row) const;
+    int      menuItemAt(const Tempest::Point& pos) const;
+    bool     confirmLayout(Tempest::Rect& panel, Tempest::Rect& del, Tempest::Rect& cancel) const;
+    int      confirmCellAt(const Tempest::Point& pos) const; // 0 delete, 1 cancel, -1 none
+    void     requestRemovePin(int index);
+    void     placePin(float wx, float wz, int page);
+    bool     waypointScreenPos(const MapView::RectF& viewR, const Tempest::Rect& page, Tempest::PointF& out) const;
+    bool     waypointAt(const Tempest::Point& pos) const;
+    void     drawWaypoint(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+    void     drawPopups(Tempest::Painter& p);
     void     startLabelEdit();
     void     commitLabelEdit();
     bool     labelKey(Tempest::KeyEvent& e);
@@ -197,8 +229,6 @@ class DocumentMenu : public Tempest::Widget {
       uint64_t       time     = 0;
       Tempest::Point pos;
       bool           empty    = false; // on the map, not on a pin or the picker
-      int            placed   = -1;    // pin the click placed, -1 = none
-      uint64_t       revision = 0;     // pin store revision right after placing it
       };
     MapView                   view;              // zoom and pan of map documents (T14)
     bool                      leftDown = false;
@@ -217,6 +247,18 @@ class DocumentMenu : public Tempest::Widget {
     std::string               editText;          // UTF-8
     MapPins::Type             lastType     = MapPins::Type::Note;
     Tempest::Point            mousePos;
+
+    bool                      menuOpen  = false;
+    MenuKind                  menuKind  = MenuKind::Empty;
+    Tempest::Point            menuAt;               // where the menu opened (panel corner before clamping)
+    float                     menuWx = 0, menuWz = 0; // world position under the pointer when it opened
+    int                       menuPage  = 0;
+    int                       menuPin   = -1;       // MenuKind::Pin: the pin
+    int                       menuHover = -1;
+    bool                      confirmOpen  = false;
+    int                       confirmPin   = -1;
+    int                       confirmHover = -1;
+    bool                      hoverWaypoint = false;
 
     struct ChestMark {
       float x = 0, z = 0;

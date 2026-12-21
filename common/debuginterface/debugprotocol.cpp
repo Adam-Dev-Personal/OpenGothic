@@ -429,10 +429,21 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
     return intArg(doc, {"index"}, out.index, 0, int(MapPins::MaxPerWorld) - 1, true, what, error);
     }
   if(id == "map_click") {
-    if(unknownKeys(doc, {"u", "v", "button"}, what, error))
+    if(unknownKeys(doc, {"u", "v", "button", "cell"}, what, error))
       return false;
-    if(!numberArg(doc, "u", out.u, -1, 2, true, what, error) || !numberArg(doc, "v", out.v, -1, 2, true, what, error))
+    // a cell id of the last result replaces the position
+    const bool hasCell = member(doc, {"cell"}) != nullptr;
+    if(hasCell) {
+      if(!stringArg(doc, {"cell"}, out.text, what, error))
+        return false;
+      if(member(doc, {"u"}) != nullptr || member(doc, {"v"}) != nullptr) {
+        error = what + ": parameter \"cell\" comes without \"u\" and \"v\"";
+        return false;
+        }
+      }
+    else if(!numberArg(doc, "u", out.u, -1, 2, true, what, error) || !numberArg(doc, "v", out.v, -1, 2, true, what, error)) {
       return false;
+      }
     if(auto b = member(doc, {"button"})) {
       const std::string_view name = b->IsString() ? std::string_view(b->GetString(), b->GetStringLength()) : "";
       if(name == "none")
@@ -446,7 +457,32 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
         return false;
         }
       }
+    if(hasCell && out.button != 1) {
+      error = what + ": a \"cell\" is picked with the left button";
+      return false;
+      }
     return true;
+    }
+  if(id == "map_waypoint") {
+    // {"op":"set"[,"x":..,"z":..]} (no position = the hero's) or {"op":"clear"}
+    if(unknownKeys(doc, {"op", "x", "z"}, what, error) || !stringArg(doc, {"op"}, out.text, what, error))
+      return false;
+    if(out.text != "set" && out.text != "clear") {
+      error = what + ": parameter \"op\" must be set or clear";
+      return false;
+      }
+    const bool hasX = member(doc, {"x"}) != nullptr, hasZ = member(doc, {"z"}) != nullptr;
+    if(out.text == "clear" && (hasX || hasZ)) {
+      error = what + ": \"clear\" takes no position";
+      return false;
+      }
+    if(hasX != hasZ) {
+      error = what + ": parameters \"x\" and \"z\" come together (or neither, for the hero's position)";
+      return false;
+      }
+    out.hasPos = hasX;
+    return numberArg(doc, "x", out.x, -1e7, 1e7, false, what, error) &&
+           numberArg(doc, "z", out.z, -1e7, 1e7, false, what, error);
     }
   if(id == "map_zoom") {
     out.u = 0.5f;

@@ -19,3 +19,13 @@ bool MapWaypoint::clear() {
   ++rev;
   return true;
   }
+
+bool MapWaypoint::isReached(std::string_view world, float hx, float hz, float radius) const {
+  if(!wp || !std::isfinite(hx) || !std::isfinite(hz) || !(radius >= 0))
+    return false;
+  if(wp->world != MapPins::key(world))
+    return false;
+  const double dx = double(hx) - double(wp->x);
+  const double dz = double(hz) - double(wp->z);
+  return dx*dx + dz*dz <= double(radius)*double(radius);
+  }

@@ -97,15 +97,29 @@ void DocumentMenu::keyDownEvent(KeyEvent &e) {
     update();
     return;
     }
-  if(pickerOpen && e.key == Event::K_ESCAPE) {
-    resetPinUi();
+  // Esc closes the topmost popup first (confirmation, menu, picker), then the map (D111 #8)
+  if(e.key == Event::K_ESCAPE && (confirmOpen || menuOpen || pickerOpen)) {
+    if(confirmOpen)
+      confirmOpen = false;
+    else if(menuOpen)
+      menuOpen = false;
+    else
+      resetPinUi();
     update();
     return;
+    }
+  if(confirmOpen) {
+    // the dialog is modal: only Esc (above) and the map keys below get through
+    const auto a = keycodec.tr(e);
+    if(a != KeyCodec::Inventory && a != KeyCodec::Map) {
+      e.accept();
+      return;
+      }
     }
   if(hasPins() && (e.key == Event::K_Delete || e.key == Event::K_Back)) {
     const int pin = selectedPin >= 0 ? selectedPin : hoverPin;
     if(pin >= 0) {
-      removePin(pin);
+      requestRemovePin(pin);
       update();
       return;
       }
@@ -155,6 +169,8 @@ void DocumentMenu::mouseDownEvent(MouseEvent& e) {
     e.ignore();
     return;
     }
+  if(popupPress(e.pos(), e.button))
+    return;
   if(e.button == Event::ButtonLeft && isMap()) {
     // on maps the left button acts on release, so dragging can pan the map instead (T14)
     leftDown = true;
@@ -163,10 +179,11 @@ void DocumentMenu::mouseDownEvent(MouseEvent& e) {
     dragPos  = e.pos();
     return;
     }
-  if(pinPress(e.pos(), e.button))
+  if(e.button == Event::ButtonRight) {
+    close(); // other documents (letters): right click closes; maps never do (popupPress)
     return;
-  if(e.button == Event::ButtonRight)
-    close();
+    }
+  pinPress(e.pos(), e.button);
   }
 
 void DocumentMenu::mouseUpEvent(MouseEvent& e) {
@@ -189,6 +206,7 @@ void DocumentMenu::mouseDragEvent(MouseEvent& e) {
   if(!dragging && d.x * d.x + d.y * d.y > DragThreshold * DragThreshold && pickerCellAt(pressPos) < 0) {
     // past the threshold the press is a pan, not a click; pins under the pointer are not hovered meanwhile
     dragging       = true;
+    menuOpen       = false;
     hoverPin       = -1;
     pickerHover    = -1;
     hoverZone      = -1;
@@ -241,6 +259,7 @@ auto DocumentMenu::viewRect(const std::vector<PageRect>& pgs) -> MapView::RectF 
   }
 
 void DocumentMenu::zoomBy(float factor, const Point& at) {
+  menuOpen = false;
   view.zoomAt(viewRect(pageLayout()), float(at.x), float(at.y), view.zoom * factor);
   pinHover(mousePos);
   update();
@@ -249,6 +268,7 @@ void DocumentMenu::zoomBy(float factor, const Point& at) {
 bool DocumentMenu::setMapZoom(float level, float u, float v) {
   if(!isMap())
     return false;
+  menuOpen = false;
   view.setCenter(level, u, v);
   pinHover(mousePos);
   update();
@@ -257,14 +277,11 @@ bool DocumentMenu::setMapZoom(float level, float u, float v) {
 
 void DocumentMenu::leftClick(const Point& pos) {
   syncPins();
-  auto           store = pinStore();
   const uint64_t now   = Application::tickCount();
   const Point    d     = pos - lastClick.pos;
   const int      slack = 2 * DragThreshold;
   if(lastClick.empty && now - lastClick.time <= DoubleClickMs && d.x * d.x + d.y * d.y <= slack * slack) {
-    // double click on an empty spot: show the whole map again; the pin the first click placed is removed
-    if(store != nullptr && lastClick.placed >= 0 && store->revision() == lastClick.revision)
-      removePin(lastClick.placed);
+    // double click on an empty spot: show the whole map again
     view.reset();
     lastClick = LastClick();
     pinHover(pos);
@@ -275,13 +292,16 @@ void DocumentMenu::leftClick(const Point& pos) {
   click.time  = now;
   click.pos   = pos;
   click.empty = inRectF(viewRect(pageLayout()), float(pos.x), float(pos.y)) && pickerCellAt(pos) < 0 && pinAt(pos) < 0;
-  const size_t count = hasPins() ? store->count(pinWorld) : 0;
-  pinPress(pos, Event::ButtonLeft);
-  if(click.empty && hasPins() && pickerOpen && store->count(pinWorld) == count + 1 && selectedPin == int(count)) {
-    click.placed   = selectedPin;
-    click.revision = store->revision();
-    }
+  const bool wasOpen = pickerOpen;
+  const bool handled = pinPress(pos, Event::ButtonLeft);
+  if(click.empty && !handled && !wasOpen)
+    leftClickMap(pos);
   lastClick = click;
+  }
+
+void DocumentMenu::leftClickMap(const Point&) {
+  // T4: click to zoom. A left click on empty parchment places no pin any more (D111 #1: pins come from the
+  // right-click menu); nothing happens here yet.
   }
 
 auto DocumentMenu::pageLayout() const -> std::vector<PageRect> {
@@ -370,12 +390,14 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     drawChests(p, viewR, pg.rect);
     drawNpcs(p, viewR, pg.rect);
     drawPins(p, viewR, pg.rect);
+    drawWaypoint(p, viewR, pg.rect);
     drawPlayer(p, viewR, pg.rect);
     }
   if(clip)
     p.popState();
   drawPicker(p);
   drawTooltip(p);
+  drawPopups(p);
   }
 
 static void drawHeroArrow(Painter& p, float cx, float cy, float dx, float dy, float size);
@@ -691,6 +713,7 @@ int DocumentMenu::pickerCellAt(const Point& pos) const {
   }
 
 void DocumentMenu::resetPinUi() {
+  closePopups();
   hoverPin     = -1;
   selectedPin  = -1;
   pickerPage   = 0;
@@ -761,7 +784,7 @@ void DocumentMenu::pickCell(int cell) {
   if(store == nullptr || selectedPin < 0)
     return;
   if(cell == PickerDelete) {
-    removePin(selectedPin);
+    requestRemovePin(selectedPin);
     return;
     }
   if(cell == PickerLabel) {
@@ -815,70 +838,43 @@ bool DocumentMenu::pinPress(const Point& pos, Event::MouseButton button) {
       update();
       return true;
       }
-    // an empty spot of a page inside the world bounds and the view: a new pin
-    auto       pgs   = pageLayout();
-    const auto viewR = viewRect(pgs);
-    float      lx = 0, ly = 0;
-    view.toLayout(viewR, float(pos.x), float(pos.y), lx, ly);
-    for(size_t pg = 0; pg < pgs.size() && inRectF(viewR, float(pos.x), float(pos.y)); ++pg) {
-      const auto pr = projRect(pgs[pg].rect);
-      float      wx = 0, wz = 0;
-      if(!MapProjection::inPage(pr, lx, ly) ||
-         !MapProjection::pageToWorld(pr, projRect(document.wbounds), lx, ly, wx, wz) ||
-         !MapProjection::inWorld(projRect(document.wbounds), wx, wz))
-        continue;
-      MapPins::Pin p;
-      p.x           = wx;
-      p.z           = wz;
-      p.type        = lastType;
-      const int idx = store->add(pinWorld, p);
-      if(idx >= 0) {
-        markPinsChanged();
-        selectedPin = idx;
-        pickerPage  = int(pg);
-        pickerOpen  = true;
-        hoverPin    = idx;
-        }
-      break;
-      }
-    update();
-    return true;
-    }
-
-  if(button == Event::ButtonRight) {
-    // on a pin: delete it and keep the document open; with the picker open: close the picker
-    const int pin = pinAt(pos);
-    if(pin >= 0) {
-      removePin(pin);
-      update();
-      return true;
-      }
-    if(pickerOpen) {
-      if(editingLabel)
-        commitLabelEdit();
-      resetPinUi();
-      update();
-      return true;
-      }
+    // an empty spot: nothing (leftClickMap); pins are placed from the context menu
     return false;
     }
-  return true;
+
+  return false;
   }
 
 void DocumentMenu::pinHover(const Point& pos) {
   syncPins();
-  mousePos       = pos;
+  mousePos = pos;
+  if(popupOpen()) {
+    // a popup is on top: only its own entries are hovered
+    menuHover     = menuOpen ? menuItemAt(pos) : -1;
+    confirmHover  = confirmOpen ? confirmCellAt(pos) : -1;
+    pickerHover   = -1;
+    hoverPin      = -1;
+    hoverWaypoint = false;
+    hoverZone      = -1;
+    hoverPlaceZone = -1;
+    hoverPlace     = -1;
+    hoverNpc.clear();
+    update();
+    return;
+    }
   const int cell = pickerCellAt(pos);
   const int pin  = cell >= 0 ? -1 : pinAt(pos);
-  if(cell != pickerHover || pin != hoverPin)
+  const bool wp  = cell < 0 && pin < 0 && waypointAt(pos);
+  if(cell != pickerHover || pin != hoverPin || wp != hoverWaypoint)
     update();
-  pickerHover = cell;
-  hoverPin    = pin;
+  pickerHover   = cell;
+  hoverPin      = pin;
+  hoverWaypoint = wp;
   if(hoverPin >= 0)
     update();
   // NPC tags where no pin is (T16); zones under the pointer (not over the picker); places only where no pin or NPC is
-  npcHover(pos, cell < 0 && pin < 0);
-  zoneHover(pos, cell < 0, cell < 0 && pin < 0 && hoverNpc.empty());
+  npcHover(pos, cell < 0 && pin < 0 && !wp);
+  zoneHover(pos, cell < 0, cell < 0 && pin < 0 && !wp && hoverNpc.empty());
   }
 
 bool DocumentMenu::pointerAt(float u, float v, Event::MouseButton button) {
@@ -891,10 +887,15 @@ bool DocumentMenu::pointerAt(float u, float v, Event::MouseButton button) {
   pinHover(pos);
   if(button == Event::ButtonNone)
     return true;
-  if(pinPress(pos, button))
+  if(popupPress(pos, button))
     return true;
-  if(button == Event::ButtonRight)
-    close();
+  if(button == Event::ButtonLeft) {
+    syncPins();
+    const bool wasOpen = pickerOpen;
+    if(!pinPress(pos, button) && !wasOpen)
+      leftClickMap(pos);
+    }
+  // right: popupPress always handles it on maps; pointerAt only runs on map documents with pins
   return true;
   }
 
@@ -904,6 +905,30 @@ auto DocumentMenu::pinUiState() const -> PinUiState {
   st.selected = pickerOpen ? selectedPin : -1;
   st.picker   = pickerOpen;
   st.editing  = editingLabel;
+  {
+    auto        pgs0 = pageLayout();
+    auto        frac = [&](float cx, float cy) {
+      const auto& page = pgs0[0].rect;
+      return PointF((cx - float(page.x)) / float(std::max(page.w, 1)), (cy - float(page.y)) / float(std::max(page.h, 1)));
+      };
+    Rect mp;
+    int  row = 0;
+    if(!pgs0.empty() && menuLayout(mp, row)) {
+      st.menu     = true;
+      st.menuKind = menuKind == MenuKind::Pin ? "pin" : menuKind == MenuKind::Waypoint ? "waypoint" : "empty";
+      int i       = 0;
+      for(auto& it : menuItems()) {
+        st.menuCells.emplace_back(it.id, frac(float(mp.x + mp.w / 2), float(mp.y + i * row + row / 2)));
+        ++i;
+        }
+      }
+    Rect cp, cd, cc;
+    if(!pgs0.empty() && confirmLayout(cp, cd, cc)) {
+      st.confirm = true;
+      st.confirmCells.emplace_back("delete", frac(float(cd.x + cd.w / 2), float(cd.y + cd.h / 2)));
+      st.confirmCells.emplace_back("cancel", frac(float(cc.x + cc.w / 2), float(cc.y + cc.h / 2)));
+      }
+  }
   Rect panel;
   int  cell = 0;
   auto pgs  = pageLayout();
@@ -1054,7 +1079,15 @@ void DocumentMenu::drawPicker(Painter& p) {
 void DocumentMenu::drawTooltip(Painter& p) {
   auto        store = pinStore();
   std::string text;
-  if(hasPins() && store != nullptr && hoverPin >= 0 && size_t(hoverPin) < store->count(pinWorld)) {
+  if(popupOpen())
+    return;
+  if(hoverWaypoint) {
+    text = "Waypoint";
+    if(auto game = Gothic::inst().gameSession())
+      if(auto& wp = game->mapWaypoint().get(); wp && !wp->label.empty())
+        text += ": " + MapPins::labelToCp1252(wp->label);
+    }
+  else if(hasPins() && store != nullptr && hoverPin >= 0 && size_t(hoverPin) < store->count(pinWorld)) {
     if(pickerOpen && hoverPin == selectedPin)
       return;
     auto& pin = store->pins(pinWorld)[size_t(hoverPin)];
@@ -1097,6 +1130,322 @@ void DocumentMenu::drawTooltip(Painter& p) {
     r.y = mousePos.y - r.h - pad;
   fillBox(p, float(r.x), float(r.y), float(r.x + r.w), float(r.y + r.h), Color(0.08f, 0.06f, 0.04f, 0.88f));
   fnt.drawText(p, r.x + pad, r.y + pad + fnt.pixelSize(), text);
+  }
+
+// --- context menu, waypoint, delete confirmation (L15-T3, D111 #1 #7 #8; D113: English texts) ---
+
+void DocumentMenu::closePopups() {
+  menuOpen     = false;
+  menuHover    = -1;
+  menuPin      = -1;
+  confirmOpen  = false;
+  confirmPin   = -1;
+  confirmHover = -1;
+  }
+
+auto DocumentMenu::menuItems() const -> std::vector<MenuItem> {
+  switch(menuKind) {
+    case MenuKind::Pin:      return {{"remove", "Remove pin"}};
+    case MenuKind::Waypoint: return {{"remove", "Remove waypoint"}};
+    case MenuKind::Empty:    break;
+    }
+  return {{"pin", "Pin"}, {"waypoint", "Waypoint"}};
+  }
+
+bool DocumentMenu::popupPress(const Point& pos, Event::MouseButton button) {
+  if(!active || !isMap() || (button != Event::ButtonLeft && button != Event::ButtonRight))
+    return false;
+  syncPins(); // a changed pin store closes the popups, their pin indices would be stale
+  mousePos = pos;
+  if(confirmOpen) {
+    // modal: a click on Delete deletes; Cancel, any other click or the right button cancels
+    const int pin = confirmPin;
+    const int c   = confirmCellAt(pos);
+    confirmOpen   = false;
+    confirmPin    = -1;
+    confirmHover  = -1;
+    if(button == Event::ButtonLeft && c == 0)
+      removePin(pin);
+    update();
+    return true;
+    }
+  if(menuOpen) {
+    const int i = button == Event::ButtonLeft ? menuItemAt(pos) : -1;
+    if(i >= 0)
+      chooseMenuItem(i);
+    else
+      menuOpen = false;
+    menuHover = -1;
+    pinHover(pos);
+    update();
+    return true;
+    }
+  if(button == Event::ButtonRight) {
+    // never closes the map (D111 #8): closes the picker, else opens the context menu
+    if(pickerOpen) {
+      if(editingLabel)
+        commitLabelEdit();
+      resetPinUi();
+      update();
+      return true;
+      }
+    openContextMenu(pos);
+    update();
+    return true;
+    }
+  return false;
+  }
+
+void DocumentMenu::openContextMenu(const Point& pos) {
+  menuOpen = false;
+  if(!hasPins())
+    return;
+  const int pin = pinAt(pos, &menuPage);
+  if(pin >= 0) {
+    menuKind = MenuKind::Pin;
+    menuPin  = pin;
+    }
+  else if(waypointAt(pos)) {
+    menuKind = MenuKind::Waypoint;
+    }
+  else {
+    // an empty spot of a page inside the world bounds and the view
+    auto       pgs   = pageLayout();
+    const auto viewR = viewRect(pgs);
+    if(!inRectF(viewR, float(pos.x), float(pos.y)))
+      return;
+    float lx = 0, ly = 0;
+    view.toLayout(viewR, float(pos.x), float(pos.y), lx, ly);
+    bool found = false;
+    for(size_t pg = 0; pg < pgs.size() && !found; ++pg) {
+      const auto pr = projRect(pgs[pg].rect);
+      if(!MapProjection::inPage(pr, lx, ly) ||
+         !MapProjection::pageToWorld(pr, projRect(document.wbounds), lx, ly, menuWx, menuWz) ||
+         !MapProjection::inWorld(projRect(document.wbounds), menuWx, menuWz))
+        continue;
+      menuPage = int(pg);
+      found    = true;
+      }
+    if(!found)
+      return;
+    menuKind = MenuKind::Empty;
+    }
+  menuOpen  = true;
+  menuAt    = pos;
+  menuHover = -1;
+  }
+
+void DocumentMenu::placePin(float wx, float wz, int page) {
+  auto store = pinStore();
+  if(!hasPins() || store == nullptr)
+    return;
+  MapPins::Pin p;
+  p.x           = wx;
+  p.z           = wz;
+  p.type        = lastType;
+  const int idx = store->add(pinWorld, p); // refused at the 200 pin cap
+  if(idx < 0)
+    return;
+  markPinsChanged();
+  selectedPin = idx;
+  pickerPage  = page;
+  pickerOpen  = true;
+  hoverPin    = idx;
+  }
+
+void DocumentMenu::chooseMenuItem(int item) {
+  auto items = menuItems();
+  if(item < 0 || size_t(item) >= items.size())
+    return;
+  const std::string id   = items[size_t(item)].id;
+  const MenuKind    kind = menuKind;
+  const int         pin  = menuPin;
+  menuOpen = false;
+  menuPin  = -1;
+  if(id == "pin") {
+    placePin(menuWx, menuWz, menuPage);
+    }
+  else if(id == "waypoint") {
+    // one waypoint: a new one replaces the old one. GameSession::flushMapShared() writes it (revision based)
+    if(auto game = Gothic::inst().gameSession())
+      game->mapWaypoint().set(pinWorld, menuWx, menuWz);
+    }
+  else if(id == "remove") {
+    if(kind == MenuKind::Pin)
+      requestRemovePin(pin);
+    else if(auto game = Gothic::inst().gameSession())
+      game->mapWaypoint().clear();
+    }
+  }
+
+void DocumentMenu::requestRemovePin(int index) {
+  auto store = pinStore();
+  if(store == nullptr || index < 0 || size_t(index) >= store->count(pinWorld))
+    return;
+  menuOpen     = false;
+  confirmOpen  = true;
+  confirmPin   = index;
+  confirmHover = -1;
+  }
+
+bool DocumentMenu::menuLayout(Rect& panel, int& row) const {
+  if(!menuOpen)
+    return false;
+  const float scale = Gothic::interfaceScale(this);
+  const auto& fnt   = Resources::font(scale);
+  const int   pad   = int(4.f * scale);
+  row               = fnt.pixelSize() + 2 * pad;
+  int tw            = 0;
+  for(auto& it : menuItems())
+    tw = std::max(tw, fnt.textSize(it.text).w);
+  panel.w = tw + 4 * pad;
+  panel.h = row * int(menuItems().size());
+  panel.x = std::clamp(menuAt.x, 0, std::max(0, w() - panel.w));
+  panel.y = std::clamp(menuAt.y, 0, std::max(0, h() - panel.h));
+  return true;
+  }
+
+int DocumentMenu::menuItemAt(const Point& pos) const {
+  Rect panel;
+  int  row = 0;
+  if(!menuLayout(panel, row) || pos.x < panel.x || pos.x >= panel.x + panel.w || pos.y < panel.y ||
+     pos.y >= panel.y + panel.h)
+    return -1;
+  return (pos.y - panel.y) / std::max(row, 1);
+  }
+
+bool DocumentMenu::confirmLayout(Rect& panel, Rect& del, Rect& cancel) const {
+  if(!confirmOpen)
+    return false;
+  const float scale = Gothic::interfaceScale(this);
+  const auto& fnt   = Resources::font(scale);
+  const int   pad   = int(4.f * scale);
+  const int   bw    = std::max(fnt.textSize("Delete").w, fnt.textSize("Cancel").w) + 4 * pad;
+  const int   bh    = fnt.pixelSize() + 2 * pad;
+  panel.w           = std::max(fnt.textSize("Delete pin?").w + 6 * pad, 2 * bw + 3 * pad);
+  panel.h           = bh + 2 * pad + bh + 2 * pad; // title row, button row
+  panel.x           = (w() - panel.w) / 2;
+  panel.y           = (h() - panel.h) / 2;
+  const int by      = panel.y + panel.h - bh - pad;
+  del               = Rect(panel.x + (panel.w - 2 * bw - pad) / 2, by, bw, bh);
+  cancel            = Rect(del.x + bw + pad, by, bw, bh);
+  return true;
+  }
+
+int DocumentMenu::confirmCellAt(const Point& pos) const {
+  Rect panel, del, cancel;
+  if(!confirmLayout(panel, del, cancel))
+    return -1;
+  auto in = [&](const Rect& r) { return pos.x >= r.x && pos.x < r.x + r.w && pos.y >= r.y && pos.y < r.y + r.h; };
+  return in(del) ? 0 : in(cancel) ? 1 : -1;
+  }
+
+bool DocumentMenu::waypointScreenPos(const MapView::RectF& viewR, const Rect& page, PointF& out) const {
+  auto game = Gothic::inst().gameSession();
+  if(!hasPins() || game == nullptr)
+    return false;
+  auto& wp = game->mapWaypoint().get();
+  if(!wp || wp->world != pinWorld)
+    return false;
+  PointF l;
+  if(!MapProjection::worldToPage(projRect(page), projRect(document.wbounds), wp->x, wp->z, l.x, l.y) ||
+     !MapProjection::inPage(projRect(page), l.x, l.y))
+    return false;
+  view.toScreen(viewR, l.x, l.y, out.x, out.y);
+  return inRectF(viewR, out.x, out.y);
+  }
+
+// the flag is drawn larger than a pin so a single marker stands out on the whole map
+static constexpr float WaypointScale = 1.6f;
+
+bool DocumentMenu::waypointAt(const Point& pos) const {
+  auto       pgs   = pageLayout();
+  const auto viewR = viewRect(pgs);
+  const float r    = pinRadius() * WaypointScale;
+  const float hit  = r * 2.2f + 4.f * Gothic::interfaceScale(this);
+  for(auto& pg : pgs) {
+    PointF c;
+    if(!waypointScreenPos(viewR, pg.rect, c))
+      continue;
+    // the flag stands above its point: hit the middle of pole and flag
+    const float dx = c.x - float(pos.x), dy = c.y - r * 1.4f - float(pos.y);
+    if(dx * dx + dy * dy <= hit * hit)
+      return true;
+    }
+  return false;
+  }
+
+void DocumentMenu::drawWaypoint(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  PointF c;
+  if(!waypointScreenPos(viewR, page, c))
+    return;
+  const float r = pinRadius() * WaypointScale;
+  const float o = std::max(1.5f, r * 0.22f);
+  const Color dark(0.04f, 0.1f, 0.12f, 1.f);
+  const Color teal(0.1f, 0.85f, 0.85f, 1.f);
+  const auto  sp = view.toScreen(viewR, rectF(page));
+  const float x0 = std::max(sp.x, viewR.x), y0 = std::max(sp.y, viewR.y);
+  const float x1 = std::min(sp.x + sp.w, viewR.x + viewR.w), y1 = std::min(sp.y + sp.h, viewR.y + viewR.h);
+  p.pushState();
+  p.setScissor(int(x0), int(y0), int(x1 - x0), int(y1 - y0));
+  if(hoverWaypoint)
+    fillCircle(p, c.x, c.y - r * 1.4f, r * 2.2f + o * 2.f, Color(1.f, 1.f, 0.85f, 0.45f));
+  // a flag on a pole standing on a small diamond, a teal that no pin type uses
+  const float top = c.y - r * 3.f;
+  const PointF baseOut[4] = {PointF(c.x, c.y - r * 0.6f - o), PointF(c.x + r * 0.8f + o, c.y), PointF(c.x, c.y + r * 0.6f + o),
+                             PointF(c.x - r * 0.8f - o, c.y)};
+  const PointF base[4]    = {PointF(c.x, c.y - r * 0.6f), PointF(c.x + r * 0.8f, c.y), PointF(c.x, c.y + r * 0.6f),
+                             PointF(c.x - r * 0.8f, c.y)};
+  fillPolygon(p, baseOut, 4, dark);
+  fillPolygon(p, base, 4, teal);
+  fillBox(p, c.x - o * 0.5f - o * 0.6f, top - o * 0.6f, c.x + o * 0.5f + o * 0.6f, c.y, dark);
+  const PointF flagOut[3] = {PointF(c.x - o * 0.5f, top - o * 1.4f), PointF(c.x + r * 2.1f + o * 1.6f, top + r * 0.8f),
+                             PointF(c.x - o * 0.5f, top + r * 1.6f + o * 1.4f)};
+  const PointF flag[3]    = {PointF(c.x, top), PointF(c.x + r * 2.1f, top + r * 0.8f), PointF(c.x, top + r * 1.6f)};
+  fillPolygon(p, flagOut, 3, dark);
+  fillPolygon(p, flag, 3, teal);
+  fillBox(p, c.x - o * 0.5f, top, c.x + o * 0.5f, c.y, teal);
+  p.popState();
+  }
+
+void DocumentMenu::drawPopups(Painter& p) {
+  const float scale = Gothic::interfaceScale(this);
+  const auto& fnt   = Resources::font(scale);
+  const int   pad   = int(4.f * scale);
+  const Color back(0.08f, 0.06f, 0.04f, 0.92f);
+  Rect        panel;
+  int         row = 0;
+  if(menuLayout(panel, row)) {
+    fillBox(p, float(panel.x - 1), float(panel.y - 1), float(panel.x + panel.w + 1), float(panel.y + panel.h + 1),
+            Color(0.85f, 0.7f, 0.35f, 0.9f));
+    fillBox(p, float(panel.x), float(panel.y), float(panel.x + panel.w), float(panel.y + panel.h), back);
+    int i = 0;
+    for(auto& it : menuItems()) {
+      const int y = panel.y + i * row;
+      if(i == menuHover)
+        fillBox(p, float(panel.x + 1), float(y + 1), float(panel.x + panel.w - 1), float(y + row - 1),
+                Color(1.f, 1.f, 1.f, 0.22f));
+      fnt.drawText(p, panel.x + 2 * pad, y + pad + fnt.pixelSize(), it.text);
+      ++i;
+      }
+    }
+  Rect cp, cd, cc;
+  if(confirmLayout(cp, cd, cc)) {
+    fillBox(p, 0.f, 0.f, float(w()), float(h()), Color(0.f, 0.f, 0.f, 0.35f));
+    fillBox(p, float(cp.x - 1), float(cp.y - 1), float(cp.x + cp.w + 1), float(cp.y + cp.h + 1),
+            Color(0.85f, 0.7f, 0.35f, 0.9f));
+    fillBox(p, float(cp.x), float(cp.y), float(cp.x + cp.w), float(cp.y + cp.h), back);
+    const char* title = "Delete pin?";
+    fnt.drawText(p, cp.x + (cp.w - fnt.textSize(title).w) / 2, cp.y + 2 * pad + fnt.pixelSize(), title);
+    for(int i = 0; i < 2; ++i) {
+      const Rect& b = i == 0 ? cd : cc;
+      fillBox(p, float(b.x), float(b.y), float(b.x + b.w), float(b.y + b.h),
+              i == confirmHover ? Color(1.f, 1.f, 1.f, 0.28f) : Color(1.f, 1.f, 1.f, 0.1f));
+      const char* txt = i == 0 ? "Delete" : "Cancel";
+      auto&       f   = Resources::font(i == 0 ? Resources::FontType::Red : Resources::FontType::Normal, scale);
+      f.drawText(p, b.x + (b.w - f.textSize(txt).w) / 2, b.y + pad + f.pixelSize(), txt);
+      }
+    }
   }
 
 // --- map zones (T15) ---
