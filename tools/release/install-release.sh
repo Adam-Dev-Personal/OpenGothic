@@ -1,14 +1,16 @@
 #!/bin/zsh
-# Installs a published release of the fork as the stable app, or rolls back.
+# Installs a published release of the fork (or, with --local, a final release
+# built on this machine that is never published) as the stable app, or rolls back.
 #
 #   AGENTS MUST NOT RUN THIS SCRIPT (CLAUDE.md, hard rule 2). Only the user
-#   runs it, after publishing a release. Agents may test it only with
-#   OG_INSTALL_APP_DIR, OG_INSTALL_DATA_DIR and OG_BACKUP_DIR pointing to
-#   scratch dirs, and --from-file.
+#   runs it, after publishing a release or for a local release. Agents may test
+#   it only with OG_INSTALL_APP_DIR, OG_INSTALL_DATA_DIR and OG_BACKUP_DIR all
+#   pointing to scratch dirs, with --from-file or --local.
 #
 # Install (<tag> is fork-v<major>.<minor>.<patch>):
 #   1. takes the zip and its .sha256 only from a published (not draft, not
-#      prerelease) GitHub release of Adam-Dev-Personal/OpenGothic,
+#      prerelease) GitHub release of Adam-Dev-Personal/OpenGothic; with --local
+#      from the given zip and the .sha256 next to it (see below),
 #   2. checks the sha256, the bundle id, the version and the signature,
 #   3. prints the plan and asks for confirmation (y/N),
 #   4. backs up the current OpenGothic.app (ditto) and copies save_slot_*.sav,
@@ -26,11 +28,17 @@
 #
 # Usage:
 #   tools/release/install-release.sh [-n] <tag>                       install a release
+#   tools/release/install-release.sh [-n] --local <zip>               install a local final release
 #   tools/release/install-release.sh [-n] rollback <backup> [--with-saves]
 #   tools/release/install-release.sh list                             list backups
 #   tools/release/install-release.sh [-n] --from-file <zip> [<tag>]   tests only, see below
 #
 #   -n           dry run: download and check, print the plan, change nothing
+#   --local      install a final release built by make-release.sh and not published
+#                (D-032): OpenGothic-<X.Y.Z>-macos-<arch>.zip with its .sha256 next
+#                to it. Same checks, question and backup as for <tag>, no GitHub.
+#                Also refuses release candidates and binaries with the debug
+#                interface. Takes no <tag>: the version comes from the file name.
 #   --from-file  install a local zip (with <zip>.sha256 next to it) instead of a
 #                GitHub release. Allowed only when OG_INSTALL_APP_DIR is not
 #                /Applications and OG_INSTALL_DATA_DIR is not the real data dir.
@@ -62,6 +70,7 @@ DRY=0
 MODE="install"
 TAG=""
 FROM_FILE=""
+LOCAL_FILE=""
 ROLLBACK_SRC=""
 WITH_SAVES=0
 
@@ -69,8 +78,9 @@ while (( $# > 0 )); do
   case "$1" in
     -n|--dry-run) DRY=1; shift ;;
     --from-file) (( $# >= 2 )) || die "--from-file needs a zip"; FROM_FILE="$2"; shift 2 ;;
+    --local) (( $# >= 2 )) && [[ -n "$2" ]] || die "--local needs a zip"; LOCAL_FILE="$2"; shift 2 ;;
     --with-saves) WITH_SAVES=1; shift ;;
-    -h|--help) sed -n '2,39p' "${0:A}"; exit 0 ;;
+    -h|--help) sed -n '2,51p' "${0:A}"; exit 0 ;;
     rollback) MODE="rollback"; shift ;;
     list) MODE="list"; shift ;;
     -*) die "unknown option: $1 (see --help)" ;;
@@ -101,6 +111,12 @@ if [[ -n "$FROM_FILE" ]]; then
   same "$DATA" "${REAL_DATA:A}"   && die "--from-file is for tests only: set OG_INSTALL_DATA_DIR to a scratch dir"
 fi
 
+if [[ -n "$LOCAL_FILE" ]]; then
+  [[ "$MODE" == "install" ]] || die "--local works only for installs"
+  [[ -z "$FROM_FILE" ]] || die "--local and --from-file exclude each other"
+  [[ -z "$TAG" ]] || die "--local takes no tag (the version comes from the zip's name): $TAG"
+fi
+
 plist() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null }
 
 describe_app() {   # <app> -> "id version"
@@ -116,6 +132,15 @@ game_running() {
     [[ "$l" == "$APP/Contents/MacOS/"* ]] && return 0
   done
   return 1
+}
+
+refuse_running() { game_running && die "OpenGothic is running from $APP. Quit the game first.${1:+ $1}"; return 0 }
+
+# No data dir means no saves to back up, which must not pass as "0 saves".
+check_data() {
+  [[ -d "$DATA" ]] || die "data dir does not exist, so the saves cannot be backed up: $DATA"
+  [[ -r "$DATA" && -x "$DATA" ]] && ls "$DATA" >/dev/null 2>&1 \
+    || die "data dir is not readable for $(id -un), so the saves cannot be backed up: $DATA"
 }
 
 confirm() {
@@ -189,9 +214,16 @@ keep_bak() {
 }
 
 # Replaces $APP with the bundle at $1 (same volume moves, so a failure leaves the old app).
+# The current app is already backed up in $BK. HUP, INT and TERM are ignored during the
+# swap (also by the mv processes), so an interrupt cannot leave $APP missing.
 replace_app() {
   local src="$1" new="$APP_DIR/.OpenGothic.app.installing.$$" old="$APP_DIR/.OpenGothic.app.replaced.$$"
   ditto "$src" "$new" || { rm -rf "$new"; die "cannot copy the new app into $APP_DIR" }
+  trap '' HUP INT TERM
+  if game_running; then
+    rm -rf "$new"
+    die "OpenGothic was started from $APP meanwhile. Quit the game and run this again; the app was not replaced (backup made: $BK)."
+  fi
   if [[ -d "$APP" ]]; then
     mv "$APP" "$old" || { rm -rf "$new"; die "cannot move the current app aside" }
   fi
@@ -201,18 +233,28 @@ replace_app() {
     die "cannot move the new app into place; the old app is unchanged"
   fi
   [[ -d "$old" ]] && rm -rf "$old"   # backed up and verified before
+  trap - HUP INT TERM
   # Tell LaunchServices about the new bundle (not for scratch dirs in tests).
   same "$APP_DIR" "$REAL_APP_DIR" \
     && /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null
-  codesign --verify --deep --strict "$APP" || die "installed app fails the signature check: $APP"
+  if ! codesign --verify --deep --strict "$APP"; then
+    local msg="installed app fails the signature check: $APP"
+    [[ "$MODE" == "rollback" ]] && msg+=$'\n'"  it was restored from $SRC, which may be damaged$( (( WITH_SAVES )) && print '; the saves were not restored')"
+    if [[ -d "$BK/$APP_NAME" ]]; then
+      msg+=$'\n'"  the app from before is in the backup $BK"
+      msg+=$'\n'"  put it back with: tools/release/install-release.sh rollback \"$BK\""
+    else
+      msg+=$'\n'"  the backup $BK holds no app (none was installed before)"
+    fi
+    die "$msg"
+  fi
   info "installed $APP ($(describe_app "$APP"))"
 }
 
 check_writable() {
   [[ -w "$APP_DIR" ]] || die "$APP_DIR is not writable for $(id -un)"
   [[ ! -e "$APP" || -w "$APP" ]] || die "$APP is not writable for $(id -un)"
-  game_running && die "OpenGothic is running from $APP. Quit the game first."
-  return 0
+  refuse_running
 }
 
 # --- list --------------------------------------------------------------------
@@ -241,7 +283,7 @@ if [[ "$MODE" == "rollback" ]]; then
   restore=()
   if (( WITH_SAVES )); then
     [[ -d "$SRC/data" ]] || die "backup has no saves (no $SRC/data)"
-    [[ -d "$DATA" ]] || die "data dir does not exist: $DATA"
+    check_data
     restore=("${(@f)$(save_files "$SRC/data")}")
     restore=(${restore:#})
   fi
@@ -260,6 +302,7 @@ if [[ "$MODE" == "rollback" ]]; then
   (( DRY )) && { info "dry run: nothing changed"; exit 0 }
   check_writable
   confirm "Roll back $APP?" || die "aborted, nothing changed"
+  refuse_running "Nothing changed."
 
   make_backup "$BK" "before rollback to $SRC" "$WITH_SAVES"
   replace_app "$SRC/$APP_NAME"
@@ -289,14 +332,28 @@ if [[ -n "$TAG" ]]; then
   [[ "$TAG" =~ '^fork-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] \
     || die "tag must be fork-v<major>.<minor>.<patch> (release candidates are never installed): $TAG"
   WANT_VERSION="${TAG#fork-v}"
+  WANT_FROM="the tag $TAG"
+elif [[ -n "$LOCAL_FILE" ]]; then
+  LOCAL_FILE="${LOCAL_FILE:A}"
+  [[ "${LOCAL_FILE:t}" =~ '^OpenGothic-((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-macos-[A-Za-z0-9_]+\.zip$' ]] \
+    || die "--local needs a final release OpenGothic-<major>.<minor>.<patch>-macos-<arch>.zip (release candidates are never installed): ${LOCAL_FILE:t}"
+  WANT_VERSION="${match[1]}"
+  WANT_FROM="the file name ${LOCAL_FILE:t}"
 else
   [[ -n "$FROM_FILE" ]] || die "missing <tag> (e.g. fork-v1.0.0); see --help"
   WANT_VERSION=""
+  WANT_FROM=""
 fi
 
 for tool in ditto shasum plutil codesign; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
+
+check_data
+
+if [[ -n "$LOCAL_FILE" ]]; then
+  command -v nm >/dev/null 2>&1 || die "missing tool: nm (xcode-select --install)"
+fi
 
 TMP="$(mktemp -d -t opengothic-install)" || die "mktemp failed"
 trap 'rm -rf "$TMP"' EXIT
@@ -307,6 +364,10 @@ if [[ -n "$FROM_FILE" ]]; then
   [[ -f "$FROM_FILE" && -f "$FROM_FILE.sha256" ]] || die "need $FROM_FILE and $FROM_FILE.sha256"
   cp "$FROM_FILE" "$FROM_FILE.sha256" "$TMP/dl/" || die "cannot copy $FROM_FILE"
   SOURCE="local file $FROM_FILE (test)"
+elif [[ -n "$LOCAL_FILE" ]]; then
+  [[ -f "$LOCAL_FILE" && -f "$LOCAL_FILE.sha256" ]] || die "need $LOCAL_FILE and $LOCAL_FILE.sha256"
+  cp "$LOCAL_FILE" "$LOCAL_FILE.sha256" "$TMP/dl/" || die "cannot copy $LOCAL_FILE"
+  SOURCE="local release $LOCAL_FILE (not published)"
 else
   command -v gh >/dev/null 2>&1 || die "missing tool: gh (brew install gh, then gh auth login)"
   meta="$(gh release view "$TAG" --repo "$REPO_SLUG" --json tagName,isDraft,isPrerelease \
@@ -340,13 +401,24 @@ new_exe="$(plist "$NEW" CFBundleExecutable)"
 [[ "$new_id" == "$BUNDLE_ID" ]] || die "bundle id is '${new_id:-none}', expected $BUNDLE_ID"
 [[ -n "$new_ver" ]] || die "bundle has no OpenGothicForkVersion"
 if [[ -n "$WANT_VERSION" ]]; then
-  [[ "$new_ver" == "$WANT_VERSION" ]] || die "bundle version $new_ver does not match the tag $TAG"
+  [[ "$new_ver" == "$WANT_VERSION" ]] || die "bundle version $new_ver does not match $WANT_FROM"
 elif [[ "$new_ver" == *-* ]]; then
   info "note: $new_ver is a release candidate (allowed only with --from-file in tests)"
 fi
 [[ -n "$new_exe" && -x "$NEW/Contents/MacOS/$new_exe" ]] || die "bundle executable missing: $new_exe"
 file -b "$NEW/Contents/MacOS/$new_exe" | grep -q "Mach-O" || die "bundle executable is not a Mach-O binary"
 codesign --verify --deep --strict "$NEW" || die "signature check of $APP_NAME failed"
+if [[ -n "$LOCAL_FILE" ]]; then
+  # No publishing step vouches for a local zip, so check what make-release.sh promises
+  # for finals: no debug interface (symbols, and its log texts in case of a stripped binary).
+  syms="$(nm -C "$NEW/Contents/MacOS/$new_exe" 2>/dev/null)" && [[ -n "$syms" ]] \
+    || die "cannot read the symbols of $new_exe, so the debug interface cannot be ruled out"
+  if print -r -- "$syms" | grep -i debuginterface >/dev/null \
+     || LC_ALL=C grep -aF 'debug-interface: ' "$NEW/Contents/MacOS/$new_exe" >/dev/null; then
+    die "the binary contains the debug interface (release candidate or dev build). Only finals are installed."
+  fi
+  [[ "$(plist "$NEW" CFBundleGetInfoString)" != *"release candidate"* ]] || die "the bundle says it is a release candidate"
+fi
 # The app is ad-hoc signed, not notarized: a quarantine flag would make
 # Gatekeeper block it. The download was checked against its sha256 above.
 xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
@@ -359,6 +431,9 @@ info "install plan:"
 info "  source       $SOURCE"
 info "  download     $ZIP_NAME (sha256 $SUM, verified)"
 info "  new app      $new_id $new_ver (commit $(plist "$NEW" OpenGothicForkCommit | cut -c1-8)), signature ok"
+if [[ -n "$LOCAL_FILE" ]]; then
+  info "  checked      final version, no debug interface; hint table: $([[ -f "$NEW/Contents/Resources/hints.tsv" ]] && print included || print none)"
+fi
 info "  current app  $APP ($(describe_app "$APP"))"
 info "  backup to    $BK"
 info "                 $APP_NAME (ditto copy of the current app)"
@@ -367,6 +442,7 @@ info "  then         replace $APP"
 (( DRY )) && { info "dry run: nothing changed"; exit 0 }
 check_writable
 confirm "Replace $APP with OpenGothic fork $new_ver?" || die "aborted, nothing changed"
+refuse_running "Nothing changed."
 
 make_backup "$BK" "install of $new_ver ($SOURCE)" 1
 replace_app "$NEW"

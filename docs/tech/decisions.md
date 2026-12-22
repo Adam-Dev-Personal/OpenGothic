@@ -398,6 +398,18 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - A log row with a stored decision is always shown, and goes into `hints.tsv` when accepted. A hidden log hint that is never decided is not in the decisions export, so a table built from that export does not contain it, even if it was proposed as `accept`.
 
+## D-032 Local install of unpublished releases
+
+- Date: 2026-12-22
+- Status: accepted; extends D-016 (install only from a published GitHub release)
+- Decided by: D113 (no public release of a bundle with the locally generated hint table) and dev-lead L15 (explicit local mode, same checks; implemented in L15-T8)
+
+**Context** - From 1.0.6 the release bundle holds `hints.tsv`, generated on the owner's machine from the game data (D-025). That bundle is not published, but `install-release.sh` took releases only from GitHub, and `--from-file` is a test option that is refused on the real paths.
+
+**Decision** - `install-release.sh --local <zip>` installs a final release built by `make-release.sh` from the disk. It is a source of its own next to `<tag>` and shares everything after the download with it: sha256 from `<zip>.sha256`, zip contents, bundle id, version, executable, signature, plan, `y/N`, refusal while the game runs, backup of app and saves, swap. On top it accepts only the name `OpenGothic-X.Y.Z-macos-<arch>.zip` with the same version in the bundle, and refuses release candidates and binaries with the debug interface, since no published release vouches for the zip. `--from-file` stays test-only and refused on the real paths; the checks for `<tag>` are unchanged.
+
+**Consequences** - [release.md](release.md#install-a-local-unpublished-release---local). Only the user runs it; agents test it with scratch dirs. The `.sha256` next to the zip proves integrity, not origin. Releases without the hint table can still be published and installed by tag.
+
 ## D-033 Hint targets as precise as the dialog, corrected by local overrides
 
 - Date: 2026-12-22
