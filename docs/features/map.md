@@ -111,6 +111,7 @@ Details on this page may change while the feature is built; the page is updated 
 *(L15-H3)*
 
 - When the map opens for a new hint, it zooms to the target and highlights its area. Several targets are fitted into the view together. You can zoom and pan as usual; Esc closes the map right away unless you moved the view first (then it steps back first, as always).
+- When the line only says roughly where something is, the map tints the whole area (one or several zones) in magenta. The tint is strong for the hint you just heard and when you hover its marker, faint later. If the hint also names an exact spot or person inside that area, only the marker shows. The tint never uncovers fog.
 - Each target has a marker with a magenta ring, which pulses while the map is open for that hint: a pin head for a place or area, the friendly icon for a person, the enemy icon for a group of monsters, the loot icon for an item. Hover it for its English name (`Hint: ...`).
 - The markers **stay**: every time you open the map later, the hints of the world you are in are marked. A hint about another world shows when you are there.
 - Markers show on unexplored (fogged) ground too, but they do not uncover it and do not discover zones.

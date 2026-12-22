@@ -135,10 +135,19 @@ class GameSession final {
       bool                 resolved = false; // x/z are set
       bool                 pending  = false; // of the hint whose banner or map shows now
       bool                 table    = false; // from the hint table row, else the stored target only
+      bool                 approx   = false; // place target without that place: x/z are the zone's label point
       uint32_t             npc      = uint32_t(-1);
       size_t               symbol   = size_t(-1);
       };
     auto mapHintMarkers() -> const std::vector<MapHintMarker>&;
+
+    // zones highlighted for those markers (L15-T7b), rebuilt with them; outline and triangles in world x/z
+    struct MapHintArea {
+      MapHintMarkers::Area             area;
+      std::span<const MapZones::Point> outline;
+      std::vector<uint16_t>            triangles; // index triples into outline
+      };
+    auto mapHintAreas() -> const std::vector<MapHintArea>&;
 
     MapChests&       mapChests() { return chests; }
     const MapChests& mapChests() const { return chests; }
@@ -235,6 +244,7 @@ class GameSession final {
     HintRuntime                      hintRun;
     struct HintMarkerCache {
       std::vector<MapHintMarker> markers;
+      std::vector<MapHintArea>   areas;
       const World*               world = nullptr;
       std::string                pending;
       uint64_t                   hintRev  = 0;

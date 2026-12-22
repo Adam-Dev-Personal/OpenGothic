@@ -386,3 +386,14 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - [hints.md](hints.md#map-markers), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers), [debug-interface.md](debug-interface.md). Old saves and 1.0.5 are unaffected. Limits: without the table only the stored first target shows; an NPC or item not in the world has no own marker; the marker shows the current state, not the state at unlock time; other worlds show only there. The debug manifest is now two string arrays joined at run time, because MSVC limits one concatenated literal to 64 KiB.
 
+## D-034 Zone targets show as highlighted areas
+
+- Date: 2026-12-22
+- Status: accepted; builds on D-030
+- Decided by: owner (a broad description shows the general area, a precise one the person or spot) and dev-lead L15 (area = `zone:` targets, no table format change; implemented in L15-T7b)
+
+**Context** - D-030 marks a `zone:` target with a pin at the zone's label, which looks as exact as a person or a spot.
+
+**Decision** - Each `zone:` target tints the whole zone; several per row make a larger area. A more precise target of the same hint inside the zone suppresses the tint. No new key kind, no schema version: older builds read the same table and show pins.
+
+**Consequences** - [hints.md](hints.md#areas), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers). Areas are whole map zones; a finer area (circle, sub-zone) would need a new key kind and schema 2, which older builds would reject as a whole table. Without the table only the stored first target shows.

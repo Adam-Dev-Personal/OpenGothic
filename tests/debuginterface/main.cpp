@@ -598,6 +598,9 @@ static void testManifest() {
   auto& hintMarker = mapHints["properties"]["markers"]["items"]["properties"];
   for(const char* k : {"id", "kind", "target", "x", "z", "resolved", "pending", "source"})
     CHECK(hintMarker.HasMember(k));
+  auto& hintArea = mapHints["properties"]["areas"]["items"]["properties"];
+  for(const char* k : {"zone", "hints", "pending"})
+    CHECK(hintArea.HasMember(k));
   auto& mapNpcs = m["dataSchema"]["properties"]["mapNpcs"];
   CHECK(mapNpcs.IsObject() && mapNpcs["properties"].HasMember("count") && mapNpcs["properties"].HasMember("shown") &&
         mapNpcs["properties"].HasMember("tags"));
