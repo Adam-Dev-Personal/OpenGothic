@@ -421,3 +421,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - Targets follow the precision of the line: person, exact spot, or one or several zones; online sources only clarify what a line means, never make the target more exact. Corrections live in a local `hints-overrides.json` that `merge --overrides` applies over AI and automatic matches ([hints.md](hints.md#merge-and-hints-reviewjson)). Areas stay whole map zones; no new key kind, schema unchanged.
 
 **Consequences** - The corrections are reproducible after a new AI run but are bound to one `GOTHIC.DAT` and are not in the repository. Stored review decisions are never changed automatically. A few described areas have no matching zone and stay without a hint.
+
+## D-034 Zone targets show as highlighted areas
+
+- Date: 2026-12-22
+- Status: accepted; builds on D-030
+- Decided by: owner (a broad description shows the general area, a precise one the person or spot) and dev-lead L15 (area = `zone:` targets, no table format change; implemented in L15-T7b)
+
+**Context** - D-030 marks a `zone:` target with a pin at the zone's label, which looks as exact as a person or a spot.
+
+**Decision** - Each `zone:` target tints the whole zone; several per row make a larger area. A more precise target of the same hint inside the zone suppresses the tint. No new key kind, no schema version: older builds read the same table and show pins.
+
+**Consequences** - [hints.md](hints.md#areas), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers). Areas are whole map zones; a finer area (circle, sub-zone) would need a new key kind and schema 2, which older builds would reject as a whole table. Without the table only the stored first target shows.

@@ -1880,6 +1880,22 @@ auto DebugInterface::buildData() -> std::string {
       w.EndObject();
       }
     w.EndArray();
+    key(w, "areas");
+    w.StartArray();
+    for(auto& a : g.gameSession()->mapHintAreas()) {
+      w.StartObject();
+      key(w, "zone");
+      str(w, a.area.zone);
+      key(w, "hints");
+      w.StartArray();
+      for(auto& id : a.area.hints)
+        str(w, id);
+      w.EndArray();
+      key(w, "pending");
+      w.Bool(a.area.pending);
+      w.EndObject();
+      }
+    w.EndArray();
     w.EndObject();
     }
   else {

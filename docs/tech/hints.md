@@ -232,9 +232,20 @@ L15-H3, [D-030](decisions.md#d-030-hint-map-markers-are-derived-from-the-hint-st
 
 **Fallback.** A target without a position draws nothing. The hint's other targets (in the table usually a zone) are its fallback; a monster has its own waypoint. There is no other lookup: a store-only `npc:` or `item:` record whose target is not in the world has no marker. Markers of the same kind on the same spot are merged, the pending one keeps the flag.
 
-**Focus on open.** `DocumentMenu::show()` fits the view once when the map opens for a pending hint (`pending()` with `mapOpened`), over the resolved targets of that hint: one zone or place target -> `focusOn(zone, true)`; else the union of the targets and zone outlines (a single point padded to 8000 units) with the zone highlighted. Nothing resolved: whole map. It never runs again while the map is open, so panning and zooming stay with the player. Until the player changes the view, Esc closes the map (otherwise the first Esc would only undo the focus and the dialog would stay held).
+**Focus on open.** `DocumentMenu::show()` fits the view once when the map opens for a pending hint (`pending()` with `mapOpened`), over the resolved targets of that hint: one zone or place target -> `focusOn(zone)`; else the union of the targets and zone outlines (a single point padded to 8000 units). A hint with `zone:` targets shows them as areas ([below](#areas)); one with only `place:` targets marks the place's zone as the selected area. Nothing resolved: whole map. It never runs again while the map is open, so panning and zooming stay with the player. Until the player changes the view, Esc closes the map (otherwise the first Esc would only undo the focus and the dialog would stay held).
 
 The store keeps one position per hint and no per-target history, so what the marker shows is the state now (a moved NPC, a picked-up item), not where it was when the line was said.
+
+### Areas
+
+L15-T7b, [D-034](decisions.md#d-034-zone-targets-show-as-highlighted-areas). Every resolved `zone:` target is also drawn as an **area**: the zone's outline with a translucent fill in the hint colour, above fog and below names, markers and pins. A hint may have several `zone:` targets (schema 1 rows already allow it), so a broad description covers several zones. The zone's marker stays as it was.
+
+- No area for a `zone:` target when the same hint has a more precise resolved target inside that outline (`npc:`, `monster:`, `wp:`, `item:`, or a `place:` that exists in the zone table). An NPC that has left the zone brings the area back.
+- One area per zone, however many hints name it. Faint for stored hints; strong for the pending hint and for the hint whose marker is under the pointer. Neighbouring zone outlines overlap slightly, so a thin darker strip can show between two areas.
+- Areas never reveal fog or discover a zone. Their outlines and triangles are cached with the marker list (`GameSession::mapHintAreas()`).
+- Limits: areas are whole map zones, nothing finer. After a reload without the table only the first stored zone of a hint is shown; a stored `place:` target is kept as its zone, so without the table it shows as an area.
+
+The rules (`areas()`, `focusBounds()` in `maphintmarkers.h`) are unit-tested.
 
 ## Tests
 
@@ -244,6 +255,6 @@ Synthetic fixtures only (a tiny made-up script compiled into the DAT layout in t
 python3 -I -B -m unittest discover -s tools/dev/tests
 ```
 
-The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging).
+The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging, areas).
 
 The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers and overrides, the suggestion rule, stats, review-sheet escaping and the table round trip with the checksum guard.

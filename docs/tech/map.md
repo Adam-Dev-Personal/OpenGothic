@@ -511,6 +511,8 @@ What is marked and where: [hints.md](hints.md#map-markers). `GameSession::mapHin
 
 `DocumentMenu`: `drawHintMarkers()` runs per page after `drawNpcs()` and before `drawPins()`, so it is above the fog and zone shading, clipped like pins, and pins and the waypoint stay on top and keep the pointer. A zone marker is drawn 2.4 marker radii above the zone's label point so the name stays readable. It draws a magenta ring (pulsing, with repaints, only for the pending hint while its map is open) around the icon of the kind; it never reads or writes fog or zone discovery. `hoveredHint()` gives the `Hint: <name>` tooltip unless a pin, the waypoint, the picker or a popup is under the pointer. `focusPendingHint()` is called at the end of `show()` and uses [`focusOn()`](#click-to-zoom-and-sub-map-l15-t4); `hintView` remembers the view it set, so Esc closes the map while the view is still that one.
 
+Zone areas (L15-T7b, [hints.md](hints.md#areas)): `drawHintAreas()` runs per page after the fog and before `drawZones()`, so zone names, chests, NPCs, markers and pins lie on top. It fills the cached triangles of each outline (winding fixed per triangle, as `drawZoneShade()`) and strokes the edges; it uses no selection, so the click-to-zoom selection and hover work as before.
+
 ## Context menu and waypoint (L15-T3)
 
 D-026. A left click on an empty spot places nothing; a right click opens a small hand-drawn menu (state, layout, cell hit test and draw like the picker; no Tempest child widgets) at the click:

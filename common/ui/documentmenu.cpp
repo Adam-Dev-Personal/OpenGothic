@@ -571,6 +571,7 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     drawZoneShade(p, viewR, pg.rect, *back);
     if(document.mapView && document.fog)
       drawFog(p, sr);
+    drawHintAreas(p, viewR, pg.rect);
     drawZones(p, viewR, pg.rect);
     drawChests(p, viewR, pg.rect);
     drawNpcs(p, viewR, pg.rect);
@@ -2181,34 +2182,37 @@ void DocumentMenu::focusPendingHint() {
   if(pending == nullptr || !pending->mapOpened)
     return;
 
-  MapHintMarkers::Bounds bounds;
-  const MapZones::Zone*  zone    = nullptr;
-  size_t                 targets = 0;
-  for(auto& m : game->mapHintMarkers()) {
-    if(!m.pending || !m.resolved)
-      continue;
-    ++targets;
-    bounds.add(m.x, m.z);
-    if(auto z = m.zone.empty() ? nullptr : MapZones::find(pinWorld, m.zone); z != nullptr) {
-      zone = z;
-      for(auto& pt : z->outline)
-        bounds.add(pt.x, pt.z);
-      }
-    }
+  const auto& list = game->mapHintMarkers();
+  auto        outline = [this](std::string_view id) {
+    const auto* zone = MapZones::find(pinWorld, id);
+    return zone != nullptr ? zone->outline : std::span<const MapZones::Point>();
+    };
+  auto bounds = MapHintMarkers::focusBounds(list, outline);
   if(bounds.empty)
     return; // nothing to show: the whole map, as without markers
 
+  // zone targets are shown as areas (drawHintAreas); only a hint without them marks its place's zone as selected
+  const MapZones::Zone* zone    = nullptr;
+  size_t                targets = 0;
+  bool                  areas   = false;
+  for(auto& m : list) {
+    if(!m.pending || !m.resolved)
+      continue;
+    ++targets;
+    areas = areas || m.kind == MapHintMarkers::Kind::Zone;
+    if(auto z = m.zone.empty() ? nullptr : MapZones::find(pinWorld, m.zone))
+      zone = z;
+    }
   if(targets == 1 && zone != nullptr) {
-    if(!focusOn(FocusTarget::ofZone(zone->id), true))
+    if(!focusOn(FocusTarget::ofZone(zone->id), !areas))
       return;
     }
   else {
-    // several targets are fitted together, the zone among them stays highlighted
     static constexpr float MinFocus = 8000.f; // world units around a single point
     bounds.pad(MinFocus);
     if(!focusOn(FocusTarget::ofRect(bounds.x0, bounds.z0, bounds.x1 - bounds.x0, bounds.z1 - bounds.z0), false))
       return;
-    if(zone != nullptr) {
+    if(zone != nullptr && !areas) {
       selection.assign(zone->outline.begin(), zone->outline.end());
       selectedZone = int(zone - MapZones::all().data());
       }
@@ -2246,15 +2250,66 @@ int DocumentMenu::hintAt(const Point& pos) const {
   return ret;
   }
 
-std::string DocumentMenu::hoveredHint() const {
+int DocumentMenu::hoveredHintMarker() const {
   // pins, the waypoint, the picker and popups come first: a hint marker never takes their pointer
   if(popupOpen() || dragging || hoverPin >= 0 || hoverWaypoint || pickerCellAt(mousePos) >= 0)
-    return {};
-  const int i = hintAt(mousePos);
+    return -1;
+  return hintAt(mousePos);
+  }
+
+std::string DocumentMenu::hoveredHint() const {
+  const int i = hoveredHintMarker();
   if(i < 0)
     return {};
   const auto& m = Gothic::inst().gameSession()->mapHintMarkers()[size_t(i)];
   return m.name.empty() ? std::string("Hint") : "Hint: " + m.name;
+  }
+
+void DocumentMenu::drawHintAreas(Painter& p, const MapView::RectF& viewR, const Rect& page) {
+  auto game = Gothic::inst().gameSession();
+  if(!isMap() || pinWorld.empty() || game == nullptr)
+    return;
+  const auto& areas = game->mapHintAreas();
+  if(areas.empty())
+    return;
+  const int   hover  = hoveredHintMarker();
+  const auto& marks  = game->mapHintMarkers();
+  const auto* marker = hover >= 0 && size_t(hover) < marks.size() ? &marks[size_t(hover)] : nullptr;
+  const float width  = 2.f * Gothic::interfaceScale(this);
+
+  p.pushState();
+  p.setScissor(pageClip(view, viewR, page));
+  std::vector<PointF> pt;
+  for(auto& a : areas) {
+    // stored hints are faint; the pending one and the one under the pointer stand out
+    bool strong = a.area.pending;
+    if(marker != nullptr)
+      strong = strong || std::find(a.area.hints.begin(), a.area.hints.end(), marker->id) != a.area.hints.end() ||
+               (marker->kind == MapHintMarkers::Kind::Zone && marker->zone == a.area.zone);
+    pt.resize(a.outline.size());
+    bool ok = true;
+    for(size_t i = 0; i < pt.size(); ++i) {
+      float lx = 0, ly = 0;
+      ok = MapProjection::worldToPage(projRect(page), projRect(document.wbounds), a.outline[i].x, a.outline[i].z, lx,
+                                      ly) &&
+           ok;
+      view.toScreen(viewR, lx, ly, pt[i].x, pt[i].y);
+      }
+    if(!ok)
+      continue;
+    const Color fill(0.86f, 0.12f, 0.62f, strong ? 0.26f : 0.10f);
+    for(size_t t = 0; t + 2 < a.triangles.size(); t += 3) {
+      PointF tri[3] = {pt[a.triangles[t]], pt[a.triangles[t + 1]], pt[a.triangles[t + 2]]};
+      // the painter drops triangles of the other winding than fillCircle(), see drawZoneShade()
+      if((tri[1].x - tri[0].x) * (tri[2].y - tri[0].y) - (tri[1].y - tri[0].y) * (tri[2].x - tri[0].x) < 0)
+        std::swap(tri[1], tri[2]);
+      fillPolygon(p, tri, 3, fill);
+      }
+    const Color line(0.86f, 0.12f, 0.62f, strong ? 0.95f : 0.45f);
+    for(size_t i = 0; i < pt.size(); ++i)
+      drawSegment(p, pt[i], pt[(i + 1) % pt.size()], strong ? width * 1.3f : width * 0.8f, line);
+    }
+  p.popState();
   }
 
 void DocumentMenu::drawHintMarkers(Painter& p, const MapView::RectF& viewR, const Rect& page) {

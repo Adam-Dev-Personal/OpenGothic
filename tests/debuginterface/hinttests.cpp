@@ -454,6 +454,49 @@ static void testMarkerGeometry() {
   CHECK(list.size() == 5 && list[0].pending && !list[1].pending);
   }
 
+// area rules of L15-T7b
+static void testMarkerAreas() {
+  using MapHintMarkers::Kind;
+  struct M {
+    std::string id;
+    Kind        kind = Kind::Zone;
+    std::string zone;
+    float       x        = 0;
+    float       z        = 0;
+    bool        pending  = false;
+    bool        resolved = true;
+    bool        approx   = false;
+    };
+  // made-up zones: "a" is x in [0,10), "b" x in [10,20)
+  auto inside = [](std::string_view zone, float x, float) { return zone == (x < 10 ? "a" : "b"); };
+  auto run    = [&](const std::vector<M>& l) { return MapHintMarkers::areas(l, inside); };
+
+  // several zones of one hint; the same zone of two hints once, pending passed on
+  auto ret = run({{"h1", Kind::Zone, "a", 1}, {"h1", Kind::Zone, "b", 11}, {"h2", Kind::Zone, "a", 1, 0, true}});
+  CHECK(ret.size() == 2 && ret[0].zone == "a" && ret[0].pending && !ret[1].pending);
+  CHECK(ret.size() == 2 && (ret[0].hints == std::vector<std::string>{"h1", "h2"}));
+  // a precise marker of the same hint inside the zone suppresses it, every precise kind
+  for(Kind k : {Kind::Place, Kind::Npc, Kind::Monster, Kind::Item, Kind::Waypoint})
+    CHECK(run({{"h1", Kind::Zone, "a", 1}, {"h1", k, "", 2}}).empty());
+  // outside the zone, of another hint, unresolved or approximate: the area stays
+  CHECK(run({{"h1", Kind::Zone, "a", 1}, {"h1", Kind::Npc, "", 15}}).size() == 1);
+  CHECK(run({{"h1", Kind::Zone, "a", 1}, {"h2", Kind::Npc, "", 2}}).size() == 1);
+  CHECK(run({{"h1", Kind::Zone, "a", 1}, {"h1", Kind::Npc, "", 2, 0, false, false}}).size() == 1);
+  CHECK(run({{"h1", Kind::Zone, "a", 1}, {"h1", Kind::Place, "a", 1, 0, false, true, true}}).size() == 1);
+  // only resolved zone markers make areas
+  CHECK(run({{"h1", Kind::Zone, "a", 1, 0, false, false}, {"h1", Kind::Place, "a", 1}}).empty());
+
+  struct P { float x, z; };
+  const std::vector<P> square = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+  auto outline = [&](std::string_view zone) { return zone == "a" ? square : std::vector<P>(); };
+  const auto b = MapHintMarkers::focusBounds(
+      std::vector<M>{{"h1", Kind::Zone, "a", 5, 5, true}, {"h1", Kind::Npc, "", 30, -5, true},
+                     {"h2", Kind::Npc, "", 99, 99}, {"h1", Kind::Npc, "", 99, 99, true, false}},
+      outline);
+  CHECK(!b.empty && b.x0 == 0 && b.x1 == 30 && b.z0 == -5 && b.z1 == 10);
+  CHECK(MapHintMarkers::focusBounds(std::vector<M>{{"h1", Kind::Zone, "a", 5, 5}}, outline).empty);
+  }
+
 int runHintTests() {
   failures = 0;
   testLogIds();
@@ -466,5 +509,6 @@ int runHintTests() {
   testMarkerSlug();
   testMarkerTargets();
   testMarkerGeometry();
+  testMarkerAreas();
   return failures;
   }

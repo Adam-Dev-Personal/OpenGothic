@@ -704,8 +704,24 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
                    [](const MapHintMarker& a, const MapHintMarker& b) { return a.pending && !b.pending; });
   for(auto& m : c.markers)
     resolveHintMarker(m);
+
+  const auto zoneKey = MapZones::key(wrld->name());
+  auto       inside  = [&zoneKey](std::string_view id, float x, float z) {
+    const auto* zone = MapZones::find(zoneKey, id);
+    return zone != nullptr && MapZones::contains(zone->outline, x, z);
+    };
+  c.areas.clear();
+  for(auto& a : MapHintMarkers::areas(c.markers, inside))
+    if(const auto* zone = MapZones::find(zoneKey, a.zone))
+      c.areas.push_back(MapHintArea{std::move(a), zone->outline, MapZones::triangulate(zone->outline)});
+
   MapHintMarkers::dedupe(c.markers);
   return c.markers;
+  }
+
+auto GameSession::mapHintAreas() -> const std::vector<MapHintArea>& {
+  mapHintMarkers(); // refreshes the shared cache
+  return hintMarkers.areas;
   }
 
 void GameSession::resolveHintMarker(MapHintMarker& m) const {
@@ -726,6 +742,7 @@ void GameSession::resolveHintMarker(MapHintMarker& m) const {
     m.zone = std::string(zone->id);
     m.name = MapPins::labelToCp1252(zone->nameEn);
     set(zone->label.x, zone->label.z);
+    m.approx = t.kind == Kind::Place;
     if(t.kind == Kind::Place)
       for(auto& place : zone->places) {
         auto key = MapHintMarkers::slug(place.nameEn);
@@ -734,6 +751,7 @@ void GameSession::resolveHintMarker(MapHintMarker& m) const {
         if(key == t.extra) {
           m.name = MapPins::labelToCp1252(place.nameEn);
           set(place.pos.x, place.pos.z);
+          m.approx = false;
           break;
           }
         }

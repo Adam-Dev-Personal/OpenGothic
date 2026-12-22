@@ -491,7 +491,10 @@ static const char manifestData[] = R"json("dataSchema": {"type": "object", "desc
      "target": {"type": "string", "description": "Target key"}, "x": {"type": ["integer", "null"]}, "z": {"type": ["integer", "null"]},
      "resolved": {"type": "boolean", "description": "The target has a position and is drawn"},
      "pending": {"type": "boolean", "description": "Of the hint whose banner or map shows now"},
-     "source": {"type": "string", "enum": ["table", "store"], "description": "Targets from the hint table row, or only the one stored target (table off or id not in it)"}}}}}},
+     "source": {"type": "string", "enum": ["table", "store"], "description": "Targets from the hint table row, or only the one stored target (table off or id not in it)"}}}},
+   "areas": {"type": "array", "description": "Zones highlighted on the map (L15-T7b): zone targets without a more precise target of the same hint inside", "items": {"type": "object", "properties": {
+     "zone": {"type": "string", "description": "Zone id"}, "hints": {"type": "array", "items": {"type": "string"}, "description": "Ids of the hints that show it"},
+     "pending": {"type": "boolean", "description": "Highlighted strongly for the pending hint"}}}}}},
 "hints": {"type": ["object", "null"], "readOnly": true, "description": "Dialog hint runtime (L15-H2, docs/tech/hints.md); null without a game session", "properties": {
    "loaded": {"type": "boolean", "description": "hints.tsv loaded; false: the feature is off"},
    "reason": {"type": ["string", "null"], "description": "Why hints are off (no table, unreadable, bad header, unsupported schema v<n>, bad row <n>, GOTHIC.DAT unreadable, GOTHIC.DAT checksum differs from hints.tsv), null when loaded"},

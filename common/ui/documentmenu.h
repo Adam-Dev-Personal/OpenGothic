@@ -245,6 +245,8 @@ class DocumentMenu : public Tempest::Widget {
     // hint markers (L15-H3): from GameSession::mapHintMarkers(), drawn above the fog. While the map opens for a
     // pending hint the view is fitted to its targets once; until the player changes the view Esc closes the map.
     void  focusPendingHint();
+    void  drawHintAreas(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
+    int   hoveredHintMarker() const; // hintAt() the pointer, unless something above the markers has it
     void  drawHintMarkers(Tempest::Painter& p, const MapView::RectF& viewR, const Tempest::Rect& page);
     float hintRadius() const;
     int   hintAt(const Tempest::Point& pos) const; // index into GameSession::mapHintMarkers(), -1 if none

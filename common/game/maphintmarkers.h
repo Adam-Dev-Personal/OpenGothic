@@ -170,4 +170,53 @@ void dedupe(std::vector<M>& list) {
   list = std::move(ret);
   }
 
+// A zone drawn as a highlighted area (L15-T7b): one per zone, whatever number of hints point at it.
+struct Area {
+  std::string              zone;
+  std::vector<std::string> hints;           // ids of the hints that show it
+  bool                     pending = false; // one of them is pending
+  };
+
+// The areas of resolved markers, in marker order; call before dedupe(), which drops the other hints of a spot. A zone
+// marker gives no area when the same hint has a more precise resolved marker (any other kind, unless `approx`) inside
+// that zone. M needs id, kind, zone, x, z, resolved, approx and pending; inside(zone, x, z) tests the zone's outline.
+template<class M, class Inside>
+std::vector<Area> areas(const std::vector<M>& list, Inside inside) {
+  std::vector<Area> ret;
+  for(auto& m : list) {
+    if(m.kind != Kind::Zone || !m.resolved || m.zone.empty())
+      continue;
+    const bool precise = std::any_of(list.begin(), list.end(), [&](const M& o) {
+      return o.id == m.id && o.kind != Kind::Zone && o.resolved && !o.approx && inside(m.zone, o.x, o.z);
+      });
+    if(precise)
+      continue;
+    auto it = std::find_if(ret.begin(), ret.end(), [&](const Area& a) { return a.zone == m.zone; });
+    if(it == ret.end()) {
+      ret.push_back(Area{std::string(m.zone), {}, false});
+      it = ret.end() - 1;
+      }
+    if(std::find(it->hints.begin(), it->hints.end(), m.id) == it->hints.end())
+      it->hints.emplace_back(m.id);
+    it->pending = it->pending || m.pending;
+    }
+  return ret;
+  }
+
+// What the map fits when it opens for the pending hint: its resolved markers and the outlines of their zones.
+// outline(zone) returns a range of points with x and z, empty for an unknown zone.
+template<class M, class Outline>
+Bounds focusBounds(const std::vector<M>& list, Outline outline) {
+  Bounds ret;
+  for(auto& m : list) {
+    if(!m.pending || !m.resolved)
+      continue;
+    ret.add(m.x, m.z);
+    if(!m.zone.empty())
+      for(auto& pt : outline(m.zone))
+        ret.add(pt.x, pt.z);
+    }
+  return ret;
+  }
+
 } // namespace MapHintMarkers
