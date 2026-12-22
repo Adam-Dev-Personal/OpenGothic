@@ -44,7 +44,7 @@ G=~/Dev/OpenGothic-dev/generated
 python3 -I tools/dev/gen-hints.py extract --gamedata ~/Dev/OpenGothic-dev/gamedata --out $G
 python3 -I tools/dev/gen-hints.py ai-batch --in $G/hint-candidates.json --out $G/ai --size 40
 # dev-lead: run the classifier over $G/ai (README.txt holds the prompt to hand to the agent)
-python3 -I tools/dev/gen-hints.py merge --candidates $G/hint-candidates.json --ai $G/ai --out $G/hints-review.json
+python3 -I tools/dev/gen-hints.py merge --candidates $G/hint-candidates.json --ai $G/ai --overrides $G/hints-overrides.json --out $G/hints-review.json
 python3 -I tools/dev/gen-hints.py review-sheet --in $G/hints-review.json --out $G/hints-review.html
 # owner: open hints-review.html, decide, "Export hints-decisions.json"
 python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
@@ -99,13 +99,28 @@ The exact prompt is the `AI_PROMPT` and `LEAD_PROMPT` text in `gen-hints.py` (wr
 - AI says no hint → `reject`;
 - no AI answer → `review` with the auto targets of confidence ≥ 0.6, or `none` if there are none.
 
-`{schema: 1, kind: "hints-review", gothic_dat_sha256, rows: [...], keys: [[key, world, label], ...]}`; each row has `id`, `source`, `tier`, `speaker`, `speaker_name`, `home_world`, `title`, `question`, `text`, `topic`, `auto`, `ai`, `origin` (`ai` or `auto`), `proposal` and `proposed: [{key, world}]`.
+**Target precision** ([D-033](decisions.md#d-033-hint-targets-as-precise-as-the-dialog-corrected-by-local-overrides)): a person has it or the line sends the player to someone → `npc:`; an exact spot → `place:`, `wp:`, `item:` or `monster:`; a general area → one or several `zone:`; no location → not a hint. A target is never more exact than the line.
+
+**Overrides** (optional, `--overrides <file>`, local only like every file with game content): hand-written corrections that win over the AI answer and the automatic match.
+
+```json
+{"schema": 1, "kind": "hints-overrides", "gothic_dat_sha256": "<64 hex>",
+ "overrides": {"<hint id>": {"hint": true, "targets": [{"key": "zone:<id>", "world": "newworld.zen"}], "note": "why"}}}
+```
+
+`hint: false` rejects the row. The run stops with a message if the file is missing or not valid JSON, is for another `GOTHIC.DAT`, names an id twice (also in another case) or an entry has a field other than `hint`, `targets` and `note`. Keys or worlds the game data lacks are dropped, unknown ids ignored, and a hint override left without a valid target changes nothing; each is reported with its id (and key). An override adds no rows. An overridden row has `origin: override` and `override_note`. Without `--overrides` the output is the same as before.
+
+`stats --in hints-review.json [--table hints.tsv]` prints counts only (proposals, origins, target kinds), without game text, to compare runs.
+
+`{schema: 1, kind: "hints-review", gothic_dat_sha256, rows: [...], keys: [[key, world, label], ...]}`; each row has `id`, `source`, `tier`, `speaker`, `speaker_name`, `home_world`, `title`, `question`, `text`, `topic`, `auto`, `ai`, `origin` (`ai`, `auto` or `override`), `proposal` and `proposed: [{key, world}]`.
 
 ### Review sheet
 
-`review-sheet` writes one self-contained HTML file (data embedded, no network, no external files). One row per proposed hint (rows without a proposal too with "also candidates without a proposal"): the line, the hero's question, the speaker, the proposed targets as readable chips. Dialog rows come before log rows. Filters: world, source (default "dialogs + useful logs", see below; also "dialog", "log", "all"), state (undecided, all, accepted, rejected), text search. Per row: accept, reject, undo, remove a target (chip ×), add a target (search over all keys).
+`review-sheet` writes one self-contained HTML file (data embedded, no network, no external files). One row per proposed hint (rows without a proposal too with "also candidates without a proposal"): the line, the hero's question, the speaker, the proposed targets as readable chips. Dialog rows come before log rows. Filters: world, source (default "dialogs + useful logs", see below; also "dialog", "log", "all"), state (undecided, all, accepted, rejected, new suggestion), text search. Per row: accept, reject, undo, remove a target (chip ×), add a target (search over all keys).
 
 Keyboard: `j`/`k` or arrow keys move, `a` accept, `Enter` accept and go to the next row, `r` reject, `u` undo, `e` add a target (`Enter` in the target search picks the highlighted hit, `Escape` leaves it), `Backspace` remove the last target, `c` copy the key, Shift+c copy the text (Shift decides, so Caps Lock changes nothing), `/` text search. Keys pressed while a row's button has focus act on that row; `Enter` on a focused button presses that button; a held `Enter`, `a` or `r` decides one row only. With Cmd, Ctrl or Alt held the keys do nothing here, so the browser's own shortcuts (Cmd+C, Cmd+R, Cmd+A) work.
+
+**New suggestion.** A stored decision keeps its own targets. If an override proposes others, the row shows "new suggestion" with yours and the suggested targets and a **use suggestion** button, which replaces the targets and keeps the decision (a rejected row stays rejected). `u` on that row brings the previous targets back once (also after a reload; kept under `og-hints-previous:<sha256>`, dropped for imported rows). A suggestion "not a hint" has no button. Nothing changes by itself.
 
 **Copy.** Each row has **copy key** (the hint id) and **copy text** (the spoken line or log entry, not the hero's question). A short notice says which was copied, or "copy failed". The page uses the browser's clipboard API and falls back to a hidden text field, so it also works from `file://` without network.
 
@@ -231,4 +246,4 @@ python3 -I -B -m unittest discover -s tools/dev/tests
 
 The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging).
 
-The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers, review-sheet escaping and the table round trip with the checksum guard.
+The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers and overrides, the suggestion rule, stats, review-sheet escaping and the table round trip with the checksum guard.
