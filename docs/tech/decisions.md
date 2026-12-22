@@ -396,4 +396,4 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Decision** - By default the page shows every dialog row and only the log rows with a proposed target that no dialog row proposed as `accept` covers ([hints.md](hints.md#review-sheet)). The rule changes the display only.
 
-**Consequences** - Log rows that are not shown keep their decisions and still go into `hints.tsv` when accepted. Leaving them out of the table would be a separate decision.
+**Consequences** - A log row with a stored decision is always shown, and goes into `hints.tsv` when accepted. A hidden log hint that is never decided is not in the decisions export, so a table built from that export does not contain it, even if it was proposed as `accept`.

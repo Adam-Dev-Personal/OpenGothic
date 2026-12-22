@@ -1230,8 +1230,10 @@ function cleanDecisions(raw) {
   return out;
 }
 // </clean-decisions>
-// <source-filter> (unit-tested): "main" is every dialog row plus the log rows flagged useful by review-sheet.
-const inSource = (r, src) => src === 'main' ? r.source !== 'log' || !!r.useful : !src || r.source === src;
+// <source-filter> (unit-tested): "main" is every dialog row plus the log rows flagged useful by review-sheet. A log row
+// with a stored decision, or a candidate without a proposal that was asked for (withNone), is never hidden.
+const inSource = (r, src, decided, withNone) =>
+  src === 'main' ? r.source !== 'log' || !!r.useful || decided || (withNone && r.proposal === 'none') : !src || r.source === src;
 const dialogsFirst = rows => rows.slice().sort((a, b) => (a.source === 'log') - (b.source === 'log'));   // stable
 // </source-filter>
 // <copy-text> (unit-tested): resolves true when copied. The textarea fallback serves file:// pages without clipboard API.
@@ -1274,7 +1276,7 @@ function render() {
     if (q && !(r.text + ' ' + r.id + ' ' + r.speaker_name + ' ' + rowTargets(r).join(' ')).toLowerCase().includes(q)) return false;
     return true;
   });
-  visible = dialogsFirst(matching.filter(r => inSource(r, src)));
+  visible = dialogsFirst(matching.filter(r => inSource(r, src, !!dec[r.id], all)));
   const hidden = src === 'main' ? matching.length - visible.length : 0;
   const n = Object.values(dec);
   document.getElementById('count').textContent = visible.length + ' shown, ' + n.filter(x => x.decision === 'accept').length +
@@ -1303,6 +1305,10 @@ function setDec(r, d) {
   save(); render();
 }
 function setTargets(r, t) { dec[r.id] = {decision: (dec[r.id] && dec[r.id].decision) || 'accept', targets: t}; save(); render(); }
+function select(i) {                                    // moves the selection without rebuilding the table (focus stays)
+  cur = i;
+  document.querySelectorAll('#rows tr').forEach((tr, j) => tr.classList.toggle('sel', j === i));
+}
 function move(n) { cur = Math.max(0, Math.min(visible.length - 1, cur + n)); render(); }
 let toastTimer = 0;
 function toast(msg, failed) {
@@ -1331,8 +1337,8 @@ document.addEventListener('input', e => { if (e.target.classList.contains('add')
 document.addEventListener('change', e => { if (['fWorld', 'fSource', 'fState', 'fAll'].includes(e.target.id)) { cur = 0; render(); } });
 document.addEventListener('click', e => {
   const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+  if (e.target.dataset.copy) { select(+tr.dataset.i); copy(visible[cur], e.target.dataset.copy); return; }
   cur = +tr.dataset.i; const r = visible[cur];
-  if (e.target.dataset.copy) { const what = e.target.dataset.copy; render(); copy(r, what); return; }
   if (e.target.dataset.d) { const d = dec[r.id] && dec[r.id].decision === e.target.dataset.d ? '' : e.target.dataset.d; setDec(r, d); return; }
   if (e.target.dataset.rm) { setTargets(r, rowTargets(r).filter(k => k !== e.target.dataset.rm)); return; }
   if (!e.target.classList.contains('add')) render();
@@ -1351,14 +1357,16 @@ document.addEventListener('keydown', e => {
   }
   if (t.tagName === 'INPUT' || t.tagName === 'SELECT') { if (e.key === 'Escape') t.blur(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;                       // Cmd+C, Cmd+R, Cmd+A stay the browser's
-  if (e.key === 'Enter' && t.dataset && t.dataset.copy) return;         // Enter on a focused copy button presses it
+  if (e.repeat && ['Enter', 'a', 'r'].includes(e.key)) { e.preventDefault(); return; }   // a held key decides one row only
+  if (e.key === 'Enter' && t.tagName === 'BUTTON') return;              // Enter on a focused button presses it
+  const row = t.closest && t.closest('tr[data-i]');
+  if (row) select(+row.dataset.i);                                      // keys on a focused row button act on that row
   const r = visible[cur];
   if (e.key === 'j' || e.key === 'ArrowDown') { move(1); e.preventDefault(); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { move(-1); e.preventDefault(); }
   else if (e.key === '/') { fText.focus(); e.preventDefault(); }
   else if (!r) return;
-  else if (e.key === 'c') copy(r, 'key');
-  else if (e.key === 'C') copy(r, 'text');
+  else if (e.key === 'c' || e.key === 'C') copy(r, e.shiftKey ? 'text' : 'key');   // Shift decides, not Caps Lock
   else if (e.key === 'a') setDec(r, 'accept');
   else if (e.key === 'r') { setDec(r, 'reject'); }
   else if (e.key === 'u') setDec(r, '');
@@ -1411,7 +1419,7 @@ def cmd_review_sheet(a):
     rows = [dict(r, useful=r['id'] in useful) if r['source'] == 'log' else r for r in doc['rows']]
     data = json.dumps(dict(schema=doc['schema'], gothic_dat_sha256=doc['gothic_dat_sha256'], rows=rows, keys=doc['keys']),
                       ensure_ascii=False, separators=(',', ':'))
-    data = data.replace('</', '<\\/').replace('<!--', '<\\!--')
+    data = data.replace('<', '\\u003c')   # only occurs inside JSON strings; no "</script" or "<!--" reaches the HTML parser
     html = REVIEW_HTML.replace('__DATA__', data)
     path = os.path.expanduser(a.out)
     write_atomic(path, html)
