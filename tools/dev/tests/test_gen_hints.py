@@ -438,6 +438,17 @@ class PipelineTests(unittest.TestCase):
         page = read(hp, 'utf-8')
         self.assertEqual(page.count('</script>'), 2)               # only the page's own two script ends
 
+    def test_review_sheet_data_survives_markup(self):
+        text = 'a <!-- b <script> </script> <\\ c'
+        review = dict(schema=gh.SCHEMA, kind='hints-review', gothic_dat_sha256='ab' * 32, keys=[],
+                      rows=[dict(id='X_01', source='dialog', proposal='review', proposed=[], text=text)])
+        rp, hp = os.path.join(self.tmp, 'r.json'), os.path.join(self.tmp, 'r.html')
+        dump(review, rp)
+        run_quiet(gh.cmd_review_sheet, SimpleNamespace(input=rp, out=hp))
+        data = re.search(r'<script id="data" type="application/json">(.*?)</script>', read(hp, 'utf-8'), re.S).group(1)
+        self.assertNotIn('<', data)
+        self.assertEqual(json.loads(data)['rows'][0]['text'], text)
+
     def test_table_format(self):
         p = os.path.join(self.tmp, 'h.tsv')
         gh.write_table(p, 'ef' * 32, [('A_01', 'dialog', 'newworld.zen', ['zone:x', 'npc:Y'])])
@@ -551,6 +562,147 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(rest, '{}{}')
         self.assertIn('cleanDecisions(JSON.parse(localStorage', gh.REVIEW_HTML)
         self.assertIn('Object.assign(dec, cleanDecisions(conv))', gh.REVIEW_HTML)
+
+    def test_log_rule(self):
+        def row(rid, source, proposal, *targets):
+            return dict(id=rid, source=source, proposal=proposal, proposed=[dict(key=k, world=w) for k, w in targets])
+        nw, ow = 'newworld.zen', 'oldworld.zen'
+        rows = [row('D_1', 'dialog', 'accept', ('npc:A', nw), ('place:cove/dock', nw)),
+                row('D_2', 'dialog', 'accept', ('zone:wood', nw)),
+                row('D_3', 'dialog', 'reject', ('npc:REJECTED', nw)),
+                row('L_SAME', 'log', 'accept', ('npc:A', nw)),
+                row('L_PLACE_ZONE', 'log', 'accept', ('zone:cove', nw)),          # covered by the dialog place
+                row('L_NARROWER', 'log', 'accept', ('place:wood/hut', nw)),       # a dialog zone does not cover a place
+                row('L_OTHER_WORLD', 'log', 'accept', ('npc:A', ow)),
+                row('L_ZONE_OTHER_WORLD', 'log', 'accept', ('zone:cove', ow)),
+                row('L_ONE_NEW', 'log', 'accept', ('npc:A', nw), ('npc:B', nw)),
+                row('L_REJECTED_DIALOG', 'log', 'accept', ('npc:REJECTED', nw)),
+                row('L_NONE', 'log', 'reject')]
+        self.assertEqual(gh.useful_logs(rows), {'L_NARROWER', 'L_OTHER_WORLD', 'L_ZONE_OTHER_WORLD', 'L_ONE_NEW',
+                                                'L_REJECTED_DIALOG'})
+
+    def test_review_sheet_page_controls(self):
+        base = dict(tier='A', speaker='', speaker_name='', home_world=None, title='', question='', text='t', topic='',
+                    auto=[], ai=None, origin='auto', proposal='accept', proposed=[dict(key='npc:A', world='newworld.zen')])
+        review = dict(schema=gh.SCHEMA, kind='hints-review', gothic_dat_sha256='ab' * 32, keys=[],
+                      rows=[dict(base, id='LOG_A', source='log'), dict(base, id='D_A', source='dialog')])
+        rp, hp = os.path.join(self.tmp, 'r.json'), os.path.join(self.tmp, 'r.html')
+        dump(review, rp)
+        run_quiet(gh.cmd_review_sheet, SimpleNamespace(input=rp, out=hp))
+        page = read(hp, 'utf-8')
+        data = json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S).group(1))
+        self.assertEqual({r['id']: r.get('useful') for r in data['rows']}, {'LOG_A': False, 'D_A': None})
+        for needle in ('data-copy="key"', 'data-copy="text"', 'c copy key',
+                       'e.metaKey || e.ctrlKey || e.altKey', '<option value="main" selected>',
+                       # stored decisions must survive regeneration: storage key and export format
+                       "const STORE = 'og-hints-decisions:' + D.gothic_dat_sha256;",
+                       "kind: 'hints-decisions', gothic_dat_sha256: D.gothic_dat_sha256, decisions: {}",
+                       'out.decisions[id] = {decision: d.decision, targets: toExport(d.targets || [])};'):
+            self.assertIn(needle, page)
+
+    def node(self, block, prog):
+        js = re.search(r'// <%s>.*?// </%s>' % (block, block), gh.REVIEW_HTML, re.S).group(0)
+        res = subprocess.run(['node', '-e', js + prog], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_source_filter(self):
+        got = self.node('source-filter', '''
+const rows = [{id: 'l1', source: 'log', useful: true}, {id: 'd1', source: 'dialog'}, {id: 'l2', source: 'log', useful: false},
+              {id: 'd2', source: 'dialog'}];
+const none = {source: 'log', useful: false, proposal: 'none'}, rej = {source: 'log', useful: false, proposal: 'reject'};
+const res = ['main', '', 'dialog', 'log'].map(s => dialogsFirst(rows.filter(r => inSource(r, s, false, false))).map(r => r.id));
+res.push([inSource(rej, 'main', false, false), inSource(rej, 'main', true, false), inSource(rej, 'main', false, true),
+          inSource(none, 'main', false, false), inSource(none, 'main', false, true)]);
+process.stdout.write(JSON.stringify(res));''')
+        self.assertEqual(got, [['d1', 'd2', 'l1'], ['d1', 'd2', 'l1', 'l2'], ['d1', 'd2'], ['l1', 'l2'],
+                               [False, True, False, False, True]])   # hidden unless decided or explicitly included
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_copy_fallback(self):
+        got = self.node('copy-text', '''
+const log = [];
+let exec = true, focused = {focus: () => log.push('refocus')};
+globalThis.document = {
+  activeElement: focused,
+  getSelection: () => ({rangeCount: 1, getRangeAt: () => 'range', removeAllRanges: () => {}, addRange: r => log.push('restore ' + r)}),
+  createElement: () => ({style: {}, setAttribute() {}, focus() {}, select() {}, remove() { log.push('remove'); }}),
+  body: {appendChild: ta => log.push('append ' + ta.value)},
+  execCommand: c => { log.push(c); if (exec === 'throw') throw new Error('no'); return exec; },
+};
+const setClipboard = v => Object.defineProperty(globalThis, 'navigator', {value: {clipboard: v}, configurable: true});
+(async () => {
+  const res = [];
+  setClipboard({writeText: s => { log.push('api ' + s); return Promise.resolve(); }});
+  res.push(await copyText('<a & "b">'));
+  setClipboard({writeText: () => Promise.reject(new Error('denied'))});
+  res.push(await copyText('two'));
+  setClipboard(undefined);
+  exec = false; res.push(await copyText('three'));
+  exec = 'throw'; res.push(await copyText('four'));
+  process.stdout.write(JSON.stringify([res, log]));
+})();''')
+        res, log = got
+        self.assertEqual(res, [True, True, False, False])
+        self.assertEqual(log[0], 'api <a & "b">')                       # unescaped, no textarea when the API works
+        self.assertEqual(log[1:6], ['append two', 'copy', 'remove', 'refocus', 'restore range'])
+        self.assertEqual(log.count('remove'), 3)                        # the textarea is removed on failure too
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_keys_and_focus(self):
+        """Runs the page's whole script against a minimal DOM stub and drives its real click and key handlers."""
+        script = re.search(r'<script>\n(.*)</script>', gh.REVIEW_HTML, re.S).group(1)
+        rows = [dict(id='D_%d' % i, source='dialog', tier='A', speaker_name='', home_world=None, title='', question='',
+                     text='line %d' % i, topic='', auto=[], ai=None, proposal='accept', proposed=[]) for i in range(4)]
+        data = json.dumps(dict(schema=gh.SCHEMA, gothic_dat_sha256='ab' * 32, rows=rows, keys=[]))
+        stub = '''
+const handlers = {}, els = {}, copied = [], res = {};
+let builds = 0, trs = [];
+const el = id => els[id] || (els[id] = {id, value: '', textContent: '', checked: false, appendChild() {}, click() {}});
+const classes = () => { const s = new Set(); return {contains: c => s.has(c), toggle: (c, on) => on ? s.add(c) : s.delete(c)}; };
+Object.defineProperty(el('rows'), 'innerHTML', {set(h) {
+  builds++;
+  trs = (h.match(/<tr /g) || []).map((_, i) => ({dataset: {i: String(i)}, classList: classes()}));
+}});
+el('rows').querySelector = () => null;
+for (const id of ['fWorld', 'fSource', 'fState', 'fAll', 'fText']) globalThis[id] = el(id);
+el('fSource').value = 'main';                                        // "Show" stays on all rows
+el('data').textContent = %s;
+globalThis.localStorage = {getItem: () => null, setItem() {}};
+Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: s => (copied.push(s), Promise.resolve())}}, configurable: true});
+globalThis.document = {getElementById: el, createElement: () => ({}), querySelector: () => null,
+  querySelectorAll: () => trs, addEventListener: (n, f) => { handlers[n] = f; }};
+''' % json.dumps(data)
+        drive = '''
+const button = (i, dataset) => ({tagName: 'BUTTON', dataset, classList: classes(),
+  closest: () => i === null ? null : trs[i]});
+const body = {tagName: 'BODY', dataset: {}, classList: classes(), closest: () => null};
+const key = (k, target, more) => handlers.keydown(Object.assign({key: k, target, preventDefault() {}}, more));
+const decided = () => Object.keys(dec);
+const copyBtn = button(0, {copy: 'key'});
+const before = builds;
+handlers.click({target: copyBtn});
+res.rebuiltOnCopy = builds - before;                                  // a rebuild would drop the button's focus
+key('Enter', copyBtn);
+res.enterOnCopy = decided();
+key('Enter', button(null, {}));                                       // Export / Import
+res.enterOnExport = decided();
+for (const k of ['Enter', 'a', 'r']) key(k, body, {repeat: true});
+res.held = decided();
+key('c', button(2, {d: 'accept'}));
+key('C', button(3, {copy: 'key'}), {shiftKey: true});
+key('C', body);                                                       // Caps Lock without Shift: the key
+key('c', body, {shiftKey: true});                                     // Caps Lock with Shift: the text
+res.copied = copied;
+key('r', button(1, {copy: 'text'}));
+res.rowKey = decided();
+process.stdout.write(JSON.stringify(res));
+'''
+        res = subprocess.run(['node', '-e', stub + script + drive], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), dict(rebuiltOnCopy=0, enterOnCopy=[], enterOnExport=[], held=[],
+                                                      copied=['D_0', 'D_2', 'line 3', 'D_3', 'line 3'], rowKey=['D_1']))
 
 
 if __name__ == '__main__':
