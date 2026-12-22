@@ -156,7 +156,13 @@ tools/release/install-release.sh rollback ~/Dev/OpenGothic-backups/<timestamp>  
 tools/release/install-release.sh rollback ~/Dev/OpenGothic-backups/<timestamp> --with-saves   # app and saves
 ```
 
-Quit the game first; the script refuses while `/Applications/OpenGothic.app` is running.
+Quit the game first; the script refuses while `/Applications/OpenGothic.app` is running. It checks before the question, after the answer and again right before the swap.
+
+These safety checks hold for `<tag>`, `--local` and `rollback`:
+
+- An install, or a rollback with `--with-saves`, stops when the data dir is missing or unreadable (also with `-n`), instead of backing up "0 entries". An empty data dir is fine.
+- `HUP`, `INT` (Ctrl-C) and `TERM` are ignored during the swap, so they cannot leave the Mac without `OpenGothic.app`. `kill -9` and a power loss cannot be caught: then restore with `rollback` from the newest backup.
+- If the app fails the signature check after the swap (for example after a rollback from a damaged backup), the error names the backup with the app from before and the command that puts it back. Such a rollback does not restore the saves.
 
 **Install** of `<tag>`:
 

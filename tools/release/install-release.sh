@@ -134,6 +134,15 @@ game_running() {
   return 1
 }
 
+refuse_running() { game_running && die "OpenGothic is running from $APP. Quit the game first.${1:+ $1}"; return 0 }
+
+# No data dir means no saves to back up, which must not pass as "0 saves".
+check_data() {
+  [[ -d "$DATA" ]] || die "data dir does not exist, so the saves cannot be backed up: $DATA"
+  [[ -r "$DATA" && -x "$DATA" ]] && ls "$DATA" >/dev/null 2>&1 \
+    || die "data dir is not readable for $(id -un), so the saves cannot be backed up: $DATA"
+}
+
 confirm() {
   local ans=""
   print -n -- "$1 [y/N] "
@@ -205,9 +214,16 @@ keep_bak() {
 }
 
 # Replaces $APP with the bundle at $1 (same volume moves, so a failure leaves the old app).
+# The current app is already backed up in $BK. HUP, INT and TERM are ignored during the
+# swap (also by the mv processes), so an interrupt cannot leave $APP missing.
 replace_app() {
   local src="$1" new="$APP_DIR/.OpenGothic.app.installing.$$" old="$APP_DIR/.OpenGothic.app.replaced.$$"
   ditto "$src" "$new" || { rm -rf "$new"; die "cannot copy the new app into $APP_DIR" }
+  trap '' HUP INT TERM
+  if game_running; then
+    rm -rf "$new"
+    die "OpenGothic was started from $APP meanwhile. Quit the game and run this again; the app was not replaced (backup made: $BK)."
+  fi
   if [[ -d "$APP" ]]; then
     mv "$APP" "$old" || { rm -rf "$new"; die "cannot move the current app aside" }
   fi
@@ -217,18 +233,28 @@ replace_app() {
     die "cannot move the new app into place; the old app is unchanged"
   fi
   [[ -d "$old" ]] && rm -rf "$old"   # backed up and verified before
+  trap - HUP INT TERM
   # Tell LaunchServices about the new bundle (not for scratch dirs in tests).
   same "$APP_DIR" "$REAL_APP_DIR" \
     && /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null
-  codesign --verify --deep --strict "$APP" || die "installed app fails the signature check: $APP"
+  if ! codesign --verify --deep --strict "$APP"; then
+    local msg="installed app fails the signature check: $APP"
+    [[ "$MODE" == "rollback" ]] && msg+=$'\n'"  it was restored from $SRC, which may be damaged$( (( WITH_SAVES )) && print '; the saves were not restored')"
+    if [[ -d "$BK/$APP_NAME" ]]; then
+      msg+=$'\n'"  the app from before is in the backup $BK"
+      msg+=$'\n'"  put it back with: tools/release/install-release.sh rollback \"$BK\""
+    else
+      msg+=$'\n'"  the backup $BK holds no app (none was installed before)"
+    fi
+    die "$msg"
+  fi
   info "installed $APP ($(describe_app "$APP"))"
 }
 
 check_writable() {
   [[ -w "$APP_DIR" ]] || die "$APP_DIR is not writable for $(id -un)"
   [[ ! -e "$APP" || -w "$APP" ]] || die "$APP is not writable for $(id -un)"
-  game_running && die "OpenGothic is running from $APP. Quit the game first."
-  return 0
+  refuse_running
 }
 
 # --- list --------------------------------------------------------------------
@@ -257,7 +283,7 @@ if [[ "$MODE" == "rollback" ]]; then
   restore=()
   if (( WITH_SAVES )); then
     [[ -d "$SRC/data" ]] || die "backup has no saves (no $SRC/data)"
-    [[ -d "$DATA" ]] || die "data dir does not exist: $DATA"
+    check_data
     restore=("${(@f)$(save_files "$SRC/data")}")
     restore=(${restore:#})
   fi
@@ -276,6 +302,7 @@ if [[ "$MODE" == "rollback" ]]; then
   (( DRY )) && { info "dry run: nothing changed"; exit 0 }
   check_writable
   confirm "Roll back $APP?" || die "aborted, nothing changed"
+  refuse_running "Nothing changed."
 
   make_backup "$BK" "before rollback to $SRC" "$WITH_SAVES"
   replace_app "$SRC/$APP_NAME"
@@ -321,6 +348,8 @@ fi
 for tool in ditto shasum plutil codesign; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
+
+check_data
 
 if [[ -n "$LOCAL_FILE" ]]; then
   command -v nm >/dev/null 2>&1 || die "missing tool: nm (xcode-select --install)"
@@ -413,6 +442,7 @@ info "  then         replace $APP"
 (( DRY )) && { info "dry run: nothing changed"; exit 0 }
 check_writable
 confirm "Replace $APP with OpenGothic fork $new_ver?" || die "aborted, nothing changed"
+refuse_running "Nothing changed."
 
 make_backup "$BK" "install of $new_ver ($SOURCE)" 1
 replace_app "$NEW"
