@@ -108,7 +108,7 @@ The exact prompt is the `AI_PROMPT` and `LEAD_PROMPT` text in `gen-hints.py` (wr
  "overrides": {"<hint id>": {"hint": true, "targets": [{"key": "zone:<id>", "world": "newworld.zen"}], "note": "why"}}}
 ```
 
-`hint: false` rejects the row. A file for another `GOTHIC.DAT` is refused. Keys or worlds the game data lacks are dropped, unknown ids ignored, and both are reported; a hint override left without a valid target changes nothing. An override adds no rows. An overridden row has `origin: override` and `override_note`. Without `--overrides` the output is the same as before.
+`hint: false` rejects the row. The run stops with a message if the file is missing or not valid JSON, is for another `GOTHIC.DAT`, names an id twice (also in another case) or an entry has a field other than `hint`, `targets` and `note`. Keys or worlds the game data lacks are dropped, unknown ids ignored, and a hint override left without a valid target changes nothing; each is reported with its id (and key). An override adds no rows. An overridden row has `origin: override` and `override_note`. Without `--overrides` the output is the same as before.
 
 `stats --in hints-review.json [--table hints.tsv]` prints counts only (proposals, origins, target kinds), without game text, to compare runs.
 
@@ -120,7 +120,7 @@ The exact prompt is the `AI_PROMPT` and `LEAD_PROMPT` text in `gen-hints.py` (wr
 
 Keyboard: `j`/`k` or arrow keys move, `a` accept, `Enter` accept and go to the next row, `r` reject, `u` undo, `e` add a target (`Enter` in the target search picks the highlighted hit, `Escape` leaves it), `Backspace` remove the last target, `c` copy the key, Shift+c copy the text (Shift decides, so Caps Lock changes nothing), `/` text search. Keys pressed while a row's button has focus act on that row; `Enter` on a focused button presses that button; a held `Enter`, `a` or `r` decides one row only. With Cmd, Ctrl or Alt held the keys do nothing here, so the browser's own shortcuts (Cmd+C, Cmd+R, Cmd+A) work.
 
-**New suggestion.** A stored decision keeps its own targets. If an override proposes others, the row shows "new suggestion" with a **use suggestion** button, which replaces the targets and keeps the decision (a rejected row stays rejected). A suggestion "not a hint" has no button. Nothing changes by itself.
+**New suggestion.** A stored decision keeps its own targets. If an override proposes others, the row shows "new suggestion" with yours and the suggested targets and a **use suggestion** button, which replaces the targets and keeps the decision (a rejected row stays rejected). `u` on that row brings the previous targets back once (also after a reload; kept under `og-hints-previous:<sha256>`, dropped for imported rows). A suggestion "not a hint" has no button. Nothing changes by itself.
 
 **Copy.** Each row has **copy key** (the hint id) and **copy text** (the spoken line or log entry, not the hero's question). A short notice says which was copied, or "copy failed". The page uses the browser's clipboard API and falls back to a hidden text field, so it also works from `file://` without network.
 
