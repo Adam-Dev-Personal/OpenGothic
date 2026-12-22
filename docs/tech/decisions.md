@@ -386,3 +386,14 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - [hints.md](hints.md#map-markers), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers), [debug-interface.md](debug-interface.md). Old saves and 1.0.5 are unaffected. Limits: without the table only the stored first target shows; an NPC or item not in the world has no own marker; the marker shows the current state, not the state at unlock time; other worlds show only there. The debug manifest is now two string arrays joined at run time, because MSVC limits one concatenated literal to 64 KiB.
 
+## D-031 The hint review page shows dialog hints and only useful log hints
+
+- Date: 2026-12-22
+- Status: accepted; builds on D-025
+- Decided by: owner ("dialogs are the priority, log only where useful") and dev-lead L15 (the rule, display only; implemented in L15-T6)
+
+**Context** - The review sheet lists many log entries that point where an accepted dialog line already points.
+
+**Decision** - By default the page shows every dialog row and only the log rows with a proposed target that no dialog row proposed as `accept` covers ([hints.md](hints.md#review-sheet)). The rule changes the display only.
+
+**Consequences** - Log rows that are not shown keep their decisions and still go into `hints.tsv` when accepted. Leaving them out of the table would be a separate decision.

@@ -552,6 +552,87 @@ class SafetyTests(unittest.TestCase):
         self.assertIn('cleanDecisions(JSON.parse(localStorage', gh.REVIEW_HTML)
         self.assertIn('Object.assign(dec, cleanDecisions(conv))', gh.REVIEW_HTML)
 
+    def test_log_rule(self):
+        def row(rid, source, proposal, *targets):
+            return dict(id=rid, source=source, proposal=proposal, proposed=[dict(key=k, world=w) for k, w in targets])
+        nw, ow = 'newworld.zen', 'oldworld.zen'
+        rows = [row('D_1', 'dialog', 'accept', ('npc:A', nw), ('place:cove/dock', nw)),
+                row('D_2', 'dialog', 'accept', ('zone:wood', nw)),
+                row('D_3', 'dialog', 'reject', ('npc:REJECTED', nw)),
+                row('L_SAME', 'log', 'accept', ('npc:A', nw)),
+                row('L_PLACE_ZONE', 'log', 'accept', ('zone:cove', nw)),          # covered by the dialog place
+                row('L_NARROWER', 'log', 'accept', ('place:wood/hut', nw)),       # a dialog zone does not cover a place
+                row('L_OTHER_WORLD', 'log', 'accept', ('npc:A', ow)),
+                row('L_ZONE_OTHER_WORLD', 'log', 'accept', ('zone:cove', ow)),
+                row('L_ONE_NEW', 'log', 'accept', ('npc:A', nw), ('npc:B', nw)),
+                row('L_REJECTED_DIALOG', 'log', 'accept', ('npc:REJECTED', nw)),
+                row('L_NONE', 'log', 'reject')]
+        self.assertEqual(gh.useful_logs(rows), {'L_NARROWER', 'L_OTHER_WORLD', 'L_ZONE_OTHER_WORLD', 'L_ONE_NEW',
+                                                'L_REJECTED_DIALOG'})
+
+    def test_review_sheet_page_controls(self):
+        base = dict(tier='A', speaker='', speaker_name='', home_world=None, title='', question='', text='t', topic='',
+                    auto=[], ai=None, origin='auto', proposal='accept', proposed=[dict(key='npc:A', world='newworld.zen')])
+        review = dict(schema=gh.SCHEMA, kind='hints-review', gothic_dat_sha256='ab' * 32, keys=[],
+                      rows=[dict(base, id='LOG_A', source='log'), dict(base, id='D_A', source='dialog')])
+        rp, hp = os.path.join(self.tmp, 'r.json'), os.path.join(self.tmp, 'r.html')
+        dump(review, rp)
+        run_quiet(gh.cmd_review_sheet, SimpleNamespace(input=rp, out=hp))
+        page = read(hp, 'utf-8')
+        data = json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S).group(1))
+        self.assertEqual({r['id']: r.get('useful') for r in data['rows']}, {'LOG_A': False, 'D_A': None})
+        for needle in ('data-copy="key"', 'data-copy="text"', "e.key === 'c'", "e.key === 'C'", 'c copy key',
+                       'e.metaKey || e.ctrlKey || e.altKey', '<option value="main" selected>',
+                       # stored decisions must survive regeneration: storage key and export format
+                       "const STORE = 'og-hints-decisions:' + D.gothic_dat_sha256;",
+                       "kind: 'hints-decisions', gothic_dat_sha256: D.gothic_dat_sha256, decisions: {}",
+                       'out.decisions[id] = {decision: d.decision, targets: toExport(d.targets || [])};'):
+            self.assertIn(needle, page)
+
+    def node(self, block, prog):
+        js = re.search(r'// <%s>.*?// </%s>' % (block, block), gh.REVIEW_HTML, re.S).group(0)
+        res = subprocess.run(['node', '-e', js + prog], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_source_filter(self):
+        got = self.node('source-filter', '''
+const rows = [{id: 'l1', source: 'log', useful: true}, {id: 'd1', source: 'dialog'}, {id: 'l2', source: 'log', useful: false},
+              {id: 'd2', source: 'dialog'}];
+process.stdout.write(JSON.stringify(['main', '', 'dialog', 'log'].map(s => dialogsFirst(rows.filter(r => inSource(r, s))).map(r => r.id))));''')
+        self.assertEqual(got, [['d1', 'd2', 'l1'], ['d1', 'd2', 'l1', 'l2'], ['d1', 'd2'], ['l1', 'l2']])
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_copy_fallback(self):
+        got = self.node('copy-text', '''
+const log = [];
+let exec = true, focused = {focus: () => log.push('refocus')};
+globalThis.document = {
+  activeElement: focused,
+  getSelection: () => ({rangeCount: 1, getRangeAt: () => 'range', removeAllRanges: () => {}, addRange: r => log.push('restore ' + r)}),
+  createElement: () => ({style: {}, setAttribute() {}, focus() {}, select() {}, remove() { log.push('remove'); }}),
+  body: {appendChild: ta => log.push('append ' + ta.value)},
+  execCommand: c => { log.push(c); if (exec === 'throw') throw new Error('no'); return exec; },
+};
+const setClipboard = v => Object.defineProperty(globalThis, 'navigator', {value: {clipboard: v}, configurable: true});
+(async () => {
+  const res = [];
+  setClipboard({writeText: s => { log.push('api ' + s); return Promise.resolve(); }});
+  res.push(await copyText('<a & "b">'));
+  setClipboard({writeText: () => Promise.reject(new Error('denied'))});
+  res.push(await copyText('two'));
+  setClipboard(undefined);
+  exec = false; res.push(await copyText('three'));
+  exec = 'throw'; res.push(await copyText('four'));
+  process.stdout.write(JSON.stringify([res, log]));
+})();''')
+        res, log = got
+        self.assertEqual(res, [True, True, False, False])
+        self.assertEqual(log[0], 'api <a & "b">')                       # unescaped, no textarea when the API works
+        self.assertEqual(log[1:6], ['append two', 'copy', 'remove', 'refocus', 'restore range'])
+        self.assertEqual(log.count('remove'), 3)                        # the textarea is removed on failure too
+
 
 if __name__ == '__main__':
     unittest.main()

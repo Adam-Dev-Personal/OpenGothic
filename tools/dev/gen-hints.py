@@ -1184,12 +1184,16 @@ tr.reject .txt{opacity:.55}
 .dec{white-space:nowrap}
 .dec .on{outline:2px solid var(--fg)}
 .ai{font-size:12px;color:var(--mut)}
+.copy{font-size:11px;padding:0 6px;margin-top:4px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--bg);border-radius:8px;padding:6px 14px;z-index:4}
+#toast.fail{background:var(--no);color:#fff}
+#toast[hidden]{display:none}
 </style></head><body>
 <header>
 <h1>Hint review</h1><span class="note">Local file - contains game text, never share or upload.</span>
 <div class="bar">
 <label>World <select id="fWorld"><option value="">all</option></select></label>
-<label>Source <select id="fSource"><option value="">all</option><option>dialog</option><option>log</option></select></label>
+<label>Source <select id="fSource"><option value="main" selected>dialogs + useful logs</option><option>dialog</option><option>log</option><option value="">all</option></select></label>
 <label>Show <select id="fState"><option value="todo">undecided</option><option value="">all</option><option value="accept">accepted</option><option value="reject">rejected</option></select></label>
 <label><input type="checkbox" id="fAll"> also candidates without a proposal</label>
 <input id="fText" placeholder="search (/)" size="18">
@@ -1197,9 +1201,10 @@ tr.reject .txt{opacity:.55}
 <button id="export">Export hints-decisions.json</button>
 <label><button id="importBtn">Import</button><input type="file" id="import" accept=".json" hidden></label>
 </div>
-<div class="help">Keys: j/k or arrows move, a accept, r reject, u undecide, e add target, Backspace remove last target, Enter accept and next. Decisions are kept in this browser (localStorage) until you export them.</div>
+<div class="help">Keys: j/k or arrows move, a accept, r reject, u undecide, e add target, Backspace remove last target, Enter accept and next, c copy key (hint id), C (Shift+c) copy text. Decisions are kept in this browser (localStorage) until you export them.</div>
 </header>
 <table><tbody id="rows"></tbody></table>
+<div id="toast" role="status" hidden></div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
@@ -1225,6 +1230,30 @@ function cleanDecisions(raw) {
   return out;
 }
 // </clean-decisions>
+// <source-filter> (unit-tested): "main" is every dialog row plus the log rows flagged useful by review-sheet.
+const inSource = (r, src) => src === 'main' ? r.source !== 'log' || !!r.useful : !src || r.source === src;
+const dialogsFirst = rows => rows.slice().sort((a, b) => (a.source === 'log') - (b.source === 'log'));   // stable
+// </source-filter>
+// <copy-text> (unit-tested): resolves true when copied. The textarea fallback serves file:// pages without clipboard API.
+function copyText(s) {
+  const fallback = () => {
+    const prev = document.activeElement, sel = document.getSelection(), ranges = [];
+    for (let i = 0; sel && i < sel.rangeCount; i++) ranges.push(sel.getRangeAt(i));
+    const ta = document.createElement('textarea');
+    ta.value = s; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    let ok = false;
+    try { document.body.appendChild(ta); ta.focus({preventScroll: true}); ta.select(); ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (prev && prev.focus) prev.focus({preventScroll: true});
+    if (sel) { sel.removeAllRanges(); for (const r of ranges) sel.addRange(r); }
+    return ok === true;
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    try { return navigator.clipboard.writeText(s).then(() => true, fallback); } catch (e) { /* fall back below */ }
+  }
+  return Promise.resolve(fallback());
+}
+// </copy-text>
 let dec = {};
 try { dec = cleanDecisions(JSON.parse(localStorage.getItem(STORE) || '{}')); } catch (e) { dec = {}; }
 const save = () => localStorage.setItem(STORE, JSON.stringify(dec));
@@ -1236,9 +1265,8 @@ let visible = [], cur = 0;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 function render() {
   const w = fW.value, src = fSource.value, st = fState.value, all = fAll.checked, q = fText.value.toLowerCase();
-  visible = D.rows.filter(r => {
+  const matching = D.rows.filter(r => {
     if (!all && r.proposal === 'none' && !dec[r.id]) return false;
-    if (src && r.source !== src) return false;
     if (w && !rowWorlds(r).has(w)) return false;
     const d = dec[r.id] ? dec[r.id].decision : '';
     if (st === 'todo' && d) return false;
@@ -1246,9 +1274,12 @@ function render() {
     if (q && !(r.text + ' ' + r.id + ' ' + r.speaker_name + ' ' + rowTargets(r).join(' ')).toLowerCase().includes(q)) return false;
     return true;
   });
+  visible = dialogsFirst(matching.filter(r => inSource(r, src)));
+  const hidden = src === 'main' ? matching.length - visible.length : 0;
   const n = Object.values(dec);
   document.getElementById('count').textContent = visible.length + ' shown, ' + n.filter(x => x.decision === 'accept').length +
-    ' accepted, ' + n.filter(x => x.decision === 'reject').length + ' rejected of ' + D.rows.filter(r => r.proposal !== 'none').length + ' proposed';
+    ' accepted, ' + n.filter(x => x.decision === 'reject').length + ' rejected of ' + D.rows.filter(r => r.proposal !== 'none').length + ' proposed' +
+    (hidden ? ', ' + hidden + ' log rows hidden (Source "all" shows them)' : '');
   cur = Math.min(cur, Math.max(0, visible.length - 1));
   const tb = document.getElementById('rows');
   tb.innerHTML = visible.map((r, i) => {
@@ -1257,9 +1288,10 @@ function render() {
     const ai = r.ai ? '<div class="ai">AI: ' + (r.ai.hint ? 'hint' : 'no hint') + (r.ai.note ? ' - ' + esc(r.ai.note) : '') + '</div>' :
       '<div class="ai">auto match (' + esc(r.tier) + ')' + (r.auto.length ? ': ' + r.auto.map(t => esc(t.key) + ' ' + t.confidence).join(', ') : '') + '</div>';
     return '<tr data-i="' + i + '" class="' + (i === cur ? 'sel ' : '') + d + '">' +
-      '<td class="id">' + esc(r.id) + '<br>' + esc(r.source) + (r.speaker_name ? ' · ' + esc(r.speaker_name) : '') + '</td>' +
+      '<td class="id">' + esc(r.id) + '<br>' + esc(r.source) + (r.speaker_name ? ' · ' + esc(r.speaker_name) : '') +
+      '<br><button class="copy" data-copy="key" title="c">copy key</button></td>' +
       '<td>' + (r.question ? '<div class="q">' + esc(r.question) + '</div>' : '') + (r.topic ? '<div class="q">[' + esc(r.topic) + ']</div>' : '') +
-      '<div class="txt">' + esc(r.text) + '</div>' + ai + '</td>' +
+      '<div class="txt">' + esc(r.text) + '</div><button class="copy" data-copy="text" title="Shift+c">copy text</button>' + ai + '</td>' +
       '<td>' + chips + '<span style="position:relative"><input class="add" data-i="' + i + '" placeholder="+ target" size="14"></span></td>' +
       '<td class="dec"><button data-d="accept" class="' + (d === 'accept' ? 'on' : '') + '">✓ a</button> <button data-d="reject" class="' + (d === 'reject' ? 'on' : '') + '">✗ r</button></td></tr>';
   }).join('');
@@ -1272,6 +1304,16 @@ function setDec(r, d) {
 }
 function setTargets(r, t) { dec[r.id] = {decision: (dec[r.id] && dec[r.id].decision) || 'accept', targets: t}; save(); render(); }
 function move(n) { cur = Math.max(0, Math.min(visible.length - 1, cur + n)); render(); }
+let toastTimer = 0;
+function toast(msg, failed) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.className = failed ? 'fail' : ''; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 1500);
+}
+function copy(r, what) {   // what: "key" (the hint id) or "text" (the line or log entry, unescaped)
+  const name = what === 'key' ? 'key' : 'text';
+  copyText(what === 'key' ? r.id : r.text).then(ok => toast(ok ? name + ' copied' : name + ': copy failed', !ok));
+}
 let sug = null;
 function closeSug() { if (sug) { sug.remove(); sug = null; } }
 function suggest(inp) {
@@ -1290,6 +1332,7 @@ document.addEventListener('change', e => { if (['fWorld', 'fSource', 'fState', '
 document.addEventListener('click', e => {
   const tr = e.target.closest('tr[data-i]'); if (!tr) return;
   cur = +tr.dataset.i; const r = visible[cur];
+  if (e.target.dataset.copy) { const what = e.target.dataset.copy; render(); copy(r, what); return; }
   if (e.target.dataset.d) { const d = dec[r.id] && dec[r.id].decision === e.target.dataset.d ? '' : e.target.dataset.d; setDec(r, d); return; }
   if (e.target.dataset.rm) { setTargets(r, rowTargets(r).filter(k => k !== e.target.dataset.rm)); return; }
   if (!e.target.classList.contains('add')) render();
@@ -1307,11 +1350,15 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (t.tagName === 'INPUT' || t.tagName === 'SELECT') { if (e.key === 'Escape') t.blur(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;                       // Cmd+C, Cmd+R, Cmd+A stay the browser's
+  if (e.key === 'Enter' && t.dataset && t.dataset.copy) return;         // Enter on a focused copy button presses it
   const r = visible[cur];
   if (e.key === 'j' || e.key === 'ArrowDown') { move(1); e.preventDefault(); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { move(-1); e.preventDefault(); }
   else if (e.key === '/') { fText.focus(); e.preventDefault(); }
   else if (!r) return;
+  else if (e.key === 'c') copy(r, 'key');
+  else if (e.key === 'C') copy(r, 'text');
   else if (e.key === 'a') setDec(r, 'accept');
   else if (e.key === 'r') { setDec(r, 'reject'); }
   else if (e.key === 'u') setDec(r, '');
@@ -1341,10 +1388,28 @@ render();
 """
 
 
+def useful_logs(rows):
+    """Ids of the log rows the review page shows by default: at least one proposed target that no dialog row with
+    proposal "accept" covers. Covered = same (key, world); a dialog place:<z>/... also covers zone:<z> of that world,
+    a dialog zone does not cover a log place. Display only, build-table does not use it."""
+    covered = set()
+    for r in rows:
+        if r['source'] == 'dialog' and r['proposal'] == 'accept':
+            for t in r['proposed']:
+                key, world = t['key'], t['world']
+                covered.add((key, world))
+                if key.startswith('place:'):
+                    covered.add(('zone:' + key[len('place:'):].split('/')[0], world))
+    return {r['id'] for r in rows
+            if r['source'] == 'log' and any((t['key'], t['world']) not in covered for t in r['proposed'])}
+
+
 def cmd_review_sheet(a):
     refuse_overwrite([a.out], [a.input])
     doc = load_json(a.input, 'hints-review')
-    data = json.dumps(dict(schema=doc['schema'], gothic_dat_sha256=doc['gothic_dat_sha256'], rows=doc['rows'], keys=doc['keys']),
+    useful = useful_logs(doc['rows'])
+    rows = [dict(r, useful=r['id'] in useful) if r['source'] == 'log' else r for r in doc['rows']]
+    data = json.dumps(dict(schema=doc['schema'], gothic_dat_sha256=doc['gothic_dat_sha256'], rows=rows, keys=doc['keys']),
                       ensure_ascii=False, separators=(',', ':'))
     data = data.replace('</', '<\\/').replace('<!--', '<\\!--')
     html = REVIEW_HTML.replace('__DATA__', data)
