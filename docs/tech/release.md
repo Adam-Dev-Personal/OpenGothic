@@ -14,6 +14,8 @@ make-release.sh -v 1.0.0        ->  final without debug interface from the RC's 
                                     review summary from the hub, smoke start                  (user, or agent on the user's go)
 gh release create fork-v1.0.0   ->  published GitHub release on the fork                     (user only)
 install-release.sh fork-v1.0.0  ->  backup, then replace /Applications/OpenGothic.app          (user only)
+
+not published (D-032): install-release.sh --local <zip of the final> instead of the last two steps   (user only)
 ```
 
 The RC and the final are built from the same commit with the same build type (`Release`); they differ only by the debug interface (`common/debuginterface/` and the hooks that compile away without it). The final is started once automatically, because the reviewed binary is not the shipped one.
@@ -148,6 +150,7 @@ Agents never run step 2.
 ```sh
 tools/release/install-release.sh -n fork-v1.0.0          # dry run: download, check, print the plan
 tools/release/install-release.sh fork-v1.0.0             # install (asks y/N)
+tools/release/install-release.sh --local <zip>           # install a final that is not published, see below
 tools/release/install-release.sh list                    # backups
 tools/release/install-release.sh rollback ~/Dev/OpenGothic-backups/<timestamp>                # app only
 tools/release/install-release.sh rollback ~/Dev/OpenGothic-backups/<timestamp> --with-saves   # app and saves
@@ -162,6 +165,26 @@ Quit the game first; the script refuses while `/Applications/OpenGothic.app` is 
 3. Prints the plan and asks `y/N`. `-n` stops before this point.
 4. Backs up into `~/Dev/OpenGothic-backups/<yyyymmdd-hhmmss>/`: `OpenGothic.app` (a `ditto` copy of the current app) and `data/` with copies of `save_slot_*.sav`, the map files (`save_slot_*.ogmap`, `playthrough_*.ogmap` and their kept copies: generations `.1`-`.3`, `.bak`, `.stale`, `.damaged`, each up to `.3`; never `*.tmp`, [D-024](decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves)), `Saves/` and `Gothic.ini` from `~/Library/Application Support/OpenGothic`, plus `BACKUP_INFO.txt`. Each copy is compared with its original; the data dir itself is never changed.
 5. Copies the new app next to the old one, swaps them with two `mv`s (on failure the old app stays), deletes the old copy (already backed up) and registers the new app with LaunchServices.
+
+### Install a local, unpublished release: `--local`
+
+A release whose bundle holds the locally generated hint table is not published ([D-032](decisions.md#d-032-local-install-of-unpublished-releases)). Build the final with `make-release.sh` as usual, skip [Publish](#publish-user-only) and install the zip from the releases dir:
+
+```sh
+tools/release/install-release.sh -n --local ~/Dev/OpenGothic-dev/releases/1.0.6/OpenGothic-1.0.6-macos-arm64.zip   # dry run
+tools/release/install-release.sh --local ~/Dev/OpenGothic-dev/releases/1.0.6/OpenGothic-1.0.6-macos-arm64.zip      # install (asks y/N)
+```
+
+Only the source differs: the zip and the `<zip>.sha256` next to it are copied from the disk instead of downloaded, and GitHub is not asked. Steps 2 to 5 above run unchanged (all checks, plan, `y/N`, backup of app and saves, swap), and so does the refusal while the game runs. Because no published release vouches for the zip, `--local` also refuses:
+
+- a file name other than `OpenGothic-X.Y.Z-macos-<arch>.zip`, so every `-rc.N`; the bundle's `OpenGothicForkVersion` must equal the `X.Y.Z` of the name, so a renamed RC fails too,
+- a binary with the debug interface (`nm` symbols, or its log texts if the symbols were stripped), or one whose symbols cannot be read,
+- a bundle that calls itself a release candidate in `CFBundleGetInfoString`,
+- a `<tag>`, `rollback`, `list` or `--from-file` in the same call.
+
+The plan also says whether the bundle has a hint table. The `.sha256` comes from the same dir as the zip: it finds a damaged or mixed-up file, it does not prove who built it.
+
+### Roll back
 
 **Rollback** from a backup dir: backs up the current app (and, with `--with-saves`, the current saves) into a new backup dir first, then puts the backup's `OpenGothic.app` back (bundle id `io.github.adam-dev-personal.opengothic` or `com.macsourceports.OpenGothic`). Saves are restored only with `--with-saves`, the `.ogmap` map files with them: entries of the same name are overwritten, other saves are kept. A current `playthrough_*.ogmap` that differs from the backup's is kept as `playthrough_*.ogmap.bak` first (an older `.bak` becomes `.bak.2`, then `.bak.3`), and kept copies (`.1`-`.3`, `.bak*`, `.stale*`, `.damaged*`) are restored only where the data dir has none of that name. The output lists both. If the restored playthrough file is older than a save that stays in the data dir, the game merges the pins of both on load ([map.md](map.md#load-rules)); to go back to the pins from before the rollback, close the game and copy the `.bak` over the playthrough file.
 
@@ -178,6 +201,8 @@ Only with scratch dirs, never with the real paths:
 | `OG_BACKUP_DIR` | `~/Dev/OpenGothic-backups` | scratch dir |
 
 `--from-file <zip>` (with `<zip>.sha256` next to it) installs a local zip, for example an RC, instead of a GitHub release. It is refused unless both `OG_INSTALL_APP_DIR` and `OG_INSTALL_DATA_DIR` point away from the real paths. Answers are read from stdin (`print y | ...`). LaunchServices registration is skipped outside `/Applications`.
+
+`--local` is not a test option: it works on the real paths, so agents run it only with all three variables set to scratch dirs, also for `-n`.
 
 ## Release candidates so far
 

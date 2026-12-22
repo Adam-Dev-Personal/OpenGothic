@@ -38,7 +38,7 @@ A PR with no docs change says why none was needed.
 
 ## Release policy
 
-- The stable install (`/Applications/OpenGothic.app`, data and saves in `~/Library/Application Support/OpenGothic`) is replaced **only when the project owner publishes a real release of the fork**.
+- The stable install (`/Applications/OpenGothic.app`, data and saves in `~/Library/Application Support/OpenGothic`) is replaced **only when the project owner publishes a real release of the fork** or installs a final release built locally and not published ([D-032](decisions.md#d-032-local-install-of-unpublished-releases)).
 - Dev, staging and test builds never replace or write into it.
-- The release process is defined in [release.md](release.md) ([D-016](decisions.md#d-016-release-process-for-macos)): agents build release candidates with `tools/release/make-release.sh` and test them through the dev launcher; the user runs the [release checklist](release-checklist.md), publishes the GitHub release and installs it with `tools/release/install-release.sh`, which backs up the old app and the saves first.
+- The release process is defined in [release.md](release.md) ([D-016](decisions.md#d-016-release-process-for-macos)): agents build release candidates with `tools/release/make-release.sh` and test them through the dev launcher; the user runs the [release checklist](release-checklist.md), publishes the GitHub release and installs it with `tools/release/install-release.sh`, which backs up the old app and the saves first. A final that is not published is installed from its local zip with `install-release.sh --local`.
 - Until the first fork release is installed, the stable install stays at the Mac Source Ports build 0.99.
