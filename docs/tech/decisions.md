@@ -410,6 +410,18 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 
 **Consequences** - [release.md](release.md#install-a-local-unpublished-release---local). Only the user runs it; agents test it with scratch dirs. The `.sha256` next to the zip proves integrity, not origin. Releases without the hint table can still be published and installed by tag.
 
+## D-033 Hint targets as precise as the dialog, corrected by local overrides
+
+- Date: 2026-12-22
+- Status: accepted; builds on D-025
+- Decided by: owner (broad descriptions should name a person or show an area) and dev-lead L15 (rule and mechanism, L15-T7a)
+
+**Context** - Many lines describe a place but had no target, or only a person or a too broad one.
+
+**Decision** - Targets follow the precision of the line: person, exact spot, or one or several zones; online sources only clarify what a line means, never make the target more exact. Corrections live in a local `hints-overrides.json` that `merge --overrides` applies over AI and automatic matches ([hints.md](hints.md#merge-and-hints-reviewjson)). Areas stay whole map zones; no new key kind, schema unchanged.
+
+**Consequences** - The corrections are reproducible after a new AI run but are bound to one `GOTHIC.DAT` and are not in the repository. Stored review decisions are never changed automatically. A few described areas have no matching zone and stay without a hint.
+
 ## D-034 Zone targets show as highlighted areas
 
 - Date: 2026-12-22
