@@ -1096,15 +1096,48 @@ def key_worlds(idx):
     return out
 
 
+def read_overrides(path, sha):
+    """hints-overrides.json (local, hand-written corrections keyed by hint id) as {ID: {hint, targets, note}}.
+    Exits if it was written for another GOTHIC.DAT or an entry has the wrong shape."""
+    doc = load_json(path, 'hints-overrides')
+    if doc.get('gothic_dat_sha256') != sha:
+        sys.exit('gen-hints: %s is for another GOTHIC.DAT than the candidates' % path)
+    entries = doc.get('overrides')
+    if not isinstance(entries, dict):
+        sys.exit('gen-hints: %s has no "overrides" object' % path)
+    out = {}
+    for hid, o in entries.items():
+        if not isinstance(o, dict) or not isinstance(o.get('hint'), bool) or not isinstance(o.get('targets', []), list):
+            sys.exit('gen-hints: %s: override %s needs "hint" (true or false) and a "targets" list' % (path, hid))
+        out[hid.upper()] = dict(hint=o['hint'], targets=o.get('targets', []), note=str(o.get('note') or '')[:200])
+    return out
+
+
+def override_targets(entry, kw):
+    """(valid targets without duplicates, number of dropped ones). A key or world the game data lacks is dropped."""
+    valid, dropped = [], 0
+    for t in entry['targets']:
+        key, world = (t.get('key'), t.get('world')) if isinstance(t, dict) else (None, None)
+        if isinstance(key, str) and isinstance(world, str) and world and KEY_RE.fullmatch(key) and world in kw.get(key, ()):
+            if dict(key=key, world=world) not in valid:
+                valid.append(dict(key=key, world=world))
+        else:
+            dropped += 1
+    return valid, dropped
+
+
 def cmd_merge(a):
     ai_dir = os.path.expanduser(a.ai) if a.ai else None
     ai_files = glob.glob(os.path.join(ai_dir, 'answers*.json*')) if ai_dir else []
-    refuse_overwrite([a.out], [a.candidates, ai_dir] + ai_files)
+    ov_path = getattr(a, 'overrides', None)
+    refuse_overwrite([a.out], [a.candidates, ai_dir, ov_path] + ai_files)
     doc = load_json(a.candidates, 'hint-candidates')
     lookup = doc['lookup']
     idx = target_index(lookup)
     kw = key_worlds(idx)
     answers, bad = read_ai_answers(os.path.expanduser(a.ai) if a.ai else None)
+    overrides = read_overrides(ov_path, doc['gothic_dat_sha256']) if ov_path else {}
+    used, bad_targets, unchanged = set(), 0, 0
     rows, stats = [], collections.Counter()
     invalid = 0
     for c in doc['candidates']:
@@ -1133,10 +1166,22 @@ def cmd_merge(a):
             proposed = [dict(key=t['key'], world=t['world']) for t in c['targets'] if t['confidence'] >= PROPOSE_MIN and t['world']]
             proposal = 'review' if proposed else 'none'
             origin = 'auto'
+        extra = {}
+        ov = overrides.get(c['id'].upper())
+        if ov is not None:                       # wins over the AI answer and the automatic match
+            used.add(c['id'].upper())
+            valid, dropped = override_targets(ov, kw) if ov['hint'] else ([], 0)
+            bad_targets += dropped
+            if ov['hint'] and not valid:         # nothing usable: keep what AI or automatic match said
+                unchanged += 1
+            else:
+                proposed, origin = valid, 'override'
+                proposal = 'accept' if ov['hint'] else 'reject'
+                extra = dict(override_note=ov['note'])
         stats['proposal ' + proposal] += 1
         rows.append(dict(id=c['id'], source=c['source'], tier=c['tier'], speaker=c['speaker'], speaker_name=c['speaker_name'],
                          home_world=home_world, title=c['title'], question=c['question'], text=c['text'], topic=c['topic'],
-                         auto=auto, ai=ans, origin=origin, proposal=proposal, proposed=proposed))
+                         auto=auto, ai=ans, origin=origin, proposal=proposal, proposed=proposed, **extra))
     labels = {}
     for (w, k), label in idx.items():
         labels.setdefault(k, label)
@@ -1148,7 +1193,34 @@ def cmd_merge(a):
     print('gen-hints: %d rows, %d AI answers matched (%d unreadable lines, %d unknown target keys dropped); proposals %s' % (
         len(rows), stats['ai answered'], bad, invalid,
         {k[9:]: v for k, v in sorted(stats.items()) if k.startswith('proposal ')}))
+    if ov_path:
+        unknown = sorted(set(overrides) - used)
+        print('gen-hints: %d overrides applied, %d ignored for lack of a valid target, %d invalid targets dropped, '
+              '%d unknown ids%s' % (len(used) - unchanged, unchanged, bad_targets, len(unknown),
+                                    ': ' + ' '.join(unknown) if unknown else ''))
     print('gen-hints: wrote %s (local only, contains game text)' % path)
+
+
+def review_stats(review, table=None):
+    """Counts only (no game text): proposals, target kinds of accepted rows, AI hints without a target."""
+    rows = review['rows']
+    accepted = [r for r in rows if r['proposal'] == 'accept']
+    kinds = [frozenset(t['key'].split(':', 1)[0] for t in r['proposed']) for r in accepted]
+    out = dict(rows=len(rows), proposals=collections.Counter(r['proposal'] for r in rows),
+               origins=collections.Counter(r['origin'] for r in rows),
+               accepted_targets_by_kind=collections.Counter(t['key'].split(':', 1)[0] for r in accepted for t in r['proposed']),
+               accepted_only_npc=sum(k == {'npc'} for k in kinds), accepted_only_zone=sum(k == {'zone'} for k in kinds),
+               accepted_several_targets=sum(len(r['proposed']) > 1 for r in accepted),
+               ai_hints_without_target=sum(bool(r['ai'] and r['ai']['hint'] and not r['proposed'] and r['origin'] != 'override')
+                                           for r in rows))
+    if table is not None:
+        out.update(table_rows=len(table), table_hints=len({e[0] for e in table}))
+    return out
+
+
+def cmd_stats(a):
+    table = read_table(os.path.expanduser(a.table))[2] if a.table else None
+    print(json.dumps(review_stats(load_json(a.input, 'hints-review'), table), indent=1, sort_keys=True))
 
 
 # ============================================================================================ review sheet
@@ -1185,6 +1257,7 @@ tr.reject .txt{opacity:.55}
 .dec .on{outline:2px solid var(--fg)}
 .ai{font-size:12px;color:var(--mut)}
 .copy{font-size:11px;padding:0 6px;margin-top:4px}
+.new{font-size:12px;background:var(--sel);border-radius:6px;padding:2px 6px;margin:2px 0;max-width:320px}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--bg);border-radius:8px;padding:6px 14px;z-index:4}
 #toast.fail{background:var(--no);color:#fff}
 #toast[hidden]{display:none}
@@ -1194,7 +1267,7 @@ tr.reject .txt{opacity:.55}
 <div class="bar">
 <label>World <select id="fWorld"><option value="">all</option></select></label>
 <label>Source <select id="fSource"><option value="main" selected>dialogs + useful logs</option><option>dialog</option><option>log</option><option value="">all</option></select></label>
-<label>Show <select id="fState"><option value="todo">undecided</option><option value="">all</option><option value="accept">accepted</option><option value="reject">rejected</option></select></label>
+<label>Show <select id="fState"><option value="todo">undecided</option><option value="">all</option><option value="accept">accepted</option><option value="reject">rejected</option><option value="new">new suggestion</option></select></label>
 <label><input type="checkbox" id="fAll"> also candidates without a proposal</label>
 <input id="fText" placeholder="search (/)" size="18">
 <span id="count"></span>
@@ -1236,6 +1309,13 @@ const inSource = (r, src, decided, withNone) =>
   src === 'main' ? r.source !== 'log' || !!r.useful || decided || (withNone && r.proposal === 'none') : !src || r.source === src;
 const dialogsFirst = rows => rows.slice().sort((a, b) => (a.source === 'log') - (b.source === 'log'));   // stable
 // </source-filter>
+// <suggestion> (unit-tested): a local override proposes other targets than a stored decision holds. Nothing changes
+// until "use suggestion" is pressed, and that replaces the targets only: the decision itself stays.
+const proposedTargets = r => r.proposed.map(t => t.key + ' ' + t.world);
+const newSuggestion = (r, d) => r.origin === 'override' && !!d && !!d.targets &&
+  d.targets.slice().sort().join('\n') !== proposedTargets(r).sort().join('\n');
+const useSuggestion = (r, d) => ({decision: d.decision, targets: proposedTargets(r)});
+// </suggestion>
 // <copy-text> (unit-tested): resolves true when copied. The textarea fallback serves file:// pages without clipboard API.
 function copyText(s) {
   const fallback = () => {
@@ -1259,7 +1339,7 @@ function copyText(s) {
 let dec = {};
 try { dec = cleanDecisions(JSON.parse(localStorage.getItem(STORE) || '{}')); } catch (e) { dec = {}; }
 const save = () => localStorage.setItem(STORE, JSON.stringify(dec));
-const rowTargets = r => (dec[r.id] && dec[r.id].targets) ? dec[r.id].targets : r.proposed.map(t => t.key + ' ' + t.world);
+const rowTargets = r => (dec[r.id] && dec[r.id].targets) ? dec[r.id].targets : proposedTargets(r);
 const rowWorlds = r => { const s = new Set(rowTargets(r).map(t => t.split(' ')[1])); if (!s.size && r.home_world) s.add(r.home_world); return s; };
 const fW = document.getElementById('fWorld');
 for (const w of Object.keys(WL)) { const o = document.createElement('option'); o.value = w; o.textContent = WL[w]; fW.appendChild(o); }
@@ -1272,7 +1352,8 @@ function render() {
     if (w && !rowWorlds(r).has(w)) return false;
     const d = dec[r.id] ? dec[r.id].decision : '';
     if (st === 'todo' && d) return false;
-    if (st && st !== 'todo' && d !== st) return false;
+    if (st === 'new' && !newSuggestion(r, dec[r.id])) return false;
+    if (st && st !== 'todo' && st !== 'new' && d !== st) return false;
     if (q && !(r.text + ' ' + r.id + ' ' + r.speaker_name + ' ' + rowTargets(r).join(' ')).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -1294,11 +1375,18 @@ function render() {
       '<br><button class="copy" data-copy="key" title="c">copy key</button></td>' +
       '<td>' + (r.question ? '<div class="q">' + esc(r.question) + '</div>' : '') + (r.topic ? '<div class="q">[' + esc(r.topic) + ']</div>' : '') +
       '<div class="txt">' + esc(r.text) + '</div><button class="copy" data-copy="text" title="Shift+c">copy text</button>' + ai + '</td>' +
-      '<td>' + chips + '<span style="position:relative"><input class="add" data-i="' + i + '" placeholder="+ target" size="14"></span></td>' +
+      '<td>' + chips + suggestionHtml(r) + '<span style="position:relative"><input class="add" data-i="' + i + '" placeholder="+ target" size="14"></span></td>' +
       '<td class="dec"><button data-d="accept" class="' + (d === 'accept' ? 'on' : '') + '">✓ a</button> <button data-d="reject" class="' + (d === 'reject' ? 'on' : '') + '">✗ r</button></td></tr>';
   }).join('');
   const sel = tb.querySelector('tr.sel');
   if (sel) sel.scrollIntoView({block: 'nearest'});
+}
+function suggestionHtml(r) {
+  if (!newSuggestion(r, dec[r.id])) return '';
+  const names = proposedTargets(r).map(k => LABEL[k] || k);
+  return '<div class="new"><b>new suggestion</b>: ' + esc(names.join(', ') || 'not a hint') +
+    (r.override_note ? ' <span class="q">(' + esc(r.override_note) + ')</span>' : '') +
+    (names.length ? ' <button class="copy" data-use="1">use suggestion</button>' : '') + '</div>';
 }
 function setDec(r, d) {
   if (!d) { delete dec[r.id]; } else { dec[r.id] = {decision: d, targets: rowTargets(r)}; }
@@ -1340,6 +1428,7 @@ document.addEventListener('click', e => {
   if (e.target.dataset.copy) { select(+tr.dataset.i); copy(visible[cur], e.target.dataset.copy); return; }
   cur = +tr.dataset.i; const r = visible[cur];
   if (e.target.dataset.d) { const d = dec[r.id] && dec[r.id].decision === e.target.dataset.d ? '' : e.target.dataset.d; setDec(r, d); return; }
+  if (e.target.dataset.use) { dec[r.id] = useSuggestion(r, dec[r.id]); save(); render(); return; }
   if (e.target.dataset.rm) { setTargets(r, rowTargets(r).filter(k => k !== e.target.dataset.rm)); return; }
   if (!e.target.classList.contains('add')) render();
 });
@@ -1574,7 +1663,12 @@ def main(argv=None):
     p.add_argument('--candidates', required=True)
     p.add_argument('--ai', help='dir with answers*.jsonl (may be empty or missing)')
     p.add_argument('--out', required=True)
+    p.add_argument('--overrides', help='hints-overrides.json (local): corrections that win over AI and automatic match')
     p.set_defaults(func=cmd_merge)
+    p = sub.add_parser('stats', help='counts from hints-review.json, without game text')
+    p.add_argument('--in', dest='input', required=True)
+    p.add_argument('--table', help='a hints.tsv to count as well')
+    p.set_defaults(func=cmd_stats)
     p = sub.add_parser('review-sheet', help='hints-review.json -> local HTML review page')
     p.add_argument('--in', dest='input', required=True)
     p.add_argument('--out', required=True)

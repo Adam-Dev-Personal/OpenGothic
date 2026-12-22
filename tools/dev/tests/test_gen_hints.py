@@ -705,5 +705,92 @@ process.stdout.write(JSON.stringify(res));
                                                       copied=['D_0', 'D_2', 'line 3', 'D_3', 'line 3'], rowKey=['D_1']))
 
 
+class OverrideTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpd = tempfile.TemporaryDirectory()
+        self.tmp = self.tmpd.name
+        self.cpath = Fixture(self.tmp).write_candidates()
+
+    def tearDown(self):
+        self.tmpd.cleanup()
+
+    def merge(self, name, overrides=None):
+        out = os.path.join(self.tmp, name)
+        args = SimpleNamespace(candidates=self.cpath, ai=None, out=out, overrides=overrides)
+        return out, run_quiet(gh.cmd_merge, args)
+
+    def overrides(self, entries, sha='ab' * 32):
+        path = os.path.join(self.tmp, 'hints-overrides.json')
+        dump(dict(schema=gh.SCHEMA, kind='hints-overrides', gothic_dat_sha256=sha, overrides=entries), path)
+        return path
+
+    def test_overrides_win_and_are_validated(self):
+        plain, _ = self.merge('plain.json')
+        rows = json.loads(read(plain))['rows']
+        hinted = [r['id'] for r in rows if r['proposal'] == 'review']
+        self.assertGreaterEqual(len(hinted), 2)
+        other = [r['id'] for r in rows if r['id'] not in hinted[:2]]
+        dock = dict(key='place:glimmer_cove/old_dock', world='newworld.zen')
+        path = self.overrides({
+            hinted[0].lower(): dict(hint=True, note='made up', targets=[
+                dock, dock, dict(key='zone:nope', world='newworld.zen'), dict(key='zone:pass', world='addonworld.zen'),
+                dict(key='place:glimmer_cove/old_dock'), 'zone:pass']),
+            hinted[1]: dict(hint=False, targets=[dock]),
+            other[0]: dict(hint=True, targets=[dict(key='zone:nope', world='newworld.zen')]),
+            'NO_SUCH_ID': dict(hint=True, targets=[dock]),
+        })
+        first, out = self.merge('a.json', path)
+        second, _ = self.merge('b.json', path)
+        self.assertEqual(read(first), read(second))
+        self.assertIn('2 overrides applied, 1 ignored for lack of a valid target, 5 invalid targets dropped, '
+                      '1 unknown ids: NO_SUCH_ID', out)
+        got = {r['id']: r for r in json.loads(read(first))['rows']}
+        self.assertEqual((got[hinted[0]]['proposal'], got[hinted[0]]['origin'], got[hinted[0]]['proposed']),
+                         ('accept', 'override', [dock]))
+        self.assertEqual(got[hinted[0]]['override_note'], 'made up')
+        self.assertEqual((got[hinted[1]]['proposal'], got[hinted[1]]['proposed']), ('reject', []))
+        for r in rows:                                               # every other row is as without overrides
+            if r['id'] not in hinted[:2]:
+                self.assertEqual(got[r['id']], r)
+        self.assertEqual(sorted(got), sorted(r['id'] for r in rows))  # no ids added
+
+    def test_empty_overrides_change_nothing(self):
+        plain, _ = self.merge('plain.json')
+        empty, _ = self.merge('empty.json', self.overrides({}))
+        self.assertEqual(read(plain), read(empty))
+
+    def test_overrides_guards(self):
+        for path in (self.overrides({}, sha='cd' * 32), self.overrides({'X': dict(targets=[])}),
+                     self.overrides({'X': dict(hint=True, targets='zone:pass')})):
+            with self.assertRaises(SystemExit):
+                self.merge('x.json', path)
+        path = self.overrides({})
+        with self.assertRaises(SystemExit) as cm:
+            run_quiet(gh.cmd_merge, SimpleNamespace(candidates=self.cpath, ai=None, out=path, overrides=path))
+        self.assertIn('refusing to write', str(cm.exception))
+
+    def test_stats_counts_without_text(self):
+        review, _ = self.merge('r.json')
+        out = run_quiet(gh.cmd_stats, SimpleNamespace(input=review, table=None))
+        self.assertEqual(json.loads(out)['rows'], len(json.loads(read(review))['rows']))
+        self.assertNotIn('Glimmer Cove', out)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_review_sheet_new_suggestion(self):
+        js = re.search(r'// <suggestion>.*?// </suggestion>', gh.REVIEW_HTML, re.S).group(0)
+        prog = js + '''
+const row = {origin: 'override', proposed: [{key: 'zone:a', world: 'w'}, {key: 'zone:b', world: 'w'}]};
+const ai = Object.assign({}, row, {origin: 'ai'});
+const old = {decision: 'reject', targets: ['zone:c w']};
+process.stdout.write(JSON.stringify([newSuggestion(row, old), newSuggestion(ai, old), newSuggestion(row, undefined),
+  newSuggestion(row, {decision: 'accept'}), newSuggestion(row, {decision: 'accept', targets: ['zone:b w', 'zone:a w']}),
+  useSuggestion(row, old), old]));'''
+        res = subprocess.run(['node', '-e', prog], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), [True, False, False, False, False,
+                                                  {'decision': 'reject', 'targets': ['zone:a w', 'zone:b w']},
+                                                  {'decision': 'reject', 'targets': ['zone:c w']}])
+
+
 if __name__ == '__main__':
     unittest.main()
