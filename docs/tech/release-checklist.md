@@ -67,8 +67,8 @@ The final differs from the reviewed RC only by the debug-interface code; the smo
 
 ## Step 5: publish (user only)
 
-`gh release create fork-v<version> ...` as in [release.md](release.md#publish-user-only).
+`gh release create fork-v<version> ...` as in [release.md](release.md#publish-user-only). Skip this step for a release that is not published.
 
 ## Step 6: install (user only)
 
-`tools/release/install-release.sh fork-v<version>` as in [release.md](release.md#install-and-roll-back-user-only). Note the result in [release.md](release.md#release-candidates-so-far).
+`tools/release/install-release.sh fork-v<version>` as in [release.md](release.md#install-and-roll-back-user-only-install-releasesh); not published: `tools/release/install-release.sh --local <zip>` ([release.md](release.md#install-a-local-unpublished-release---local)). Note the result in [release.md](release.md#release-candidates-so-far).
