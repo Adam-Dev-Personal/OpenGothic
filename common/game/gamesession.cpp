@@ -324,6 +324,7 @@ void GameSession::saveSlot(std::string_view slot, std::string_view name, const P
   section(MapStorage::SecChests, chests);
   section(MapStorage::SecMapItems, openedItems);
   section(MapStorage::SecHints, hints);
+  section(MapStorage::SecTracked, tracked);
   req.keep = mapSidecarKeep;
   {
     MapBytes p, w;
@@ -376,9 +377,12 @@ void GameSession::applyMapPlan(MapStorage::LoadPlan& plan, bool fromSave) {
       ok = openedItems.load(in, error);
     else if(id == MapStorage::SecHints)
       ok = hints.load(in, error);
+    else if(id == MapStorage::SecTracked)
+      ok = tracked.load(in, error);
     if(!ok)
       Log::e("mapstorage: sidecar section ", id, ": ", error, "; keeping what was read");
     }
+  trackedLogRev = uint64_t(-1); // a quest that does not run in this save is dropped
   if(plan.hasPins) {
     MapBytes    in(plan.pins);
     std::string error;
@@ -529,6 +533,7 @@ void GameSession::tick(uint64_t dt) {
   vm->tick(dt);
   wrld->tick(dt);
   updateMapFog(dt);
+  trackedQuest();
   flushMapShared(false);
   if(mapWarnPending.exchange(false))
     Gothic::inst().onPrint("Map data not saved");
@@ -652,6 +657,62 @@ auto GameSession::mapNpcMarkers() -> std::vector<MapNpcMarker> {
   return ret;
   }
 
+bool GameSession::isQuestRunning(std::string_view name) const {
+  const QuestLog& log = vm->questLog();
+  for(size_t i = 0; i < log.questCount(); ++i)
+    if(auto& q = log.quest(i); q.name == name)
+      return q.section == QuestLog::Mission && q.status == QuestLog::Status::Running;
+  return false;
+  }
+
+auto GameSession::trackedQuest() -> const std::string& {
+  if(const uint64_t rev = vm->questLog().revision(); rev != trackedLogRev) {
+    trackedLogRev = rev;
+    if(!tracked.name().empty() && !isQuestRunning(tracked.name()))
+      tracked.set({});
+    }
+  return tracked.name();
+  }
+
+bool GameSession::trackQuest(std::string_view name) {
+  return (name.empty() || isQuestRunning(name)) && tracked.set(name);
+  }
+
+auto GameSession::mapQuests() -> const std::vector<MapQuest>& {
+  const QuestLog& log = vm->questLog();
+  auto&           c   = questCache;
+  if(wrld == nullptr) {
+    c = MapQuestCache();
+    return c.quests;
+    }
+  if(c.world == wrld.get() && c.hintRev == hints.revision() && c.questRev == log.revision())
+    return c.quests;
+  c.world    = wrld.get();
+  c.hintRev  = hints.revision();
+  c.questRev = log.revision();
+  c.quests.clear();
+
+  const auto  world = MapPins::key(wrld->name());
+  const auto* table = HintRuntime::table();
+  for(size_t i = log.questCount(); i > 0; --i) {
+    auto& q = log.quest(i - 1);
+    if(q.section != QuestLog::Mission || q.status != QuestLog::Status::Running)
+      continue;
+    MapQuest m;
+    m.name = q.name;
+    for(auto& rec : hints.hints()) {
+      const auto* hint = table != nullptr ? table->find(rec.id) : nullptr;
+      if(!MapHintMarkers::isShown(hint, q.name, false))
+        continue;
+      ++m.hints;
+      if(!MapHintMarkers::targetsFor(hint, rec.world, world, rec.target, false).empty())
+        ++m.hintsHere;
+      }
+    c.quests.push_back(std::move(m));
+    }
+  return c.quests;
+  }
+
 auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
   static constexpr uint64_t RefreshMs = 1000; // items picked up, NPCs spawned or killed
   auto&                     c         = hintMarkers;
@@ -661,9 +722,11 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
     }
   const auto*       p       = hintRun.pending();
   const std::string pending = p != nullptr ? p->id : std::string();
+  const bool        opened  = p != nullptr && p->mapOpened;
+  const auto&       quest   = trackedQuest();
   const uint64_t    now     = Application::tickCount();
   if(c.valid && c.world == wrld.get() && c.hintRev == hints.revision() && c.npcCount == wrld->npcCount() &&
-     c.pending == pending && now - c.time < RefreshMs) {
+     c.pending == pending && c.openedFor == opened && c.trackedRev == tracked.revision() && now - c.time < RefreshMs) {
     // NPC positions are live; the id is checked against the instance, so a reused slot is not followed
     for(auto& m : c.markers)
       if(m.kind == MapHintMarkers::Kind::Npc && m.resolved)
@@ -678,6 +741,8 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
   c.hintRev  = hints.revision();
   c.npcCount = wrld->npcCount();
   c.pending  = pending;
+  c.openedFor  = opened;
+  c.trackedRev = tracked.revision();
   c.time     = now;
   c.markers.clear();
 
@@ -686,6 +751,9 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
   for(auto& rec : hints.hints()) {
     const bool  isPending = rec.id == pending;
     const auto* hint      = table != nullptr ? table->find(rec.id) : nullptr;
+    // before the markers of one spot are merged below: a hidden hint must not take the place of a shown one
+    if(!MapHintMarkers::isShown(hint, quest, isPending && opened))
+      continue;
     for(auto& key : MapHintMarkers::targetsFor(hint, rec.world, world, rec.target, isPending)) {
       MapHintMarkers::Target t;
       if(!MapHintMarkers::parse(key, t))

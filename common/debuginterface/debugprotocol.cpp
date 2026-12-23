@@ -591,6 +591,18 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
       }
     return true;
     }
+  if(id == "track_quest") {
+    // empty = stop tracking
+    auto v = member(doc, {"quest"});
+    if(unknownKeys(doc, {"quest"}, what, error))
+      return false;
+    if(v == nullptr || !v->IsString()) {
+      error = what + ": parameter \"quest\" (string, empty = none) is required";
+      return false;
+      }
+    out.text.assign(v->GetString(), v->GetStringLength());
+    return true;
+    }
   for(auto i : {"heal", "quick_save", "open_inventory", "close_inventory", "open_map", "dialog_skip"})
     if(id == i)
       return true;

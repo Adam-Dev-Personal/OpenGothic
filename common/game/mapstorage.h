@@ -11,7 +11,8 @@
 
 // Files of the player's map data (L15-T2, D-024), next to the save games:
 //   save_slot_<n>.ogmap       per-save sidecar, bound to its save by a fingerprint of the save's header entry:
-//                             fog, zones, NPC tags, chests (copies of the .sav entries), opened map items, hints
+//                             fog, zones, NPC tags, chests (copies of the .sav entries), opened map items, hints,
+//                             the tracked quest
 //   playthrough_<id>.ogmap    data shared by all saves of a playthrough: own pins and the one waypoint
 // The .sav keeps its game/map* entries (written as before), so older builds keep working.
 // A load never writes a file. No Tempest or game code: unit-tested in tests/debuginterface.
@@ -26,6 +27,7 @@ namespace MapStorage {
   inline constexpr std::string_view SecChests   = "chests";
   inline constexpr std::string_view SecMapItems = "mapitems";
   inline constexpr std::string_view SecHints    = "hints";
+  inline constexpr std::string_view SecTracked  = "tracked";
   inline constexpr std::string_view SecPt       = "pt";
   inline constexpr std::string_view SecPins     = "pins";
   inline constexpr std::string_view SecWaypoint = "waypoint";

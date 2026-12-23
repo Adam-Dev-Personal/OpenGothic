@@ -430,6 +430,52 @@ static void testMarkerTargets() {
   CHECK((targetsFor(log, "oldworld.zen", "newworld.zen", "item:TST_ITEM_KEY", true) == List{"item:TST_ITEM_KEY"}));
   }
 
+// L25-T1: "#quest" lines link hints to quests by the checksum of the quest name; builds before skip them as comments
+static void testQuestLinks() {
+  auto hash = [](std::string_view quest) {
+    char buf[9] = {};
+    std::snprintf(buf, sizeof(buf), "%08X", HintTable::fnv1a32(quest));
+    return std::string(buf);
+    };
+  const std::string shells = "The Lost Shells", tower = "The T\xFCrm Keeper";
+  HintTable         t;
+  auto              r = t.parse(header() + Rows, Sha);
+  CHECK(r.ok && r.linked == 0);
+
+  const std::string links = "#quest\tDIA_TEST_ALPHA_01\t" + hash(shells) + "\t" + hash(tower) + "\n" +
+                            "#quest\tLOG_E40C292C\t" + hash(tower) + "\n";
+  r = t.parse(header() + Rows + links, Sha);
+  CHECK(r.ok && r.count == 6 && r.linked == 2 && t.hintCount() == 5);
+  const auto* alpha = t.find("DIA_TEST_ALPHA_01");
+  const auto* beta  = t.find("DIA_TEST_BETA_02");
+  const auto* log   = t.find("LOG_E40C292C");
+  CHECK(alpha != nullptr && beta != nullptr && log != nullptr);
+  if(alpha == nullptr || beta == nullptr || log == nullptr)
+    return;
+  CHECK(HintTable::belongsTo(*alpha, shells) && HintTable::belongsTo(*alpha, tower));
+  CHECK(HintTable::belongsTo(*log, tower) && !HintTable::belongsTo(*log, shells));
+  CHECK(!HintTable::belongsTo(*beta, shells) && !HintTable::belongsTo(*beta, "") && !HintTable::belongsTo(*alpha, ""));
+
+  // the map shows the hints of the tracked quest, and once the hint it was opened for
+  using MapHintMarkers::isShown;
+  CHECK(isShown(alpha, shells, false) && isShown(alpha, tower, false) && isShown(log, tower, false));
+  CHECK(!isShown(log, shells, false));
+  CHECK(!isShown(alpha, "", false) && !isShown(log, "", false));     // nothing tracked
+  CHECK(!isShown(beta, shells, false) && !isShown(beta, "", false)); // no quest: never
+  CHECK(!isShown(nullptr, shells, false));                           // not in the table
+  CHECK(isShown(beta, "", true) && isShown(alpha, "", true) && isShown(log, shells, true) &&
+        isShown(nullptr, "", true));
+
+  // links never turn the table off: bad checksums, unknown hints and other comments are skipped
+  r = t.parse(header() + "#quest\tDIA_TEST_BETA_02\t" + hash(shells) + "\n" + Rows +
+                  "#quest\n#quest\tDIA_TEST_ALPHA_01\n#quest\tDIA_TEST_ALPHA_01\t\t123\tXYZ45678\t+1234567\n"
+                  "#quest\tDIA_TEST_NOWHERE\t" + hash(shells) + "\n#quests\tLOG_E40C292C\t" + hash(shells) + "\n",
+              Sha);
+  CHECK(r.ok && r.count == 6 && r.linked == 1);
+  beta = t.find("DIA_TEST_BETA_02");
+  CHECK(beta != nullptr && HintTable::belongsTo(*beta, shells));
+  }
+
 static void testMarkerGeometry() {
   MapHintMarkers::Bounds b;
   b.pad(100);
@@ -508,6 +554,7 @@ int runHintTests() {
   testMarkerParse();
   testMarkerSlug();
   testMarkerTargets();
+  testQuestLinks();
   testMarkerGeometry();
   testMarkerAreas();
   return failures;

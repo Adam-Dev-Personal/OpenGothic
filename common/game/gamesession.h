@@ -21,6 +21,7 @@
 #include "hintruntime.h"
 #include "mapopeneditems.h"
 #include "mapstorage.h"
+#include "maptrackedquest.h"
 #include "mapwaypoint.h"
 
 class World;
@@ -122,8 +123,19 @@ class GameSession final {
       };
     auto mapUnveiledNpcs(const std::vector<MapNpcMarker>& tagged) -> std::vector<MapUnveiledNpc>;
 
-    // markers of the unlocked hints of the current world (L15-H3): derived from mapHints() and the hint table, nothing
-    // is stored. Cached; NPC positions are live.
+    // quests on the map (L25-T1): the running missions of the quest log, newest first, with their unlocked hints.
+    // At most one is tracked: the map shows its hints only. It is dropped when it no longer runs.
+    struct MapQuest {
+      std::string name;          // cp1252
+      size_t      hints     = 0; // unlocked hints that belong to it
+      size_t      hintsHere = 0; // of those, with a target in the current world
+      };
+    auto mapQuests() -> const std::vector<MapQuest>&;
+    auto trackedQuest() -> const std::string&; // empty = none
+    bool trackQuest(std::string_view name);    // empty = stop tracking; false if no such quest is running
+
+    // markers of the unlocked hints of the current world (L15-H3), of the tracked quest only (L25-T1): derived from
+    // mapHints() and the hint table, nothing is stored. Cached; NPC positions are live.
     struct MapHintMarker {
       std::string          id;     // hint id
       std::string          target; // target key
@@ -250,11 +262,23 @@ class GameSession final {
       uint64_t                   hintRev  = 0;
       uint32_t                   npcCount = 0;
       uint64_t                   time     = 0;
+      uint64_t                   trackedRev = 0;
+      bool                       openedFor  = false;
       bool                       valid    = false;
       };
+    struct MapQuestCache {
+      std::vector<MapQuest> quests;
+      const World*          world    = nullptr;
+      uint64_t              hintRev  = 0;
+      uint64_t              questRev = 0;
+      };
+    bool isQuestRunning(std::string_view name) const;
     void resolveHintMarker(MapHintMarker& m) const;
 
     HintMarkerCache                       hintMarkers;
+    MapTrackedQuest                       tracked;
+    uint64_t                         trackedLogRev = uint64_t(-1); // quest log revision `tracked` was checked against
+    MapQuestCache                    questCache;
     QuestNpcCache                  questNpcs;
     UnveiledCache                  unveiled;
     MapStorage::Playthrough          mapPlaythrough;

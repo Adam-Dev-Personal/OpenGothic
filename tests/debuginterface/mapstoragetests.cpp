@@ -26,6 +26,7 @@
 #include "game/mappins.h"
 #include "game/mapsidecar.h"
 #include "game/mapstorage.h"
+#include "game/maptrackedquest.h"
 #include "game/mapwaypoint.h"
 
 namespace fs = std::filesystem;
@@ -889,6 +890,24 @@ static void testStores() {
     o.add("ITEM_" + std::to_string(i));
   CHECK(o.count() == MapOpenedItems::MaxItems);
 
+  // tracked quest (L25-T1): raw cp1252 name, one at most, empty = none
+  MapTrackedQuest q;
+  CHECK(q.name().empty() && q.set("") && q.revision() == 0);
+  CHECK(q.set("The T\xFCrm Keeper") && q.revision() == 1 && q.set("The T\xFCrm Keeper") && q.revision() == 1);
+  CHECK(!q.set(std::string(MapTrackedQuest::MaxNameSize + 1, 'A')) && q.name() == "The T\xFCrm Keeper");
+  MapBytes qb;
+  q.save(qb);
+  MapTrackedQuest q2;
+  MapBytes        qin(qb.bytes());
+  CHECK(q2.set("other") && q2.load(qin, err) && q2.name() == q.name());
+  MapBytes qcut(qb.bytes().substr(0, qb.bytes().size() - 3));
+  CHECK(!q2.load(qcut, err) && q2.name().empty());
+  CHECK(q.set("") && q.name().empty() && q.revision() == 2);
+  MapBytes qe;
+  q.save(qe);
+  MapBytes qein(qe.bytes());
+  CHECK(q2.set("other") && q2.load(qein, err) && q2.name().empty());
+
   // hints: ids upper case, normalised targets, monotonic
   CHECK(MapHints::normalizeTarget("zone:city_harbour") == "zone:city_harbour");
   CHECK(MapHints::normalizeTarget("zone:City Harbour").empty());
@@ -1065,14 +1084,16 @@ static void testReviewFixes() {
   s.pins = pinsPayload({{"newworld.zen", "p"}});
   CHECK(saveLike(dir, "save_slot_1.sav", s, pt,
                  {MapSidecar::Section{"hints", 1, MapSidecar::KeepIfUnknown, "hints v1"},
-                  MapSidecar::Section{"mapitems", 1, MapSidecar::KeepIfUnknown, "items v1"}},
+                  MapSidecar::Section{"mapitems", 1, MapSidecar::KeepIfUnknown, "items v1"},
+                  MapSidecar::Section{"tracked", 1, MapSidecar::KeepIfUnknown, "tracked v1"}},
                  {}, {MapSidecar::Section{"hints", 2, MapSidecar::KeepIfUnknown, "hints v2"}}));
   const auto ptIds = sectionIds(dir / ("playthrough_" + pt.id + ".ogmap"));
   CHECK(uniqueIds(ptIds) && std::count(ptIds.begin(), ptIds.end(), "pins~v2") == 1);
   const auto sideIds = sectionIds(dir / "save_slot_1.ogmap");
   CHECK(uniqueIds(sideIds) && std::count(sideIds.begin(), sideIds.end(), "hints~v2") == 1);
   auto plan = MapStorage::planLoad(slotPath(dir, "save_slot_1.sav"));
-  CHECK(plan.pinSource == PS::PlaythroughFile && !plan.playthrough.damaged && plan.apply["hints"] == "hints v1");
+  CHECK(plan.pinSource == PS::PlaythroughFile && !plan.playthrough.damaged && plan.apply["hints"] == "hints v1" &&
+        plan.apply["tracked"] == "tracked v1");
   // a playthrough file with pins of a newer version only: not damaged, its pins kept
   {
   const auto pfPath = dir / ("playthrough_" + pt.id + ".ogmap");
