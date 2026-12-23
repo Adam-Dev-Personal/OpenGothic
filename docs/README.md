@@ -23,8 +23,8 @@ How the fork is built, run and developed, and why.
 | [release-checklist.md](tech/release-checklist.md) | Manual checks on a release candidate before it is published |
 | [debug-interface.md](tech/debug-interface.md) | Debug-hub connection for tools and agents: build switch, states, data, commands, screenshots, flows, headless tick |
 | [mouse-cursor.md](tech/mouse-cursor.md) | Cursor state in `MainWindow`, Alt modifier, menu hit-testing, HUD hook |
-| [hints.md](tech/hints.md) | Dialog hints: hint table format, generator `gen-hints.py` (extract, AI batches, merge, review sheet, build-table), runtime (table loading, unlock rules, banner and map, H3 hook), release bundling |
-| [map.md](tech/map.md) | World map: map key flow, map view without an item, per-world map items, document view, fog of war (store, save entry, drawing), own pins (store, save entry, mapping, UI), zoom and pan (view transform, input) |
+| [hints.md](tech/hints.md) | Dialog hints: hint table format, generator `gen-hints.py` (extract, AI batches, merge, review sheet, build-table, quest links), runtime (table loading, unlock rules, banner and map, H3 hook), release bundling |
+| [map.md](tech/map.md) | World map: map key flow, map view without an item, per-world map items, document view, fog of war (store, save entry, drawing), own pins (store, save entry, mapping, UI), zoom and pan (view transform, input), quest list (tracked quest) |
 
 ## Feature documentation (`features/`)
 

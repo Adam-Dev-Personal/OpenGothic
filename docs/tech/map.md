@@ -12,6 +12,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T16: NPC tags (talked-to and targeted NPCs, trader and trainer icons), zone-name halo | done ([this page](#npc-tags-t16)) |
 | T17: quest NPCs (tagged NPCs named in running missions get a gold ring) | done ([this page](#quest-npcs-t17)) |
 | L15-T2: storage: map sidecar per save, pins and waypoint shared per playthrough, atomic saves | done ([this page](#storage-l15-t2)) |
+| L25-T1: quest list, one tracked quest whose hints are marked | done ([this page](#quest-list-l25-t1)) |
 
 ## Map key flow
 
@@ -185,7 +186,7 @@ Input order:
 
 ### Draw order
 
-Per page in `paintEvent()`: background, text, zone shading (`drawZoneShade()`, [T15](#zones-t15)), fog (`drawFog()`, map view only), zones (`drawZones()`: hovered outline, places, names), pins (`drawPins()`, clipped to the page and the view), hero arrow (`drawPlayer()`); zoomed in, all of it is clipped to the view. After all pages: the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
+Per page in `paintEvent()`: background, text, zone shading (`drawZoneShade()`, [T15](#zones-t15)), fog (`drawFog()`, map view only), zones (`drawZones()`: hovered outline, places, names), pins (`drawPins()`, clipped to the page and the view), hero arrow (`drawPlayer()`); zoomed in, all of it is clipped to the view. After all pages: the quest list (`drawQuests()`, [L25-T1](#quest-list-l25-t1)), the picker (`drawPicker()`: dark panel, one cell per icon plus `Aa` and `X`, a text row with the label being typed or the type and label) and the hover tooltip (`drawTooltip()`). The icons are simple shapes drawn with `Painter::drawTriangle()` in flat colours with a dark outline (gold coin, blue book, brown chest, green diamond, red triangle, paper sheet), no textures. Type names in the tooltip and picker are German (Händler, Lehrer, Truhe, Auftrag, Gefahr, Notiz).
 
 ## Zoom and pan (T14)
 
@@ -207,7 +208,7 @@ Only on map documents (`isMap()`: the map view, or a document with world bounds)
 
 | Input | Handler | Effect |
 | --- | --- | --- |
-| Mouse wheel | `mouseWheelEvent()` | `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
+| Mouse wheel | `mouseWheelEvent()` | over the [quest list](#quest-list-l25-t1): scrolls it; else `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
 | `+` or `=`, `-` (by `KeyEvent::code`) | `keyDownEvent()` | zoom by 1.25 around the middle of the view; after the label editor and picker keys, so typing a label is not affected |
 | Home | `keyDownEvent()` | `resetView()`: whole map, no selection, back from a sub-map ([click to zoom](#click-to-zoom-and-sub-map-l15-t4)) |
 | Left press | `mouseDownEvent()` | remembers the position (`leftDown`); nothing happens yet |
@@ -419,7 +420,7 @@ Next to the save games (the working dir: the dev run dir, or `~/Library/Applicat
 | File | Holds | Written |
 | --- | --- | --- |
 | `save_slot_<n>.sav` | the save game; still has its `game/map*` entries (fog, pins, zones, NPC tags, chests) as before | on save, as a temp file `save_slot_<n>.sav.tmp` renamed over the old one |
-| `save_slot_<n>.ogmap` | per-save sidecar: `bind` (which save it belongs to), copies of fog, zones, NPC tags and chests, and the new per-save data: opened map items (`mapitems`), unlocked hints (`hints`) | on save, after the `.sav` (temp file + rename) |
+| `save_slot_<n>.ogmap` | per-save sidecar: `bind` (which save it belongs to), copies of fog, zones, NPC tags and chests, and the new per-save data: opened map items (`mapitems`), unlocked hints (`hints`), the tracked quest (`tracked`) | on save, after the `.sav` (temp file + rename) |
 | `playthrough_<id>.ogmap` | data shared by every save of a playthrough: `pt` (id, writer, time, revision), own `pins`, the one `waypoint` | when the pins or the waypoint change (checked every tick by revision, `GameSession::flushMapShared`, at most every 2 s; the last change is written within 2 s and when the session ends), and on save |
 | `playthrough_<id>.ogmap.1` … `.3` | generations: the file as it was before the first write of a session, and again at most every 10 minutes (`.1` newest) | copied before a write; the oldest is dropped only after the copy is complete |
 | `playthrough_<id>.ogmap.bak` | the file before the first write after its pins were merged with a save's (adopt, older file) or replaced by a rollback (`install-release.sh`) | copied once, never deleted |
@@ -450,6 +451,7 @@ A damaged header or another major: the file is not used (`Unreadable`; a newer m
 | `fog`, `zones`, `npcs`, `chests` | sidecar | as the `game/map*` entries |
 | `mapitems` | sidecar | `u32 n` + n × `str` upper-case item instance (`MapOpenedItems`, at most 256) |
 | `hints` | sidecar | `u32 n` + n × (`str id` upper case · `str target` · `str world` · `i64 unlocked` world time in ms · `u8 flags`, bit 0 seen) (`MapHints`, at most 4096). Targets: `zone:<id>`, `npc:<INSTANCE>`, `monster:<INSTANCE>@<WAYPOINT>`, `item:<INSTANCE>`, `wp:<WAYPOINT>`; unknown kinds of newer builds are kept on load |
+| `tracked` | sidecar | `str name` of the tracked quest, raw cp1252, empty = none (`MapTrackedQuest`, at most 1024 bytes); written with `KeepIfUnknown`, so older builds with sidecars carry it along |
 | `pt` | playthrough | `str id` · `str writer` · `u64 unixTime` · `u32 revision` (+1 per write) |
 | `pins` | playthrough | as `game/mappins` |
 | `waypoint` | playthrough | `u8 present`, then `str world` · `f32 x` · `f32 z` · `str label` (`MapWaypoint`) |
@@ -490,7 +492,7 @@ One log line per load, for tracing a "my pins are gone" report: `mapstorage: loa
 ### Save (`GameSession::saveSlot`)
 
 1. `GameSession::save()` writes the complete save game to `save_slot_<n>.sav.tmp` (an exception removes it; the old slot is untouched).
-2. `MapStorage::commitSave` syncs the temp file and reads it back: the header is parsed and the whole zip is checked (`mz_zip_validate_archive`, every entry's CRC). A save that fails is removed and the save fails, old slot unchanged. Then it writes the playthrough file (revision + 1) and builds the sidecar: `bind` from the temp file's header, the six per-save sections, the kept sections, `legacypins` (from the old sidecar, or the slot's `.sav` pins when the slot had no sidecar; with an old sidecar of another save, also the slot's `.sav` pins unless their digest is the one that sidecar recorded).
+2. `MapStorage::commitSave` syncs the temp file and reads it back: the header is parsed and the whole zip is checked (`mz_zip_validate_archive`, every entry's CRC). A save that fails is removed and the save fails, old slot unchanged. Then it writes the playthrough file (revision + 1) and builds the sidecar: `bind` from the temp file's header, the seven per-save sections, the kept sections, `legacypins` (from the old sidecar, or the slot's `.sav` pins when the slot had no sidecar; with an old sidecar of another save, also the slot's `.sav` pins unless their digest is the one that sidecar recorded).
 3. The sidecar goes to `save_slot_<n>.ogmap.tmp` (synced), the `.sav.tmp` is renamed over the `.sav`, an old sidecar that was not bound to the replaced save is renamed to `.ogmap.stale`, one with a damaged section is copied to `.damaged`, the sidecar temp file is renamed into place and the directory is synced.
 
 If the sidecar or the playthrough file cannot be written, the `.sav` is still saved, the old sidecar is neither overwritten nor moved to `.stale`, and the error is logged (`mapstorage: … map data not saved: …`), shown in game as "Map data not saved" and reported in `data.mapStorage.mapDataSaved` / `lastError`. A failed write of the shared pins between saves does the same, once until a write succeeds again.
@@ -499,19 +501,37 @@ A crash between the two renames leaves the new `.sav` with the previous sidecar,
 
 ### Compatibility
 
-`Serialize::Version` stays 55 and the `.sav` keeps all `game/map*` entries, so 1.0.5 and older read every save of this build, including the current pins. They ignore the `.ogmap` files and never write them; a slot they save over loads here as `stale-adoptable` (same game) or `stale-foreign`. What 1.0.5 cannot see: the waypoint, opened map items and hints. `install-release.sh` backs up and restores the `.ogmap` files and their kept copies with the saves; a rollback keeps the current playthrough file as `.bak` ([release.md](release.md#install-and-roll-back-user-only-install-releasesh)).
+`Serialize::Version` stays 55 and the `.sav` keeps all `game/map*` entries, so 1.0.5 and older read every save of this build, including the current pins. They ignore the `.ogmap` files and never write them; a slot they save over loads here as `stale-adoptable` (same game) or `stale-foreign`. What 1.0.5 cannot see: the waypoint, opened map items, hints and the tracked quest. `install-release.sh` backs up and restores the `.ogmap` files and their kept copies with the saves; a rollback keeps the current playthrough file as `.bak` ([release.md](release.md#install-and-roll-back-user-only-install-releasesh)).
 
 ### Debug interface
 
-`data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)). `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
+`data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)); the tracked quest is in `data.mapQuests`. `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
 
 ## Hint markers (L15-H3)
 
-What is marked and where: [hints.md](hints.md#map-markers). `GameSession::mapHintMarkers()` caches the list by world, hint store revision, NPC count and pending id and rebuilds it after at most 1 s; NPC positions are read live on every call through the NPC id (checked against the instance). Finding an NPC is one pass over `npcCount()` per NPC target on rebuild, not per frame.
+What is marked and where: [hints.md](hints.md#map-markers); only hints of the [tracked quest](#quest-list-l25-t1) and the pending one. `GameSession::mapHintMarkers()` caches the list by world, hint store revision, NPC count, pending id (and whether the map is open for it) and tracked quest and rebuilds it after at most 1 s; NPC positions are read live on every call through the NPC id (checked against the instance). Finding an NPC is one pass over `npcCount()` per NPC target on rebuild, not per frame.
 
-`DocumentMenu`: `drawHintMarkers()` runs per page after `drawNpcs()` and before `drawPins()`, so it is above the fog and zone shading, clipped like pins, and pins and the waypoint stay on top and keep the pointer. A zone marker is drawn 2.4 marker radii above the zone's label point so the name stays readable. It draws a magenta ring (pulsing, with repaints, only for the pending hint while its map is open) around the icon of the kind; it never reads or writes fog or zone discovery. `hoveredHint()` gives the `Hint: <name>` tooltip unless a pin, the waypoint, the picker or a popup is under the pointer. `focusPendingHint()` is called at the end of `show()` and uses [`focusOn()`](#click-to-zoom-and-sub-map-l15-t4); `hintView` remembers the view it set, so Esc closes the map while the view is still that one.
+`DocumentMenu`: `drawHintMarkers()` runs per page after `drawNpcs()` and before `drawPins()`, so it is above the fog and zone shading, clipped like pins, and pins and the waypoint stay on top and keep the pointer. A zone marker is drawn 2.4 marker radii above the zone's label point so the name stays readable. It draws a magenta ring (pulsing, with repaints, only for the pending hint while its map is open) around the icon of the kind; it never reads or writes fog or zone discovery. `hoveredHint()` gives the `Hint: <name>` tooltip unless a pin, the waypoint, the picker, the quest list or a popup is under the pointer. `focusPendingHint()` is called at the end of `show()` and uses [`focusOn()`](#click-to-zoom-and-sub-map-l15-t4); `hintView` remembers the view it set, so Esc closes the map while the view is still that one.
 
 Zone areas (L15-T7b, [hints.md](hints.md#areas)): `drawHintAreas()` runs per page after the fog and before `drawZones()`, so zone names, chests, NPCs, markers and pins lie on top. It fills the cached triangles of each outline (winding fixed per triangle, as `drawZoneShade()`) and strokes the edges; it uses no selection, so the click-to-zoom selection and hover work as before.
+
+## Quest list (L25-T1)
+
+[D-035](decisions.md#d-035-the-map-shows-the-hints-of-one-tracked-quest). A panel on the left of the map lists the running quests; the one that is tracked decides which [hint markers](hints.md#map-markers) show.
+
+**State** (`GameSession`): `mapQuests()` = the quest log entries of section Mission with status Running, newest first, each with its number of unlocked hints (`hints`) and how many of them have a target in the current world (`hintsHere`); cached by world, hint store and quest log revision. `trackQuest(name)` sets the one tracked quest (only a running one; empty = none), `trackedQuest()` returns it and first drops it when the quest log changed and the quest no longer runs (checked every tick, so also with the map closed). The name is the only id a quest has. It is stored in the sidecar section `tracked` ([storage](#storage-l15-t2)): per save, `Serialize::Version` unchanged, no write between saves.
+
+**Panel** (`DocumentMenu`, hand-drawn like the picker, no child widgets):
+
+| Function | Does |
+| --- | --- |
+| `hasQuestList()` | only on maps of a world of the hero (map view or map item); never on letters |
+| `questLayout()` | panel, row height and visible rows. In the free space left of the map, 170 to 260 px x interface scale wide; without enough room it lies over the map's left edge. Zooming and panning do not move it off the left side |
+| `questAt()` | what is under a point: a row, the header (`QuestHeader`), the rest of the panel (`QuestPanel`) or nothing (`QuestNone`) |
+| `questPress()` | header: fold or unfold; a row: track it, or stop if it is the tracked one. Closes an open icon picker and keeps a typed label, as any click outside the picker |
+| `drawQuests()` | rows with the name (cut with `...`, full name as tooltip) and a badge: the number of hints here, `elsewhere` (hints only in other worlds) or a dimmed `no hints`; the tracked row is gold; a scroll bar when not all rows fit. Folded, the header names the tracked quest |
+
+**Input.** The panel comes after the delete dialog, the context menu and picker cells, and before pins and the map: a press on it never starts a drag, places nothing and opens no menu; a map press released over it does nothing; the wheel over it scrolls the list (three rows per notch) instead of zooming; hovering it hovers nothing below. It is not in the Esc order (Esc never folds it). Whether it is folded lasts until the game is closed and is not saved; the scroll position resets when a map opens.
 
 ## Context menu and waypoint (L15-T3)
 

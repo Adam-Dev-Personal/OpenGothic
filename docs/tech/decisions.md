@@ -377,7 +377,7 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 ## D-030 Hint map markers are derived from the hint store
 
 - Date: 2026-12-21
-- Status: accepted; builds on D-024, D-027, D-028
+- Status: accepted; builds on D-024, D-027, D-028; which markers stay is changed by D-035
 - Decided by: owner (the map zooms to the hint's target and marks it, the marker stays: D111 #10, #11) and dev-lead L15 (no new persistence, one stored target is enough, marker above the fog, fallbacks; implemented in L15-H3)
 
 **Context** - D-027 opens the map for a new hint but marks nothing. The per-save hint store keeps one target per hint id; the table has the full list.
@@ -433,3 +433,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - Each `zone:` target tints the whole zone; several per row make a larger area. A more precise target of the same hint inside the zone suppresses the tint. No new key kind, no schema version: older builds read the same table and show pins.
 
 **Consequences** - [hints.md](hints.md#areas), [map.md](map.md#hint-markers-l15-h3), [features/map.md](../features/map.md#hint-markers). Areas are whole map zones; a finer area (circle, sub-zone) would need a new key kind and schema 2, which older builds would reject as a whole table. Without the table only the stored first target shows.
+
+## D-035 The map shows the hints of one tracked quest
+
+- Date: 2026-12-23
+- Status: accepted; changes D-030 (hint markers no longer stay on the map for every unlocked hint)
+- Decided by: owner (quest list on the left, at most one tracked quest, none tracked = no hints, hints without a quest never shown, a new hint shows once) and dev-lead L25 (only running quests, saved per save slot, tracking ends with the quest; implemented in L25-T1)
+
+**Context** - D-030 keeps a marker for every unlocked hint, so the map fills up with old hints.
+
+**Decision** - The map has a list of the running quests; hint markers and areas show for the tracked one only, plus the new hint while the map is open for it. The quests of a hint are read from the scripts offline (`gen-hints.py link-quests`), by the log calls next to the line; nothing is guessed. They are stored as `#quest` comment lines in `hints.tsv` with a checksum of the quest name, so the schema stays 1 and older builds read the same file. The tracked quest is a new sidecar section `tracked`, kept by older builds that do not know it.
+
+**Consequences** - [map.md](map.md#quest-list-l25-t1), [hints.md](hints.md#link-quests), [features/map.md](../features/map.md#quest-list). About half of the hints have no quest and never show after the first time. `link-quests` has to run after every `build-table`; `make-release.sh` warns about a table without links. A quest is known by its name only, so the links are bound to the language and version of the `GOTHIC.DAT`, like the log hint ids.

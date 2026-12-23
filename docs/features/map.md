@@ -15,7 +15,8 @@
 | 3 | T16 | done | people you have met: tags for NPCs you talked to or targeted, with trader and teacher icons; zone names easier to read |
 | 3 | T17 | done | quest people: people you have met who are named in a running quest get a gold ring |
 | 3 | L15-H2 | done | dialog hints: a line or log entry that tells you where something is shows "Hint unlocked" and opens the map |
-| 3 | L15-H3 | planned | the hint's target is marked on the map |
+| 3 | L15-H3 | done | the hint's target is marked on the map |
+| 3 | L25-T1 | done | quest list on the map: track a quest to see its hints |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
 
@@ -113,10 +114,26 @@ Details on this page may change while the feature is built; the page is updated 
 - When the map opens for a new hint, it zooms to the target and highlights its area. Several targets are fitted into the view together. You can zoom and pan as usual; Esc closes the map right away unless you moved the view first (then it steps back first, as always).
 - When the line only says roughly where something is, the map tints the whole area (one or several zones) in magenta. The tint is strong for the hint you just heard and when you hover its marker, faint later. If the hint also names an exact spot or person inside that area, only the marker shows. The tint never uncovers fog.
 - Each target has a marker with a magenta ring, which pulses while the map is open for that hint: a pin head for a place or area, the friendly icon for a person, the enemy icon for a group of monsters, the loot icon for an item. Hover it for its English name (`Hint: ...`).
-- The markers **stay**: every time you open the map later, the hints of the world you are in are marked. A hint about another world shows when you are there.
+- After you close that map, a hint is only marked while you **track its quest** in the [quest list](#quest-list). Without a tracked quest the map shows no hint markers and no tinted areas. A hint about another world shows when you are there.
+- About half of the hints belong to no quest (a passer-by tells you where the smith lives). They show that one time and never again.
 - Markers show on unexplored (fogged) ground too, but they do not uncover it and do not discover zones.
 - A person is marked where they are now. If they are not around (or dead), or an item is not lying in the world, the marker falls back to the area the hint names; without one there is no marker. A group of monsters is marked at its spawn point, whether it is still alive or not.
-- Nothing is saved for the markers: they come from the unlocked hints of your save. With more than one target per hint, all are shown as long as the hint list (`hints.tsv`) is installed; without it only the one target kept in the save.
+- Nothing is saved for the markers: they come from the unlocked hints of your save and the installed hint list (`hints.tsv`). Without that list no hint is marked.
+
+### Quest list
+
+*(L25-T1)*
+
+- On the left of the map is a list of your **running quests**, newest first. Finished, failed and obsolete quests and general notes are not in it.
+- **Click a quest to track it.** Its row turns gold and the map marks the hints you have heard for it: markers and tinted areas, as described above. Click another quest to switch; click the tracked one again to stop. You track one quest at a time.
+- The right side of each row says what to expect: a **number** = that many hints show in this world; **elsewhere** = its hints are about another world; **no hints** (dimmed) = you have heard none that belong to it. You can track such a quest too; the map then marks nothing until you hear a hint.
+- Click the **Quests** title to fold the list; folded, it names the tracked quest. Click again to unfold it. The game remembers this until you quit.
+- Long lists scroll with the mouse wheel while the pointer is over them. Long names are cut; point at one to read it in full.
+- In a narrow window the list lies over the left edge of the map. Fold it, or drag the zoomed map, to see what is below.
+- A new hint does not change what you track.
+- When the tracked quest is finished or fails, tracking stops by itself.
+- The tracked quest is saved with each save game. Saves from before this feature start without one.
+- Everything else on the map (people, quest rings, chests, zones, pins, the waypoint) does not depend on the tracked quest.
 
 ## Saves and pins
 
@@ -125,14 +142,14 @@ Details on this page may change while the feature is built; the page is updated 
 - **Pins are shared by the saves of a playthrough.** Load any save of the same game and you see the same pins. Loading an older save never takes your pins away, and a pin you set is kept even if you quit without saving.
 - A **New Game** starts with no pins; its pins are separate from your other playthroughs.
 - **Saves from before 1.0.6** count as one playthrough. The first time you load one, the game takes the pins of your most-played old save (the one with the longest play time that has pins). Nothing on disk changes until you set a pin or save.
-- Everything else on the map stays with the save: fog, discovered zones, people you have met, chests, map items you have opened and hints you have unlocked. Loading an older save shows the map as it was then.
+- Everything else on the map stays with the save: fog, discovered zones, people you have met, chests, map items you have opened, hints you have unlocked and the quest you track. Loading an older save shows the map as it was then.
 - **Safer saves:** a save is written to a temporary file first and only then replaces the old one. If the game crashes or the disk is full while saving, the previous save in that slot stays intact.
 - **When in doubt, pins are kept.** If a save and the shared pins disagree (for example after going back to 1.0.5, or after putting an old backup back), you get the pins of both; delete the ones you do not want. A pin you deleted can come back this way when you load a save that 1.0.5 wrote over later; once you save into that slot again, it stays deleted. A save whose pins have nothing in common with your playthrough's (a slot copied from another game) keeps its own pins as a separate playthrough.
 - If the map data cannot be written (disk full, no permission), the save itself is still made and the game shows **"Map data not saved"**. Free some space and save again.
 - The map data sits next to the saves: `save_slot_<n>.ogmap` per save and `playthrough_<id>.ogmap` for the pins. Keep them together with the `.sav` files when you copy saves. The installer backs them up with the saves.
 - **Getting deleted pins back:** the game keeps the last versions of your pins as `playthrough_<id>.ogmap.1` (newest), `.2` and `.3`, made when you start playing and then every 10 minutes. Close the game and copy one of them over `playthrough_<id>.ogmap`; a `.bak` file next to it is the version from before pins were merged.
 
-**Going back to 1.0.5 (rollback):** 1.0.5 still loads every save made with 1.0.6 and still shows your pins, fog, zones, people and chests. It ignores the `.ogmap` files, so while you play 1.0.5 you do not see the waypoint, opened map items or unlocked hints, and pins you change there count for that save only. Back on 1.0.6, the files are used again: the waypoint, map items and hints come back for the saves that had them, and pin changes made in 1.0.5 are taken over when you load a save that 1.0.5 wrote over a 1.0.6 save of the same game. A save 1.0.5 wrote into an empty slot counts as a save from before 1.0.6 (see above).
+**Going back to 1.0.5 (rollback):** 1.0.5 still loads every save made with 1.0.6 and still shows your pins, fog, zones, people and chests. It ignores the `.ogmap` files, so while you play 1.0.5 you do not see the waypoint, opened map items, unlocked hints or the quest list, and pins you change there count for that save only. Back on 1.0.6, the files are used again: the waypoint, map items and hints come back for the saves that had them, and pin changes made in 1.0.5 are taken over when you load a save that 1.0.5 wrote over a 1.0.6 save of the same game. A save 1.0.5 wrote into an empty slot counts as a save from before 1.0.6 (see above).
 
 ## Controls
 
@@ -141,7 +158,9 @@ Details on this page may change while the feature is built; the page is updated 
 | M | open the map of the current world; press again to close it | 1 |
 | Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar, then steps back out of a zoom or a city map, see below) | 1, L15-T3, L15-T4 |
 | Right click | open the context menu: **Pin** or **Waypoint** on an empty spot, **Remove pin** on a pin, **Remove waypoint** on the waypoint. It never closes the map | L15-T3 |
-| Mouse wheel | zoom in / out around the pointer (whole map up to 4x) | T14 |
+| Mouse wheel | zoom in / out around the pointer (whole map up to 4x); over the quest list: scroll it | T14, L25-T1 |
+| Left click on a quest in the list | track it; on the tracked quest: stop tracking | L25-T1 |
+| Left click on the **Quests** title | fold or unfold the list | L25-T1 |
 | +, - | zoom in / out around the middle of the map | T14 |
 | Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
 | Home, double click on empty parchment | show the whole map again: no zoom, no highlight, back from a city map to the world map | T14, L15-T4 |
@@ -207,8 +226,9 @@ There is no menu entry yet; change it in `Gothic.ini`.
 - Teachers are recognised from how the game's dialogs are named, so a few people are marked as teachers who only tell you where to learn (in the original game: Kardif in the harbour tavern), and mods may show fewer teachers. Traders are recognised reliably.
 - Someone marked as friendly keeps the green marker even if they attack you later. People who look alike and share one name in the game's scripts get one marker.
 - Saves with NPC tags can still be loaded by OpenGothic builds without this feature; those builds ignore the tags, and saving there drops them.
-- Dialog hints: the banner text is English. The map opens without a marker until L15-H3. A hint that comes while another document (a letter, a map item) is open shows only the banner.
+- Dialog hints: the banner text is English. A hint that comes while another document (a letter, a map item) is open shows only the banner.
+- Which quests a hint belongs to is worked out from the game's scripts: the quest that is started or gets a log entry in the same conversation step. Hints without such a link never show for a quest, even if they would help with one.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map), [D-035](../tech/decisions.md#d-035-the-map-shows-the-hints-of-one-tracked-quest).
 - Unveiled people ([Map items unveil friendly people](#phase-3-automatic-markers)) are only known for the world you are in; other worlds show them once you are there. Every person is marked separately, so a crowded area shows many markers. Nothing about unveiling is saved, so saves and older versions are unaffected.
