@@ -685,11 +685,13 @@ auto GameSession::mapQuests() -> const std::vector<MapQuest>& {
     c = MapQuestCache();
     return c.quests;
     }
-  if(c.world == wrld.get() && c.hintRev == hints.revision() && c.questRev == log.revision())
+  if(c.world == wrld.get() && c.worldName == wrld->name() && c.hintRev == hints.revision() &&
+     c.questRev == log.revision())
     return c.quests;
-  c.world    = wrld.get();
-  c.hintRev  = hints.revision();
-  c.questRev = log.revision();
+  c.world     = wrld.get();
+  c.worldName = wrld->name();
+  c.hintRev   = hints.revision();
+  c.questRev  = log.revision();
   c.quests.clear();
 
   const auto  world = MapPins::key(wrld->name());

@@ -255,6 +255,8 @@ void DocumentMenu::mouseWheelEvent(MouseEvent& e) {
     }
   mousePos = e.pos();
   if(questAt(e.pos()) != QuestNone) {
+    if(!questsOpen)
+      return;
     static constexpr int DeltaPerRow = 40; // three rows per notch of 120
     Rect                 panel;
     int                  row = 0, rows = 0;
@@ -1717,10 +1719,11 @@ int DocumentMenu::questFirstRow(int rows) const {
   }
 
 int DocumentMenu::questAt(const Point& pos) const {
-  Rect panel;
-  int  row = 0, rows = 0;
-  if(pickerCellAt(pos) >= 0 || !questLayout(panel, row, rows) || pos.x < panel.x || pos.x >= panel.x + panel.w ||
-     pos.y < panel.y || pos.y >= panel.y + panel.h)
+  auto inside = [&pos](const Rect& r) { return pos.x >= r.x && pos.x < r.x + r.w && pos.y >= r.y && pos.y < r.y + r.h; };
+  Rect panel, picker;
+  int  row = 0, rows = 0, cell = 0;
+  // the picker is drawn on top, also its label row
+  if((pickerLayout(picker, cell) && inside(picker)) || !questLayout(panel, row, rows) || !inside(panel))
     return QuestNone;
   const int line = (pos.y - panel.y) / row;
   if(line == 0)

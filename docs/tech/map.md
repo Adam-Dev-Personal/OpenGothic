@@ -531,7 +531,7 @@ Zone areas (L15-T7b, [hints.md](hints.md#areas)): `drawHintAreas()` runs per pag
 | `questPress()` | header: fold or unfold; a row: track it, or stop if it is the tracked one. Closes an open icon picker and keeps a typed label, as any click outside the picker |
 | `drawQuests()` | rows with the name (cut with `...`, full name as tooltip) and a badge: the number of hints here, `elsewhere` (hints only in other worlds) or a dimmed `no hints`; the tracked row is gold; a scroll bar when not all rows fit. Folded, the header names the tracked quest |
 
-**Input.** The panel comes after the delete dialog, the context menu and picker cells, and before pins and the map: a press on it never starts a drag, places nothing and opens no menu; a map press released over it does nothing; the wheel over it scrolls the list (three rows per notch) instead of zooming; hovering it hovers nothing below. It is not in the Esc order (Esc never folds it). Whether it is folded lasts until the game is closed and is not saved; the scroll position resets when a map opens.
+**Input.** The panel comes after the delete dialog, the context menu and the whole icon picker, and before pins and the map: a press on it never starts a drag, places nothing and opens no menu; a map press released over it does nothing; the wheel over it scrolls the list (three rows per notch, nothing while folded) instead of zooming; hovering it hovers nothing below. It is not in the Esc order (Esc never folds it). Whether it is folded lasts until the game is closed and is not saved; the scroll position resets when a map opens.
 
 ## Context menu and waypoint (L15-T3)
 

@@ -268,7 +268,8 @@ class GameSession final {
       };
     struct MapQuestCache {
       std::vector<MapQuest> quests;
-      const World*          world    = nullptr;
+      const World*          world = nullptr;
+      std::string           worldName;
       uint64_t              hintRev  = 0;
       uint64_t              questRev = 0;
       };
