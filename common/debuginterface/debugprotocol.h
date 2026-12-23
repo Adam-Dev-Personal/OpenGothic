@@ -65,7 +65,7 @@ class DebugProtocol final {
       std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item,
                               // map_click: cell id, map_waypoint: set / clear,
                               // map_focus: zone id, map_back: back / home, map_opened_item: add / clear (label = item)
-                              // trigger_hint: hint id
+                              // trigger_hint: hint id, track_quest: quest name, empty = none
       int         count  = 1; // give_item
       int         hour   = 0; // set_time
       int         minute = 0;

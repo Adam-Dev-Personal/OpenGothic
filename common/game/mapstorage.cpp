@@ -63,7 +63,7 @@ std::string versionedId(std::string_view id, uint16_t version) {
 // the ids this build writes, all at version 1
 static bool isSidecarId(std::string_view id) {
   return id == SecBind || id == SecFog || id == SecZones || id == SecNpcs || id == SecChests || id == SecMapItems ||
-         id == SecHints;
+         id == SecHints || id == SecTracked;
   }
 
 static bool isPlaythroughId(std::string_view id) {

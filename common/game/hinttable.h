@@ -28,6 +28,7 @@ class HintTable final {
       std::string      id;
       Source           source = Source::Dialog;
       std::vector<Row> rows;  // in table order: sorted by world
+      std::vector<uint32_t> quests; // fnv1a32 of the names of the quests it belongs to ("#quest" lines), often none
       };
 
     struct LoadResult {
@@ -35,6 +36,7 @@ class HintTable final {
       std::string reason;       // why the table is off, empty if ok
       size_t      count    = 0; // rows read
       size_t      rejected = 0; // well-formed rows the hint store cannot hold (id or name too long, bad zone id)
+      size_t      linked   = 0; // hints that belong to at least one quest
       };
 
     static constexpr size_t MaxFileSize = 32u * 1024u * 1024u; // a larger file is "too large"
@@ -48,6 +50,8 @@ class HintTable final {
     // the row of `worldKey` (lower case, as MapPins::key), else the any-world row (*), else null
     static const Row* rowFor(const Hint& h, std::string_view worldKey);
     static bool       hasAnyWorldRow(const Hint& h);
+    // quest: the name of a quest log topic (cp1252)
+    static bool       belongsTo(const Hint& h, std::string_view quest);
     size_t      hintCount() const { return hints.size(); }
     size_t      rowCount() const { return rows; }
 
@@ -77,9 +81,12 @@ class HintTable final {
 
     static constexpr std::string_view Magic  = "# opengothic-hints v";
     static constexpr std::string_view Header = "hint_id\tsource\tworld\ttargets";
+    // a comment for builds that do not know it: "#quest", hint id, one or more quest name checksums (8 hex digits)
+    static constexpr std::string_view QuestTag = "#quest";
 
   private:
-    void clear();
+    void   clear();
+    size_t readLinks(const std::vector<std::string_view>& lines);
 
     std::vector<Hint> hints; // sorted by id
     size_t            rows = 0;

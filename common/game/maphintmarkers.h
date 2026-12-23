@@ -119,6 +119,12 @@ inline std::vector<std::string> targetsFor(const HintTable::Hint* hint, std::str
   return ret;
   }
 
+// Whether a stored hint is on the map (L25-T1): one of the tracked quest (cp1252 name, empty = none), or the pending
+// hint the map was opened for, that one time.
+inline bool isShown(const HintTable::Hint* hint, std::string_view trackedQuest, bool openedFor) {
+  return openedFor || (hint != nullptr && !trackedQuest.empty() && HintTable::belongsTo(*hint, trackedQuest));
+  }
+
 // Union of points and areas in world x/z; the focus of the pending hint fits it.
 struct Bounds {
   float x0 = 0, z0 = 0, x1 = 0, z1 = 0;

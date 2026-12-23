@@ -10,6 +10,7 @@ engine plays such a line it can show "Hint unlocked" and the map with the target
   merge         candidates + AI answers -> hints-review.json (contains game text)
   review-sheet  hints-review.json -> hints-review.html, a self-contained page for the owner's review
   build-table   hints-review.json + hints-decisions.json -> hints.tsv (ids only, no text)
+  link-quests   GOTHIC.DAT + hints.tsv -> the same hints.tsv with '#quest' lines: which quests a hint belongs to
 
 Everything except the final hints.tsv contains game text and stays local: generated files go to
 ~/Dev/OpenGothic-dev/generated/, never into the repo, a PR or a screenshot (D111 #10). hints.tsv holds
@@ -36,6 +37,7 @@ Typical run (docs/tech/hints.md#generating-the-table):
   # the owner reviews the page and exports hints-decisions.json
   python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json \\
       --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
+  python3 -I tools/dev/gen-hints.py link-quests --gamedata ~/Dev/OpenGothic-dev/gamedata --table $G/hints.tsv
 
 Python standard library only.
 """
@@ -1673,19 +1675,96 @@ def cmd_build_table(a):
     write_table(path, review['gothic_dat_sha256'], rows)
     print('gen-hints: wrote %s: %d rows for %d hints (%d skipped); ids only, no text' % (
         path, len(rows), len({r[0] for r in rows}), len(problems)))
+    print('gen-hints: the table has no quest links yet, so the map shows none of its hints: run link-quests next')
+
+
+# ============================================================================================ quest links
+
+QUEST_TAG = '#quest'            # a comment line for readers that do not know it (older builds)
+LOG_CALLS = ('B_LOGENTRY', 'LOG_ADDENTRY')
+
+
+def quest_topics(script):
+    """Hint id -> set of mission topics (quest names) of the log calls next to it:
+    - a log entry: the topics it is written to
+    - a dialog line: the topics its function creates, sets running or writes to, itself or in a function it calls
+      directly; without one, the topics of the function that offers the choice"""
+    missions, used, entries = set(), collections.defaultdict(set), collections.defaultdict(set)
+    calls, parents, lines = collections.defaultdict(set), collections.defaultdict(set), collections.defaultdict(set)
+    for s in script.syms:
+        if s.type != T_FUNC or s.idx not in script.ranges:
+            continue
+        fn = s.name.upper()
+        for ev in script.walk(s):
+            if ev[0] != 'call':
+                continue
+            if not ev[2]:
+                calls[fn].add(ev[1])
+                continue
+            callee, args = ev[1], ev[2]
+            topic = args[-2][1] if len(args) >= 2 and args[-2][0] == 's' else None
+            if callee == 'AI_OUTPUT' and args[-1][0] == 's':
+                lines[args[-1][1].upper()].add(fn)
+            elif callee == 'INFO_ADDCHOICE' and args[-1][0] == 'i':
+                parents[str(script.name_of(args[-1][1])).upper()].add(fn)
+            elif callee == 'LOG_CREATETOPIC' and topic:
+                used[fn].add(topic)
+                if args[-1][1] == 'LOG_MISSION':
+                    missions.add(topic)
+            elif callee == 'LOG_SETTOPICSTATUS' and topic and args[-1][1] == 'LOG_RUNNING':
+                used[fn].add(topic)
+            elif callee in LOG_CALLS and topic and args[-1][0] == 's':
+                used[fn].add(topic)
+                entries[log_hint_id(args[-1][1])].add(topic)
+            else:
+                calls[fn].add(callee)
+
+    def of(fns):
+        return set().union(*(used[f] for f in fns)) & missions if fns else set()
+
+    out = {hid: topics & missions for hid, topics in entries.items()}
+    for ou, fns in lines.items():
+        out[ou] = of([f for fn in fns for f in {fn} | calls[fn]]) or of([p for fn in fns for p in parents[fn]])
+    return {hid: topics for hid, topics in out.items() if topics}
+
+
+def link_table(text, topics):
+    """The table text with its '#quest' lines replaced; every other line stays as it is."""
+    lines = [ln for ln in text.rstrip('\n').split('\n') if ln.split('\t')[0] != QUEST_TAG]
+    ids = sorted({ln.split('\t')[0] for ln in lines[2:] if ln and not ln.startswith('#')})
+    links = ['\t'.join([QUEST_TAG, i] + sorted('%08X' % fnv1a32(t) for t in topics[i])) for i in ids if i in topics]
+    return '\n'.join(lines + links) + '\n', len(links), len(ids)
+
+
+def cmd_link_quests(a):
+    path = os.path.expanduser(a.table)
+    out = os.path.expanduser(a.out or a.table)
+    refuse_overwrite([out], [a.gothic_dat])
+    dat = read_dat(a)
+    sha = read_table(path)[1]
+    if hashlib.sha256(dat).hexdigest() != sha:
+        sys.exit('gen-hints: %s was made for GOTHIC.DAT %s, not for this one' % (path, sha))
+    with open(path, encoding='ascii', newline='') as f:
+        text, linked, total = link_table(f.read(), quest_topics(Script(dat)))
+    write_atomic(out, text, encoding='ascii')
+    print('gen-hints: wrote %s: %d of %d hints belong to a quest, %d do not (never on the map)' % (
+        out, linked, total, total - linked))
+
+
+def read_dat(a):
+    if a.gothic_dat:
+        with open(a.gothic_dat, 'rb') as f:
+            return f.read()
+    gd = os.path.expanduser(a.gamedata)
+    dat, _src = find_game_file(gd, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
+    if dat is None:
+        sys.exit('gen-hints: GOTHIC.DAT not found under %s' % gd)
+    return dat
 
 
 def cmd_dat_sha(a):
     """Print the SHA-256 of the GOTHIC.DAT that extract would read (make-release.sh compares it with hints.tsv)."""
-    gd = os.path.expanduser(a.gamedata)
-    if a.gothic_dat:
-        with open(a.gothic_dat, 'rb') as f:
-            dat = f.read()
-    else:
-        dat, _src = find_game_file(gd, 'Scripts/_compiled/GOTHIC.DAT', 'GOTHIC.DAT')
-    if dat is None:
-        sys.exit('gen-hints: GOTHIC.DAT not found under %s' % gd)
-    print(hashlib.sha256(dat).hexdigest())
+    print(hashlib.sha256(read_dat(a)).hexdigest())
 
 
 # ============================================================================================ main
@@ -1726,6 +1805,12 @@ def main(argv=None):
     p.add_argument('--out', required=True)
     p.add_argument('--force', action='store_true', help='build even if the decisions are for another GOTHIC.DAT')
     p.set_defaults(func=cmd_build_table)
+    p = sub.add_parser('link-quests', help='add the quests of each hint to a hints.tsv (ids and checksums only)')
+    p.add_argument('--table', required=True)
+    p.add_argument('--gamedata', required=True)
+    p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')
+    p.add_argument('--out', help='default: --table, which is replaced')
+    p.set_defaults(func=cmd_link_quests)
     p = sub.add_parser('dat-sha', help='print the SHA-256 of the GOTHIC.DAT in --gamedata')
     p.add_argument('--gamedata', required=True)
     p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')

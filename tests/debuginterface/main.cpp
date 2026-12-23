@@ -441,6 +441,12 @@ static void testActions() {
   CHECK(!ac("trigger_hint", "{}") && !ac("trigger_hint", R"({"id":""})") && !ac("trigger_hint", R"({"id":5})"));
   CHECK(!ac("trigger_hint", R"({"id":"DIA_TEST","kind":"quest"})") && !ac("trigger_hint", R"({"id":"A","x":1})"));
 
+  // track_quest (L25-T1): empty = none
+  CHECK(ac("track_quest", R"({"quest":"The Lost Shells"})") && act.text == "The Lost Shells");
+  CHECK(ac("track_quest", R"({"quest":""})") && act.text.empty());
+  CHECK(!ac("track_quest", "{}") && !ac("track_quest", R"({"quest":1})") &&
+        !ac("track_quest", R"({"quest":"A","x":1})"));
+
   CHECK(DebugProtocol::saveFile(0) == "save_slot_0.sav");
   CHECK(DebugProtocol::saveFile(7) == "save_slot_7.sav");
   CHECK(DebugProtocol::parseSlot("\"quick\"") == 0);
@@ -528,17 +534,17 @@ static void testManifest() {
     CHECK(states.count(j.GetString()) == 1);
 
   const auto states2 = DebugProtocol::actionStates(json);
-  CHECK(states2.size() == 23);
+  CHECK(states2.size() == 24);
   for(auto& [id, in] : states2)
     if(id == "close_inventory")
       CHECK(in.size() == 1 && in[0] == "inventory");
 
   const auto actions = DebugProtocol::actionIds(json);
-  CHECK(actions.size() == 23);
+  CHECK(actions.size() == 24);
   std::set<std::string> actionSet(actions.begin(), actions.end());
   for(auto id : {"marvin", "teleport_waypoint", "give_item", "set_time", "heal", "new_game", "load_save", "quick_save",        "open_inventory", "close_inventory", "open_map",    "open_document",
-              "dialog_skip",  "dialog_choose",     "add_map_pin",    "remove_map_pin",  "map_click",   "map_zoom",
-              "map_waypoint", "map_focus",         "map_back",       "map_opened_item", "trigger_hint"})
+              "dialog_skip",  "dialog_choose",     "add_map_pin",    "remove_map_pin",  "map_click",    "map_zoom",
+              "map_waypoint", "map_focus",         "map_back",       "map_opened_item", "trigger_hint", "track_quest"})
     CHECK(actionSet.count(id) == 1);
   for(auto& a : m["actions"].GetArray()) {
     CHECK(a.HasMember("params") && a.HasMember("docs"));
@@ -601,6 +607,11 @@ static void testManifest() {
   auto& hintArea = mapHints["properties"]["areas"]["items"]["properties"];
   for(const char* k : {"zone", "hints", "pending"})
     CHECK(hintArea.HasMember(k));
+  auto& mapQuests = m["dataSchema"]["properties"]["mapQuests"];
+  CHECK(mapQuests.IsObject() && mapQuests["properties"].HasMember("tracked") &&
+        mapQuests["properties"].HasMember("shown") && mapQuests["properties"].HasMember("open"));
+  for(const char* k : {"name", "hints", "hintsHere"})
+    CHECK(mapQuests["properties"]["quests"]["items"]["properties"].HasMember(k));
   auto& mapNpcs = m["dataSchema"]["properties"]["mapNpcs"];
   CHECK(mapNpcs.IsObject() && mapNpcs["properties"].HasMember("count") && mapNpcs["properties"].HasMember("shown") &&
         mapNpcs["properties"].HasMember("tags"));
@@ -629,11 +640,14 @@ static void testManifest() {
   auto& hints = m["dataSchema"]["properties"]["hints"];
   CHECK(hints.IsObject() && hints["properties"].HasMember("loaded") && hints["properties"].HasMember("reason") &&
         hints["properties"].HasMember("unlocked") && hints["properties"].HasMember("pending") &&
-        hints["properties"].HasMember("autoJump") && hints["properties"].HasMember("phase"));
+        hints["properties"].HasMember("linked") && hints["properties"].HasMember("autoJump") &&
+        hints["properties"].HasMember("phase"));
   CHECK(m["dataSchema"]["properties"]["settings"]["properties"].HasMember("mapHintAutoJump"));
   for(auto& [id, states] : states2)
     if(id == "trigger_hint")
       CHECK(states == std::vector<std::string>({"in_world", "dialog"}));
+    else if(id == "track_quest")
+      CHECK(states == std::vector<std::string>({"in_world", "dialog", "document"}));
   }
 
 // Steps of the flow `id` in a manifest; null if it is missing.

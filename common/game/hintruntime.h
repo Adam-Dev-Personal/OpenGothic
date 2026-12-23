@@ -24,6 +24,7 @@ class HintRuntime final {
       std::string path;           // UTF-8
       size_t      rows     = 0;
       size_t      rejected = 0; // rows the hint store cannot hold, skipped
+      size_t      linked   = 0; // hints that belong to a quest; only these can be on the map (L25-T1)
       };
     static const TableStatus& tableStatus();
     static const HintTable*   table(); // null while off

@@ -1,6 +1,7 @@
 #include "hinttable.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -82,6 +83,30 @@ static std::vector<std::string_view> split(std::string_view s, char sep) {
 void HintTable::clear() {
   hints.clear();
   rows = 0;
+  }
+
+// Quest links are optional: a malformed line or one of an unknown hint is skipped and never turns the table off.
+size_t HintTable::readLinks(const std::vector<std::string_view>& lines) {
+  for(auto ln : lines) {
+    if(ln.substr(0, QuestTag.size()) != QuestTag)
+      continue;
+    const auto c = split(ln, '\t');
+    if(c.size() < 3 || c[0] != QuestTag)
+      continue;
+    auto it =
+      std::lower_bound(hints.begin(), hints.end(), c[1], [](const Hint& h, std::string_view v) { return h.id < v; });
+    if(it == hints.end() || it->id != c[1])
+      continue;
+    for(size_t i = 2; i < c.size(); ++i) {
+      uint32_t   v   = 0;
+      const auto end = c[i].data() + c[i].size();
+      const auto r   = std::from_chars(c[i].data(), end, v, 16);
+      if(c[i].size() == 8 && r.ec == std::errc() && r.ptr == end &&
+         std::find(it->quests.begin(), it->quests.end(), v) == it->quests.end())
+        it->quests.push_back(v);
+      }
+    }
+  return size_t(std::count_if(hints.begin(), hints.end(), [](const Hint& h) { return !h.quests.empty(); }));
   }
 
 HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view gothicDatSha) {
@@ -190,6 +215,7 @@ HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view g
   ret.ok       = true;
   ret.count    = rows;
   ret.rejected = rejected;
+  ret.linked   = readLinks(lines);
   return ret;
   }
 
@@ -244,6 +270,10 @@ bool HintTable::hasAnyWorldRow(const Hint& h) {
     if(r.world == "*")
       return true;
   return false;
+  }
+
+bool HintTable::belongsTo(const Hint& h, std::string_view quest) {
+  return !h.quests.empty() && std::find(h.quests.begin(), h.quests.end(), fnv1a32(quest)) != h.quests.end();
   }
 
 std::vector<std::string> HintTable::unseen(const MapHints& store) const {

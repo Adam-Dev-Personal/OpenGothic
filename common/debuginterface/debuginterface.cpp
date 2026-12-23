@@ -420,7 +420,7 @@ auto DebugInterface::disabledFor(std::string_view state) const -> std::vector<st
       on = on && ui.document.hasPins();
     else if(id == "map_zoom" || id == "map_focus" || id == "map_back")
       on = on && ui.document.isMap();
-    else if(id == "map_opened_item")
+    else if(id == "map_opened_item" || id == "track_quest")
       on = on && world != nullptr && g.gameSession() != nullptr;
     else if(id == "trigger_hint")
       on = on && world != nullptr && g.gameSession() != nullptr && HintRuntime::tableStatus().loaded;
@@ -707,6 +707,29 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     w.Bool(known);
     key(w, "banner");
     w.Bool(queued);
+    w.EndObject();
+    return success(sb.GetString());
+    }
+
+  if(id == "track_quest") {
+    auto game = g.gameSession();
+    if(world == nullptr || game == nullptr)
+      return fail(what + "no game is running");
+    // names go out as valid UTF-8, so they come back that way
+    std::string quest;
+    for(auto& q : game->mapQuests())
+      if(!act.text.empty() && DebugProtocol::validUtf8(q.name) == act.text)
+        quest = q.name;
+    if(quest.empty() != act.text.empty() || !game->trackQuest(quest))
+      return fail(what + "\"" + act.text + "\" is not a running quest, see data.mapQuests.quests");
+    w.StartObject();
+    key(w, "tracked");
+    if(game->trackedQuest().empty())
+      w.Null();
+    else
+      str(w, game->trackedQuest());
+    key(w, "markers");
+    w.Uint64(game->mapHintMarkers().size());
     w.EndObject();
     return success(sb.GetString());
     }
@@ -1839,7 +1862,40 @@ auto DebugInterface::buildData() -> std::string {
     w.Null();
     }
 
-  // hint markers of the current world (L15-H3), also of the ones without a position
+  // quest list of the map (L25-T1)
+  key(w, "mapQuests");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    auto& gs = *g.gameSession();
+    w.StartObject();
+    key(w, "tracked");
+    if(gs.trackedQuest().empty())
+      w.Null();
+    else
+      str(w, gs.trackedQuest());
+    key(w, "shown");
+    w.Bool(ui.document.hasQuestList());
+    key(w, "open");
+    w.Bool(ui.document.isQuestListOpen());
+    key(w, "quests");
+    w.StartArray();
+    for(auto& q : gs.mapQuests()) {
+      w.StartObject();
+      key(w, "name");
+      str(w, q.name);
+      key(w, "hints");
+      w.Uint64(q.hints);
+      key(w, "hintsHere");
+      w.Uint64(q.hintsHere);
+      w.EndObject();
+      }
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
+  // hint markers the map shows in the current world (L15-H3), also the ones without a position
   key(w, "mapHints");
   if(world != nullptr && g.gameSession() != nullptr) {
     auto& list = g.gameSession()->mapHintMarkers();
@@ -1922,6 +1978,8 @@ auto DebugInterface::buildData() -> std::string {
     w.Uint64(st.rows);
     key(w, "rejected");
     w.Uint64(st.rejected);
+    key(w, "linked");
+    w.Uint64(st.linked);
     key(w, "autoJump");
     w.Bool(HintRuntime::autoJump());
     const auto& list = gs.mapHints().hints();
