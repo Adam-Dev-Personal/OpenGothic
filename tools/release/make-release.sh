@@ -254,12 +254,14 @@ else
     || die "$HINTS is not a hint table (line 2 must be the column line 'hint_id<TAB>source<TAB>world<TAB>targets'); $hints_fix"
   hints_rows=$(tail -n +3 "$HINTS" | grep -cv -e '^#' -e '^$')
   (( hints_rows > 0 )) || die "$HINTS has no rows; $hints_fix (or remove it to release without hints)"
+  hints_linked=$(grep -c $'^#quest\t' "$HINTS")
+  (( hints_linked > 0 )) || warn "hints      no hint belongs to a quest, so the map never shows stored hints; run tools/dev/gen-hints.py link-quests --table $HINTS --gamedata $DEV/gamedata"
   hints_sha="${hints_l1##*gothic_dat_sha256=}"
   dat_sha="$(python3 -I -B "$REPO/tools/dev/gen-hints.py" dat-sha --gamedata "$DEV/gamedata" 2>/dev/null)"
   if [[ "$dat_sha" == "$hints_sha" ]]; then
-    info "hints      $HINTS ($hints_rows rows, GOTHIC.DAT checksum matches $DEV/gamedata), bundled as Resources/hints.tsv"
+    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest, GOTHIC.DAT checksum matches $DEV/gamedata), bundled as Resources/hints.tsv"
   elif (( HINTS_ANY_DAT )); then
-    info "hints      $HINTS ($hints_rows rows), bundled as Resources/hints.tsv; made for GOTHIC.DAT $hints_sha, dev GOTHIC.DAT is ${dat_sha:-not found} (--hints-any-dat)"
+    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest), bundled as Resources/hints.tsv; made for GOTHIC.DAT $hints_sha, dev GOTHIC.DAT is ${dat_sha:-not found} (--hints-any-dat)"
   elif [[ -z "$dat_sha" ]]; then
     die "cannot read the dev GOTHIC.DAT under $DEV/gamedata to check $HINTS; fix the dev game data or pass --hints-any-dat"
   else

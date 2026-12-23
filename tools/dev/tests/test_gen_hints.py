@@ -876,5 +876,96 @@ process.stdout.write(JSON.stringify([newSuggestion(row, old), newSuggestion(ai, 
                                                   {'decision': 'reject', 'targets': ['zone:c w']}])
 
 
+def make_quest_script():
+    """Made-up functions with quest log calls: own topic, two topics, a note, a callee, a choice, nothing."""
+    b = DatBuilder()
+    T = gh
+    ext = T.F_CONST | T.F_EXTERNAL
+    calls = {n: b.sym(n, T.T_FUNC, ext) for n in ('AI_OUTPUT', 'LOG_CREATETOPIC', 'LOG_SETTOPICSTATUS', 'B_LOGENTRY',
+                                                  'INFO_ADDCHOICE')}
+    consts = {n: b.sym(n, T.T_INT, T.F_CONST, value=[v]) for n, v in (('LOG_MISSION', 0), ('LOG_NOTE', 1),
+                                                                      ('LOG_RUNNING', 1), ('LOG_SUCCESS', 2))}
+    s = b.string
+
+    def fn(name):
+        return b.sym(name, T.T_FUNC, T.F_CONST, body=[])
+
+    def say(line):
+        return [pushv(s(line)), be(calls['AI_OUTPUT'])]
+
+    def log(topic, entry):
+        return [pushv(s(topic)), pushv(s(entry)), be(calls['B_LOGENTRY'])]
+
+    def topic(call, name, const):
+        return [pushv(s(name)), pushv(consts[const]), be(calls[call])]
+
+    own, two, helper, caller, choice, none, late = (fn(n) for n in (
+        'FN_OWN', 'FN_TWO', 'FN_HELPER', 'FN_CALLER', 'FN_CHOICE', 'FN_NONE', 'FN_LATE'))
+    b.syms[own]['body'] = topic('LOG_CREATETOPIC', 'Shells', 'LOG_MISSION') + \
+        topic('LOG_SETTOPICSTATUS', 'Shells', 'LOG_RUNNING') + say('OWN_01') + \
+        [pushi(0), pushv(s('More')), pushi(choice), be(calls['INFO_ADDCHOICE'])]
+    b.syms[two]['body'] = topic('LOG_CREATETOPIC', 'Turnips', 'LOG_MISSION') + log('Shells', 'By the dock.') + \
+        log('Turnips', 'On the field.') + topic('LOG_CREATETOPIC', 'Traders', 'LOG_NOTE') + \
+        log('Traders', 'Zorbo sells hats.') + say('TWO_01')
+    # helper: called without arguments, right after a call that has some
+    b.syms[helper]['body'] = log('Turnips', 'Ask again.')
+    b.syms[caller]['body'] = say('CALLER_01') + [be(helper)]
+    b.syms[choice]['body'] = say('CHOICE_01')
+    b.syms[none]['body'] = say('NONE_01') + log('Traders', 'Zorbo sells boots.')
+    b.syms[late]['body'] = say('LATE_01') + topic('LOG_SETTOPICSTATUS', 'Shells', 'LOG_SUCCESS')
+    return b.build()
+
+
+class QuestLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpd = tempfile.TemporaryDirectory()
+        self.tmp = self.tmpd.name
+        self.dat = os.path.join(self.tmp, 'GOTHIC.DAT')
+        with open(self.dat, 'wb') as f:
+            f.write(make_quest_script())
+        self.sha = run_quiet(gh.cmd_dat_sha, SimpleNamespace(gamedata=self.tmp, gothic_dat=self.dat)).strip()
+        self.table = os.path.join(self.tmp, 'hints.tsv')
+
+    def tearDown(self):
+        self.tmpd.cleanup()
+
+    def link(self, out=None):
+        return run_quiet(gh.cmd_link_quests,
+                         SimpleNamespace(table=self.table, gamedata=self.tmp, gothic_dat=self.dat, out=out))
+
+    def test_topics(self):
+        self.assertEqual(gh.quest_topics(gh.Script(make_quest_script())), {
+            'OWN_01': {'Shells'},
+            'TWO_01': {'Shells', 'Turnips'},                 # a hint can belong to several quests; notes are none
+            'CALLER_01': {'Turnips'},                        # logged by a function it calls
+            'CHOICE_01': {'Shells'},                         # logged by the function that offers the choice
+            gh.log_hint_id('By the dock.'): {'Shells'},      # a log entry: only the topic it is written to
+            gh.log_hint_id('On the field.'): {'Turnips'},
+            gh.log_hint_id('Ask again.'): {'Turnips'},
+        })
+
+    def test_link_keeps_the_rows(self):
+        rows = [('CHOICE_01', 'dialog', 'newworld.zen', ['zone:x', 'npc:Y']), ('NONE_01', 'dialog', '*', ['item:Z']),
+                ('TWO_01', 'dialog', 'newworld.zen', ['zone:x']), ('TWO_01', 'dialog', 'oldworld.zen', ['zone:y'])]
+        gh.write_table(self.table, self.sha, rows)
+        before = read(self.table, 'ascii')
+        self.assertIn('2 of 3 hints belong to a quest, 1 do not', self.link())
+        text = read(self.table, 'ascii')
+        shells, turnips = '%08X' % gh.fnv1a32('Shells'), '%08X' % gh.fnv1a32('Turnips')
+        self.assertEqual(text, before + '#quest\tCHOICE_01\t%s\n#quest\tTWO_01\t%s\n' % (
+            shells, '\t'.join(sorted([shells, turnips]))))
+        self.assertEqual(gh.read_table(self.table), (gh.SCHEMA, self.sha, rows))
+        self.assertNotIn('Shells', text)                     # checksums only, no quest names
+        self.link()                                          # again: the links are replaced, not added twice
+        self.assertEqual(read(self.table, 'ascii'), text)
+
+    def test_link_refuses_another_dat(self):
+        gh.write_table(self.table, 'ab' * 32, [('OWN_01', 'dialog', '*', ['zone:x'])])
+        before = read(self.table, 'ascii')
+        with self.assertRaises(SystemExit):
+            self.link()
+        self.assertEqual(read(self.table, 'ascii'), before)
+
+
 if __name__ == '__main__':
     unittest.main()
