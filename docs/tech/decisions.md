@@ -445,3 +445,15 @@ Work is split into T1a (cursor core, modifier, game menus; merged, manual runtim
 **Decision** - The map has a list of the running quests; hint markers and areas show for the tracked one only, plus the new hint while the map is open for it. The quests of a hint are read from the scripts offline (`gen-hints.py link-quests`), by the log calls next to the line; nothing is guessed. They are stored as `#quest` comment lines in `hints.tsv` with a checksum of the quest name, so the schema stays 1 and older builds read the same file. The tracked quest is a new sidecar section `tracked`, kept by older builds that do not know it.
 
 **Consequences** - [map.md](map.md#quest-list-l25-t1), [hints.md](hints.md#link-quests), [features/map.md](../features/map.md#quest-list). About half of the hints have no quest and never show after the first time. `link-quests` has to run after every `build-table`; `make-release.sh` warns about a table without links. A quest is known by its name only, so the links are bound to the language and version of the `GOTHIC.DAT`, like the log hint ids.
+
+## D-036 Journal topics show their people on the map
+
+- Date: 2026-12-28
+- Status: accepted; extends D-035
+- Decided by: owner (a second collapsible list "General information" with the journal's topics, which marks the people and places of the entries learned so far) and dev-lead L32 (only topics with a mapped entry, one tracked item across both lists, dead or absent people draw nothing; implemented in L32-T1)
+
+**Context** - The journal names traders and teachers, but only as text. These entries are no hints, so D-035 never shows them.
+
+**Decision** - The people an entry is about are worked out offline (`gen-hints.py link-notes`) from the script function that writes the entry, with a local corrections file for the rest. They are stored as `#note` comment lines in `hints.tsv` by the entry's text hash and hold ids only, so the schema stays 1 and older builds read the same file. The map reads the player's own quest log: an entry not learned yet never shows. One item is tracked, a quest or a topic. The `tracked` section gets a trailing kind byte for a topic only.
+
+**Consequences** - [map.md](map.md#general-information-l32-t1), [hints.md](hints.md#link-notes), [features/map.md](../features/map.md#general-information). `link-notes` has to run after every `build-table`; `make-release.sh` warns about a table without note lines. Topics that are general knowledge (languages, recipes, skills) have no targets and are not listed. The links are bound to one `GOTHIC.DAT`. A build before L32-T1 forgets a tracked topic.

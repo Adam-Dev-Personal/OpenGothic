@@ -8,6 +8,7 @@ A **hint** is a dialog line (or a quest log entry) that tells the hero where som
 | H2: runtime (load the table, unlock, "Hint unlocked", open the map) | done ([Runtime](#runtime)) |
 | H3: map marker for the unlocked target | done ([Map markers](#map-markers)) |
 | L25-T1: quests of each hint, markers of the tracked quest only | done ([`link-quests`](#link-quests), [Map markers](#map-markers)) |
+| L32-T1: people and places of the journal's note topics | done ([`link-notes`](#link-notes), [Map markers](#map-markers)) |
 
 ## Copyright rule
 
@@ -33,7 +34,7 @@ hint-candidates.json ──ai-batch──► ai/batch-NNN.jsonl, keys.tsv, PROMP
                           │                           exports hints-decisions.json)
                           └──────── build-table ◄──── hints-decisions.json
                                         ▼
-                    link-quests ──► hints.tsv  ──make-release.sh──► OpenGothic.app/Contents/Resources/hints.tsv
+       link-quests, link-notes ──► hints.tsv  ──make-release.sh──► OpenGothic.app/Contents/Resources/hints.tsv
 ```
 
 All files except `hints.tsv` contain game text and are local only. `hints-review.html` is a local file opened from disk, never published.
@@ -50,6 +51,7 @@ python3 -I tools/dev/gen-hints.py review-sheet --in $G/hints-review.json --out $
 # owner: open hints-review.html, decide, "Export hints-decisions.json"
 python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
 python3 -I tools/dev/gen-hints.py link-quests --table $G/hints.tsv --gamedata ~/Dev/OpenGothic-dev/gamedata
+python3 -I tools/dev/gen-hints.py link-notes --table $G/hints.tsv --gamedata ~/Dev/OpenGothic-dev/gamedata --dumps $G/dumps --overrides $G/note-overrides.json --survey $G/L32-note-survey.md
 ```
 
 Python 3 standard library only; `-I` keeps the game-data directory out of the import path. `extract` takes about 5 s.
@@ -139,7 +141,7 @@ A decision without `targets` takes the row's proposed targets; bare key strings 
 
 ### `build-table`
 
-Writes `hints.tsv` from the accepted decisions only. It refuses when the decisions' `gothic_dat_sha256` differs from the review's (`--force` overrides) and skips, with a message, targets that are not valid keys of the given world, worlds other than the three game worlds and `*`, sources other than `[a-z_]+`, ids other than `[A-Z0-9_]+` and accepted hints left without a target. Keys, ids and sources are matched in full and ASCII only (a trailing newline or a non-ASCII letter fails), and the table text is checked again before it is written. The new table has no quest links: run `link-quests` after it.
+Writes `hints.tsv` from the accepted decisions only. It refuses when the decisions' `gothic_dat_sha256` differs from the review's (`--force` overrides) and skips, with a message, targets that are not valid keys of the given world, worlds other than the three game worlds and `*`, sources other than `[a-z_]+`, ids other than `[A-Z0-9_]+` and accepted hints left without a target. Keys, ids and sources are matched in full and ASCII only (a trailing newline or a non-ASCII letter fails), and the table text is checked again before it is written. The new table has no quest links: run `link-quests` and `link-notes` after it, in any order.
 
 ### `link-quests`
 
@@ -154,6 +156,23 @@ A quest is a topic some script creates with `Log_CreateTopic(..., LOG_MISSION)`;
 | dialog line without one | the same for the function that offers the choice (`Info_AddChoice`) the line belongs to |
 
 A hint can belong to several quests. A line whose code touches no quest log has no link and never shows on the map ([Map markers](#map-markers)). Topics that are only set to success, failed or obsolete are not counted: the line then ends a quest.
+
+### `link-notes`
+
+Adds the people and places that the entries of the journal's note topics (`Log_CreateTopic(..., LOG_NOTE)`) are about as [`#note` lines](#table-format-hintstsv-schema-1). Scripts and world dumps only, no AI. `--table` is replaced unless `--out` names another file; every other line stays byte for byte, so it can run again at any time and does not depend on `link-quests`. It refuses a table made for another `GOTHIC.DAT`.
+
+The script function that writes the entry decides:
+
+| Entry | Targets |
+| --- | --- |
+| written in dialogs of one person, and its text names exactly one person | the person named, who need not be the one talking (an NPC of several instances: the one that writes the entry, else those that write notes) |
+| the same, but it names several | the speaker if named, else none |
+| the same, but it names nobody, in a topic of traders or teachers | the speaker |
+| anything else: dialogs of several people, shared teaching functions, items, names nobody | none: a wrong marker is worse than none |
+
+The world is that of the NPC in the world dumps (`--dumps`), `*` without a home.
+
+`--overrides` is a local JSON file, never in the repo, that replaces the result for single entries: `{"schema": 1, "kind": "note-overrides", "gothic_dat_sha256": "...", "overrides": {"LOG_1A2B3C4D": {"targets": [{"key": "npc:<INSTANCE>", "world": "newworld.zen"}], "note": "why"}}}`; an empty `targets` list means none. `--survey` writes a local Markdown list of every entry with its targets or the reason it has none. It holds game text: never commit or publish it.
 
 ## Keys
 
@@ -184,12 +203,14 @@ DIA_<NPC>_<TOPIC>_07_01	dialog	newworld.zen	place:<zone>/<place>	npc:<INSTANCE>
 DIA_<NPC>_<TOPIC>_07_01	dialog	oldworld.zen	zone:<zone>
 LOG_1A2B3C4D	log	newworld.zen	zone:<zone>
 #quest	LOG_1A2B3C4D	5E6F7A8B
+#note	LOG_9C0D1E2F	newworld.zen	npc:<INSTANCE>
 ```
 
 - Line 1: magic `# opengothic-hints`, schema `v1`, the SHA-256 of the `GOTHIC.DAT` the table was generated from.
 - Line 2: column header (fixed text).
 - Then one row per (hint, world): `hint_id`, `source` (`dialog` or `log`), `world` of the targets, and one or more target keys from column 4 on, in the reviewed order, no duplicates. A hint with targets in two worlds has two rows. Rows are sorted by hint id, then world.
 - `#quest` lines (L25-T1, optional, written by [`link-quests`](#link-quests) after the rows): `#quest`, hint id, one or more quests. A quest is the FNV-1a 32 of its name in the quest log (cp1252 bytes, 8 upper-case hex digits, as for the log hint id). Builds before L25-T1 skip them as comments, so they read the same table. A malformed line or one for an unknown hint is skipped and never turns the table off.
+- `#note` lines (L32-T1, optional, written by [`link-notes`](#link-notes) after the `#quest` lines): `#note`, log entry id, world (or `*`), one or more target keys as in a row. One line per entry and world, sorted by id, then world. The entry is no hint: it needs no row and unlocks nothing. Older builds skip these lines as comments. A line with a malformed id, world or key, or a second one for the same entry and world, is skipped as a whole and never turns the table off.
 - Readers skip other lines starting with `#` after line 1 and ignore unknown sources. A different schema number means "not readable": feature off.
 
 ## Runtime contract (for H2/H3)
@@ -233,14 +254,16 @@ The pause is released on every exit (map closed, world change, session end, menu
 
 ## Map markers
 
-L15-H3, [D-030](decisions.md#d-030-hint-map-markers-are-derived-from-the-hint-store). **The markers are not persisted** (only the name of the tracked quest is, [map.md](map.md#storage-l15-t2)): no zip entry, no format change, `Serialize::Version` stays 55, a load never writes. Code: [`common/game/maphintmarkers.h`](../../common/game/maphintmarkers.h) (pure rules, unit-tested), `GameSession::mapHintMarkers()` (positions, works without the debug interface), `DocumentMenu` (focus, drawing, tooltip; [map.md](map.md#hint-markers-l15-h3)).
+L15-H3, [D-030](decisions.md#d-030-hint-map-markers-are-derived-from-the-hint-store). **The markers are not persisted** (only the name of the tracked quest or topic is, [map.md](map.md#storage-l15-t2)): no zip entry, no format change, `Serialize::Version` stays 55, a load never writes. Code: [`common/game/maphintmarkers.h`](../../common/game/maphintmarkers.h) (pure rules, unit-tested), `GameSession::mapHintMarkers()` (positions, works without the debug interface), `DocumentMenu` (focus, drawing, tooltip; [map.md](map.md#hint-markers-l15-h3)).
 
 **Which hints** (L25-T1, `MapHintMarkers::isShown`). Only two kinds of the save's unlocked hints are on the map:
 
 - hints that belong to the tracked quest ([map.md](map.md#quest-list-l25-t1)); without a tracked quest none;
-- the pending hint while the map is open for it, whatever its quest and without changing the tracked one. When that map closes, the first rule decides again.
+- the pending hint while the map is open for it, whatever its quest and without changing what is tracked. When that map closes, the first rule decides again.
 
 A hint without a quest link, a table without `#quest` lines or no table at all therefore means: only that one time. The filter runs before markers on one spot are merged, so a hidden hint never replaces a shown one. Areas and the focus follow from the markers.
+
+While a [note topic](map.md#general-information-l32-t1) is tracked instead of a quest (L32-T1), the first rule shows nothing. The targets of the topic's learned entries for the current world and `*` are marked in the same way, with the entry's `LOG_` id as hint id. They come from the quest log and the `#note` lines and never enter the hint store.
 
 **Which targets.** Every such record of the save's hint store (`MapHints`) whose world is the current one, also the silently stored ones. All targets of the table's rows for that world and `*`. A pending hint of a `*` row also marks its targets in a world other than the record's.
 
@@ -280,6 +303,6 @@ Synthetic fixtures only (a tiny made-up script compiled into the DAT layout in t
 python3 -I -B -m unittest discover -s tools/dev/tests
 ```
 
-The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging, areas); and the quest links (parsing, malformed lines, which hints show for a tracked quest).
+The engine side is covered by `tests/debuginterface/hinttests.cpp` (made-up table and ids, run by `DebugInterfaceTests`, see [debug-interface.md](debug-interface.md)): header and strict row rejects, checksum mismatch, missing file, unknown sources, `LOG_` vectors (same as `gen-hints.py`, including cp1252 and an undefined byte), SHA-256 vectors, once per hint and per target, ids already in a loaded save, multi-world and `*` rows; and the marker rules of `maphintmarkers.h` (key parser, place slug against the zone table, targets per world with and without the table, focus rectangle, merging, areas); and the quest links (parsing, malformed lines, which hints show for a tracked quest); and the note topics (`#note` lines, malformed ones, learned entries only, counts per world).
 
-The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers and overrides, the suggestion rule, stats, review-sheet escaping, the table round trip with the checksum guard, and `link-quests` (rules, choice functions, unchanged rows, another `GOTHIC.DAT`).
+The Python tests cover the DAT parser and bytecode walk, instance fields, Ou.lsc, VDF lookup, zone parsing (C string escapes, point in polygon), the log id, candidate selection and the matcher, AI batches, merge with fake AI answers and overrides, the suggestion rule, stats, review-sheet escaping, the table round trip with the checksum guard, and `link-quests` (rules, choice functions, unchanged rows, another `GOTHIC.DAT`) and `link-notes` (who an entry is about, overrides, survey, guards, quest links and notes side by side).
