@@ -716,18 +716,28 @@ auto DebugInterface::action(const DebugProtocol::Command& c) -> DebugProtocol::R
     if(world == nullptr || game == nullptr)
       return fail(what + "no game is running");
     // names go out as valid UTF-8, so they come back that way
-    std::string quest;
-    for(auto& q : game->mapQuests())
-      if(!act.text.empty() && DebugProtocol::validUtf8(q.name) == act.text)
-        quest = q.name;
-    if(quest.empty() != act.text.empty() || !game->trackQuest(quest))
-      return fail(what + "\"" + act.text + "\" is not a running quest, see data.mapQuests.quests");
+    std::string name;
+    auto        match = [&name, &act](const auto& list) {
+      for(auto& i : list)
+        if(!act.text.empty() && DebugProtocol::validUtf8(i.name) == act.text)
+          name = i.name;
+      };
+    if(act.note)
+      match(game->mapNotes());
+    else
+      match(game->mapQuests());
+    if(name.empty() != act.text.empty() || !(act.note ? game->trackNote(name) : game->trackQuest(name))) {
+      const char* reason = act.note ? "\" is not a listed note topic, see data.mapNotes.notes"
+                                    : "\" is not a running quest, see data.mapQuests.quests";
+      return fail(what + "\"" + act.text + reason);
+      }
+    const auto& tracked = act.note ? game->trackedNote() : game->trackedQuest();
     w.StartObject();
     key(w, "tracked");
-    if(game->trackedQuest().empty())
+    if(tracked.empty())
       w.Null();
     else
-      str(w, game->trackedQuest());
+      str(w, tracked);
     key(w, "markers");
     w.Uint64(game->mapHintMarkers().size());
     w.EndObject();
@@ -1895,6 +1905,37 @@ auto DebugInterface::buildData() -> std::string {
     w.Null();
     }
 
+  // note topics below the quest list (L32-T1)
+  key(w, "mapNotes");
+  if(world != nullptr && g.gameSession() != nullptr) {
+    auto& gs = *g.gameSession();
+    w.StartObject();
+    key(w, "tracked");
+    if(gs.trackedNote().empty())
+      w.Null();
+    else
+      str(w, gs.trackedNote());
+    key(w, "open");
+    w.Bool(ui.document.isNoteListOpen());
+    key(w, "notes");
+    w.StartArray();
+    for(auto& n : gs.mapNotes()) {
+      w.StartObject();
+      key(w, "name");
+      str(w, n.name);
+      key(w, "entries");
+      w.Uint64(n.entries);
+      key(w, "entriesHere");
+      w.Uint64(n.entriesHere);
+      w.EndObject();
+      }
+    w.EndArray();
+    w.EndObject();
+    }
+  else {
+    w.Null();
+    }
+
   // hint markers the map shows in the current world (L15-H3), also the ones without a position
   key(w, "mapHints");
   if(world != nullptr && g.gameSession() != nullptr) {
@@ -1980,6 +2021,8 @@ auto DebugInterface::buildData() -> std::string {
     w.Uint64(st.rejected);
     key(w, "linked");
     w.Uint64(st.linked);
+    key(w, "notes");
+    w.Uint64(st.notes);
     key(w, "autoJump");
     w.Bool(HintRuntime::autoJump());
     const auto& list = gs.mapHints().hints();

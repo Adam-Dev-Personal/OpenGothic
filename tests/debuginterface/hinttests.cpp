@@ -14,8 +14,10 @@
 
 #include "game/hinttable.h"
 #include "game/maphintmarkers.h"
+#include "game/mapnotetopics.h"
 #include "game/mapzones.h"
 #include "game/maphints.h"
+#include "ui/maplistpanel.h"
 
 namespace fs = std::filesystem;
 
@@ -476,6 +478,112 @@ static void testQuestLinks() {
   CHECK(beta != nullptr && HintTable::belongsTo(*beta, shells));
   }
 
+// note topics (L32-T1): targets of journal entries, which are no hints
+static void testNoteLinks() {
+  const std::string alpha = "Alpha sells shells.", beta = "Beta teaches knots.", both = "Two of them fish.";
+  const std::string a = HintTable::logId(alpha), b = HintTable::logId(beta), c = HintTable::logId(both);
+  const std::string notes = "#note\t" + a + "\tnewworld.zen\tnpc:TST_100_ALPHA\n" +              //
+                            "#note\t" + b + "\toldworld.zen\tnpc:TST_200_BETA\n" +               //
+                            "#note\t" + c + "\tnewworld.zen\tnpc:TST_1_A\tzone:test_harbour\n" + //
+                            "#note\t" + c + "\toldworld.zen\tnpc:TST_2_B\n";
+  HintTable t;
+  auto      r = t.parse(header() + Rows, Sha);
+  CHECK(r.ok && r.notes == 0 && t.findNote(a) == nullptr);
+  r = t.parse(header() + Rows + notes, Sha);
+  CHECK(r.ok && r.count == 6 && r.notes == 3 && t.hintCount() == 5);
+  CHECK(t.find(a) == nullptr && t.findNote("LOG_E40C292C") == nullptr); // neither is the other
+  const auto* n = t.findNote(c);
+  CHECK(n != nullptr && n->rows.size() == 2);
+  if(n == nullptr)
+    return;
+  using Keys = std::vector<std::string>;
+  CHECK(MapNoteTopics::targets(*n, "newworld.zen") == Keys({"npc:TST_1_A", "zone:test_harbour"}));
+  CHECK(MapNoteTopics::targets(*n, "oldworld.zen") == Keys({"npc:TST_2_B"}));
+  CHECK(MapNoteTopics::targets(*n, "addonworld.zen").empty());
+
+  // only what was learned, unlinked entries do not count, a repeated one counts once
+  const Keys learned = {beta, "Nothing on the map.", both, beta};
+  CHECK(MapNoteTopics::linked(&t, learned) == std::vector<const HintTable::Hint*>({t.findNote(b), n}));
+  auto num = MapNoteTopics::count(&t, learned, "newworld.zen");
+  CHECK(num.entries == 2 && num.entriesHere == 1);
+  num = MapNoteTopics::count(&t, learned, "addonworld.zen");
+  CHECK(num.entries == 2 && num.entriesHere == 0);
+  CHECK(MapNoteTopics::count(&t, {"Nothing on the map."}, "newworld.zen").entries == 0);
+  CHECK(MapNoteTopics::count(&t, {}, "newworld.zen").entries == 0);
+  CHECK(MapNoteTopics::count(nullptr, learned, "newworld.zen").entries == 0);
+
+  // bad lines are skipped and never turn the table off
+  r = t.parse(header() + Rows + "#note\n#note\t" + a + "\n#note\t" + a + "\tnewworld.zen\n" +       //
+                  "#note\t" + a + "\tnowhere.zen\tnpc:TST_1_A\n#note\tDIA_TEST\t*\tnpc:TST_1_A\n" + //
+                  "#note\tLOG_e40c292c\t*\tnpc:TST_1_A\n#notes\t" + a + "\t*\tnpc:TST_1_A\n" +      //
+                  "#note\t" + a + "\t*\tnpc:TST_1_A\tbogus\n#note\t" + b + "\t*\tnpc:TST_1_A\n" +   //
+                  "#note\t" + b + "\t*\tnpc:TST_2_B\n",
+              Sha);
+  CHECK(r.ok && r.count == 6 && r.notes == 1 && t.findNote(a) == nullptr);
+  n = t.findNote(b);
+  CHECK(n != nullptr && MapNoteTopics::targets(*n, "newworld.zen") == Keys({"npc:TST_1_A"})); // the first one
+  CHECK(!t.parse("no table", Sha).ok && t.findNote(b) == nullptr);
+  }
+
+// the panel with quests and note topics (L25-T1, L32-T1)
+static void testListPanel() {
+  using namespace MapListPanel;
+  States st;
+  Counts count = {3, 2};
+  auto   l = layout(20, count, st);
+  CHECK(l.head[Quests] == 0 && l.rows[Quests] == 3 && l.head[Notes] == 4 && l.rows[Notes] == 2 && l.lines == 7);
+  CHECK(hit(l, count, 0) == Hit({Quests, Hit::Header}) && hit(l, count, 3) == Hit({Quests, 2}));
+  CHECK(hit(l, count, 4) == Hit({Notes, Hit::Header}) && hit(l, count, 5) == Hit({Notes, 0}));
+  CHECK(!hit(l, count, 7).onPanel() && !hit(l, count, -1).onPanel());
+
+  // empty: a line that says so, nothing to click
+  const Counts none = {0, 0};
+  l = layout(20, none, st);
+  CHECK(l.lines == 4 && hit(l, none, 1) == Hit({Quests, Hit::Panel}) && hit(l, none, 3) == Hit({Notes, Hit::Panel}));
+
+  // little room: both keep rows and never use more than there is
+  count = {30, 25};
+  for(int space = 4; space < 70; ++space) {
+    l = layout(space, count, st);
+    CHECK(l.lines <= space && l.rows[Quests] >= 1 && l.rows[Notes] >= 1);
+    CHECK(l.lines == std::min(space, 57));
+    }
+  l = layout(12, count, st);
+  CHECK(l.rows[Quests] == 5 && l.rows[Notes] == 5);
+  l = layout(12, {30, 2}, st);
+  CHECK(l.rows[Quests] == 8 && l.rows[Notes] == 2);
+  l = layout(12, {2, 30}, st);
+  CHECK(l.rows[Quests] == 2 && l.rows[Notes] == 8);
+  l = layout(-5, count, st);
+  CHECK(l.rows[Quests] == 1 && l.rows[Notes] == 1);
+
+  // each section scrolls on its own, within its rows
+  scroll(12, count, st, Notes, -120);
+  l = layout(12, count, st);
+  CHECK(l.first[Notes] == 3 && l.first[Quests] == 0 && hit(l, count, 7) == Hit({Notes, 3}));
+  scroll(12, count, st, Notes, -30);
+  CHECK(layout(12, count, st).first[Notes] == 3);
+  scroll(12, count, st, Notes, -10);
+  CHECK(layout(12, count, st).first[Notes] == 4);
+  scroll(12, count, st, Notes, -12000);
+  CHECK(layout(12, count, st).first[Notes] == 20);
+  scroll(12, count, st, Quests, -40);
+  l = layout(12, count, st);
+  CHECK(l.first[Notes] == 20 && l.first[Quests] == 1);
+  scroll(12, count, st, Quests, 4000);
+  CHECK(layout(12, count, st).first[Quests] == 0);
+
+  // and folds on its own; the other one gets the room, a folded one does not scroll
+  st[Quests].open = false;
+  l               = layout(12, count, st);
+  CHECK(l.rows[Quests] == 0 && l.head[Notes] == 1 && l.rows[Notes] == 10 && l.lines == 12);
+  scroll(12, count, st, Quests, -400);
+  CHECK(st[Quests].scroll == 0 && st[Quests].wheel == 0);
+  st[Notes].open = false;
+  l              = layout(12, count, st);
+  CHECK(l.lines == 2 && hit(l, count, 0) == Hit({Quests, Hit::Header}) && hit(l, count, 1) == Hit({Notes, Hit::Header}));
+  }
+
 static void testMarkerGeometry() {
   MapHintMarkers::Bounds b;
   b.pad(100);
@@ -555,6 +663,8 @@ int runHintTests() {
   testMarkerSlug();
   testMarkerTargets();
   testQuestLinks();
+  testNoteLinks();
+  testListPanel();
   testMarkerGeometry();
   testMarkerAreas();
   return failures;

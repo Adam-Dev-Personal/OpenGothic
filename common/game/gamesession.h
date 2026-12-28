@@ -134,8 +134,20 @@ class GameSession final {
     auto trackedQuest() -> const std::string&; // empty = none
     bool trackQuest(std::string_view name);    // empty = stop tracking; false if no such quest is running
 
-    // markers of the unlocked hints of the current world (L15-H3), of the tracked quest only (L25-T1): derived from
-    // mapHints() and the hint table, nothing is stored. Cached; NPC positions are live.
+    // note topics on the map (L32-T1): those of the quest log with a learned entry that has targets, newest first. One
+    // topic is tracked across quests and notes: tracking one of them ends the other.
+    struct MapNote {
+      std::string name;            // cp1252
+      size_t      entries     = 0; // learned entries with targets
+      size_t      entriesHere = 0; // of those, with a target in the current world
+      };
+    auto mapNotes() -> const std::vector<MapNote>&;
+    auto trackedNote() -> const std::string&; // empty = none
+    bool trackNote(std::string_view name);    // empty = stop tracking; false if no such topic is listed
+
+    // markers of the unlocked hints of the current world (L15-H3), of the tracked quest only (L25-T1), or of
+    // the learned entries of the tracked note topic (L32-T1; id: that of the entry): derived from mapHints(), the quest
+    // log and the hint table, nothing is stored. Cached; NPC positions are live.
     struct MapHintMarker {
       std::string          id;     // hint id
       std::string          target; // target key
@@ -263,6 +275,7 @@ class GameSession final {
       uint32_t                   npcCount = 0;
       uint64_t                   time     = 0;
       uint64_t                   trackedRev = 0;
+      uint64_t                   questRev   = 0;
       bool                       openedFor  = false;
       bool                       valid    = false;
       };
@@ -273,13 +286,22 @@ class GameSession final {
       uint64_t              hintRev  = 0;
       uint64_t              questRev = 0;
       };
+    struct MapNoteCache {
+      std::vector<MapNote> notes;
+      const World*         world = nullptr;
+      std::string          worldName;
+      uint64_t             questRev = 0;
+      };
     bool isQuestRunning(std::string_view name) const;
+    auto findNote(std::string_view name) const -> const QuestLog::Quest*;
+    void checkTracked();
     void resolveHintMarker(MapHintMarker& m) const;
 
     HintMarkerCache                       hintMarkers;
     MapTrackedQuest                       tracked;
     uint64_t                         trackedLogRev = uint64_t(-1); // quest log revision `tracked` was checked against
     MapQuestCache                    questCache;
+    MapNoteCache                          noteCache;
     QuestNpcCache                  questNpcs;
     UnveiledCache                  unveiled;
     MapStorage::Playthrough          mapPlaythrough;

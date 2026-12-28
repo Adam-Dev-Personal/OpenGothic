@@ -65,7 +65,7 @@ class DebugProtocol final {
       std::string text;       // marvin: command, teleport_waypoint: waypoint, give_item / open_document: item,
                               // map_click: cell id, map_waypoint: set / clear,
                               // map_focus: zone id, map_back: back / home, map_opened_item: add / clear (label = item)
-                              // trigger_hint: hint id, track_quest: quest name, empty = none
+                              // trigger_hint: hint id, track_quest: quest or note topic, empty = none
       int         count  = 1; // give_item
       int         hour   = 0; // set_time
       int         minute = 0;
@@ -87,6 +87,7 @@ class DebugProtocol final {
       bool        highlight = true;  // map_focus: mark the area as selected
       bool        all    = false; // remove_map_pin: every pin of the current world instead of `index`
       bool        log    = false; // trigger_hint: the hint is a quest log entry (kind "log"), else a dialog line
+      bool        note   = false; // track_quest: text is a note topic (parameter "note"), else a quest
       };
 
     // Writable subset of the data, -1 = not in the patch.

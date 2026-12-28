@@ -37,6 +37,7 @@ class HintTable final {
       size_t      count    = 0; // rows read
       size_t      rejected = 0; // well-formed rows the hint store cannot hold (id or name too long, bad zone id)
       size_t      linked   = 0; // hints that belong to at least one quest
+      size_t      notes    = 0; // log entries of note topics with targets
       };
 
     static constexpr size_t MaxFileSize = 32u * 1024u * 1024u; // a larger file is "too large"
@@ -47,6 +48,9 @@ class HintTable final {
     LoadResult load(const std::u16string& path, std::string_view gothicDatSha);
 
     const Hint* find(std::string_view id) const;
+    // the targets of an entry of a note topic ("#note" lines, L32-T1); null if it has none. These entries are no hints:
+    // they need no table row and unlock nothing.
+    const Hint* findNote(std::string_view id) const;
     // the row of `worldKey` (lower case, as MapPins::key), else the any-world row (*), else null
     static const Row* rowFor(const Hint& h, std::string_view worldKey);
     static bool       hasAnyWorldRow(const Hint& h);
@@ -83,12 +87,16 @@ class HintTable final {
     static constexpr std::string_view Header = "hint_id\tsource\tworld\ttargets";
     // a comment for builds that do not know it: "#quest", hint id, one or more quest name checksums (8 hex digits)
     static constexpr std::string_view QuestTag = "#quest";
+    // the same: "#note", LOG_ id of a log entry, world, target keys as in a row
+    static constexpr std::string_view NoteTag = "#note";
 
   private:
     void   clear();
     size_t readLinks(const std::vector<std::string_view>& lines);
+    size_t readNotes(const std::vector<std::string_view>& lines);
 
     std::vector<Hint> hints; // sorted by id
+    std::vector<Hint> notes; // sorted by id
     size_t            rows = 0;
   };
 
