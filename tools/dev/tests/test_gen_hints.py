@@ -967,5 +967,172 @@ class QuestLinkTests(unittest.TestCase):
         self.assertEqual(read(self.table, 'ascii'), before)
 
 
+def make_note_script():
+    """Made-up people (Zorbo in two worlds, Milla, Quinn and a generic 'Trader'), their dialogs and journal notes."""
+    b = DatBuilder()
+    T = gh
+    c_info = b.sym('C_INFO', T.T_CLASS)
+    i_npc = b.sym('C_INFO.NPC', T.T_INT, T.F_MEMBER, parent=c_info)
+    i_inf = b.sym('C_INFO.INFORMATION', T.T_FUNC, T.F_MEMBER, parent=c_info)
+    c_npc = b.sym('C_NPC', T.T_CLASS)
+    n_name = b.sym('C_NPC.NAME', T.T_STRING, T.F_MEMBER, parent=c_npc)
+    n_guild = b.sym('C_NPC.GUILD', T.T_INT, T.F_MEMBER, parent=c_npc)
+    gil = b.sym('GIL_VLK', T.T_INT, T.F_CONST, value=[1])
+    ext = T.F_CONST | T.F_EXTERNAL
+    calls = {n: b.sym(n, T.T_FUNC, ext) for n in ('LOG_CREATETOPIC', 'B_LOGENTRY', 'INFO_ADDCHOICE', 'WLD_INSERTNPC')}
+    kinds = {n: b.sym(n, T.T_INT, T.F_CONST, value=[v]) for n, v in (('LOG_MISSION', 0), ('LOG_NOTE', 1))}
+    names = dict(TOPIC_TOWNTRADER='Town trade', TOPIC_SKILLS='Skills', TOPIC_SHELLS='Shells')
+    for k, v in names.items():
+        b.sym(k, T.T_STRING, T.F_CONST, value=[v])
+    s = b.string
+
+    def fn(name, *body):
+        return b.sym(name, T.T_FUNC, T.F_CONST, body=list(body))
+
+    def note(topic, entry):
+        return [pushv(s(names[topic])), pushv(s(entry)), be(calls['B_LOGENTRY'])]
+
+    npcs = {}
+    spawns = {'STARTUP_NEWWORLD': [], 'STARTUP_ADDONWORLD': []}
+    for inst, name, wp in (('NPC_ZORBO_A', 'Zorbo', 'TEST_WP_HOME'), ('NPC_ZORBO_B', 'Zorbo', 'TEST_WP_ISLE'),
+                           ('NPC_ZORBO_C', 'Zorbo', None), ('NPC_MILLA', 'Milla', 'TEST_WP_HOME'),
+                           ('NPC_QUINN', 'Quinn Reed', None), ('NPC_TRADER', 'Trader', 'TEST_WP_HOME'),
+                           ('NPC_REED', 'Reed', 'TEST_WP_HOME')):
+        npcs[inst] = b.sym(inst, T.T_INST, T.F_CONST, parent=c_npc, body=[
+            pushv(s(name)), pushv(n_name), op(T.OP_MOVS), pushv(gil), pushv(n_guild), op(T.OP_MOVI)])
+        if wp:
+            spawns['STARTUP_ADDONWORLD' if wp == 'TEST_WP_ISLE' else 'STARTUP_NEWWORLD'] += [
+                pushi(npcs[inst]), pushv(s(wp)), be(calls['WLD_INSERTNPC'])]
+    for k, body in spawns.items():
+        fn(k, *body)
+
+    def dialog(inst, tag, body):
+        f = fn('DIA_%s_%s_INFO' % (inst, tag), *body)
+        return b.sym('DIA_%s_%s' % (inst, tag), T.T_INST, T.F_CONST, parent=c_info, body=[
+            pushi(npcs[inst]), pushv(i_npc), op(T.OP_MOVI), pushi(f), pushv(i_inf), op(T.OP_MOVVF)])
+
+    topics = [op_ for name, kind in (('TOPIC_TOWNTRADER', 'LOG_NOTE'), ('TOPIC_SKILLS', 'LOG_NOTE'),
+                                     ('TOPIC_SHELLS', 'LOG_MISSION'))
+              for op_ in (pushv(s(names[name])), pushv(kinds[kind]), be(calls['LOG_CREATETOPIC']))]
+    own = fn('B_ZORBO_LATER', *note('TOPIC_SKILLS', 'Zorbo teaches juggling.'))
+    shared = fn('B_LEARN', *note('TOPIC_SKILLS', 'Milla likes to juggle, too.'))
+    fn('USE_BOOK', *note('TOPIC_SKILLS', 'Zorbo wrote a book.'))
+    choice = fn('DIA_MILLA_MORE', *note('TOPIC_TOWNTRADER', 'Milla sells hats.'))
+    dialog('NPC_ZORBO_A', 'A', topics + note('TOPIC_TOWNTRADER', 'Milla sells hats.') + note('TOPIC_SKILLS', 'Zorbo is rich.') +
+           note('TOPIC_SHELLS', 'Milla has a shell.') + [be(shared), be(own)])
+    dialog('NPC_ZORBO_B', 'B', note('TOPIC_SKILLS', 'Zorbo is rich.') + note('TOPIC_TOWNTRADER', 'Zorbo sells sand.'))
+    info = dialog('NPC_MILLA', 'A', [be(shared)])
+    b.syms[b.index['DIA_NPC_MILLA_A_INFO']]['body'] += [pushi(info), pushv(s('More')), pushi(choice),
+                                                        be(calls['INFO_ADDCHOICE'])]
+    dialog('NPC_TRADER', 'A', note('TOPIC_TOWNTRADER', 'The trader has zorbos and nails.') +
+           note('TOPIC_SKILLS', 'I can count.') + note('TOPIC_SKILLS', 'Ask Zorbo or Milla.') +
+           note('TOPIC_TOWNTRADER', 'Quinn Reed sells maps.'))
+    dialog('NPC_REED', 'A', note('TOPIC_TOWNTRADER', "Reed sells nets at Milla's farm."))
+    return b.build()
+
+
+class NoteLinkTests(unittest.TestCase):
+    EXPECTED = {
+        'Milla sells hats.': [('newworld.zen', 'npc:NPC_MILLA')],              # the person named, not who tells it
+        'Zorbo is rich.': [('addonworld.zen', 'npc:NPC_ZORBO_B'),              # one person, an instance per world
+                           ('newworld.zen', 'npc:NPC_ZORBO_A')],
+        'Zorbo sells sand.': [('addonworld.zen', 'npc:NPC_ZORBO_B')],          # only the instance that writes it
+        'Zorbo teaches juggling.': [('newworld.zen', 'npc:NPC_ZORBO_A')],      # a function of one person's dialogs only
+        'The trader has zorbos and nails.': [('newworld.zen', 'npc:NPC_TRADER')],   # generic name: the speaker's offer
+        'Quinn Reed sells maps.': [('*', 'npc:NPC_QUINN')],                    # the longest name; no home: any world
+        "Reed sells nets at Milla's farm.": [('newworld.zen', 'npc:NPC_REED')],     # several: the speaker
+        # not linked: written by several people's dialogs or an item, naming nobody or several others, a mission
+        'Milla likes to juggle, too.': [], 'Zorbo wrote a book.': [], 'I can count.': [], 'Ask Zorbo or Milla.': [],
+    }
+
+    def setUp(self):
+        self.tmpd = tempfile.TemporaryDirectory()
+        self.tmp = self.tmpd.name
+        self.dat = os.path.join(self.tmp, 'GOTHIC.DAT')
+        with open(self.dat, 'wb') as f:
+            f.write(make_note_script())
+        self.zones = os.path.join(self.tmp, 'zones.cpp')
+        with open(self.zones, 'w', encoding='utf-8') as f:
+            f.write(ZONES_CPP)
+        self.dumps = os.path.join(self.tmp, 'dumps')
+        os.makedirs(self.dumps)
+        for world, line in (('NEWWORLD', 'W\tTEST_WP_HOME\t400\t0\t400\n'), ('ADDONWORLD', 'W\tTEST_WP_ISLE\t5\t0\t5\n')):
+            with open(os.path.join(self.dumps, world + '.tsv'), 'w', encoding='latin-1') as f:
+                f.write(line)
+        self.sha = run_quiet(gh.cmd_dat_sha, SimpleNamespace(gamedata=self.tmp, gothic_dat=self.dat)).strip()
+        self.table = os.path.join(self.tmp, 'hints.tsv')
+        gh.write_table(self.table, self.sha, [('OWN_01', 'dialog', 'newworld.zen', ['zone:x'])])
+
+    def tearDown(self):
+        self.tmpd.cleanup()
+
+    def link(self, **kw):
+        args = dict(table=self.table, gamedata=self.tmp, gothic_dat=self.dat, dumps=self.dumps, zones=self.zones,
+                    overrides=None, survey=None, out=None)
+        return run_quiet(gh.cmd_link_notes, SimpleNamespace(**dict(args, **kw)))
+
+    def overrides(self, entries, **kw):
+        path = os.path.join(self.tmp, 'note-overrides.json')
+        dump(dict(dict(schema=gh.SCHEMA, kind='note-overrides', gothic_dat_sha256=self.sha, overrides=entries), **kw), path)
+        return path
+
+    def lines(self, expected):
+        return ''.join(sorted('#note\t%s\t%s\t%s\n' % (gh.log_hint_id(e), w, k) for e, t in expected.items() for w, k in t))
+
+    def test_targets(self):
+        before = read(self.table, 'ascii')
+        self.assertIn('7 of 11 entries of note topics have targets, 4 do not', self.link())
+        text = read(self.table, 'ascii')
+        self.assertEqual(text, before + self.lines(self.EXPECTED))
+        self.assertNotIn(gh.log_hint_id('Milla has a shell.'), text)      # a mission topic is no note
+        self.assertEqual(gh.read_table(self.table)[2], [('OWN_01', 'dialog', 'newworld.zen', ['zone:x'])])
+        self.link()                                                       # again: replaced, not added twice
+        self.assertEqual(read(self.table, 'ascii'), text)
+
+    def test_quest_links_and_notes_keep_each_other(self):
+        quest = '#quest\tOWN_01\t%08X\n' % gh.fnv1a32('Shells')
+        with open(self.table, 'a', encoding='ascii') as f:
+            f.write(quest)
+        self.link()
+        text = read(self.table, 'ascii')
+        self.assertIn(quest + '#note\t', text)
+        linked, _n, _all = gh.link_table(text, {'OWN_01': {'Shells'}})
+        self.assertEqual(linked, text)
+
+    def test_overrides(self):
+        out = os.path.join(self.tmp, 'out.tsv')
+        before = read(self.table, 'ascii')
+        dock = dict(key='place:glimmer_cove/old_dock', world='newworld.zen')
+        self.link(out=out, overrides=self.overrides({
+            gh.log_hint_id('I can count.'): dict(targets=[dock], note='made up'),
+            gh.log_hint_id('Milla sells hats.'): dict(targets=[])}))
+        self.assertEqual(read(out, 'ascii'), before + self.lines(dict(self.EXPECTED, **{
+            'I can count.': [('newworld.zen', 'place:glimmer_cove/old_dock')], 'Milla sells hats.': []})))
+        self.assertEqual(read(self.table, 'ascii'), before)
+        hid = gh.log_hint_id('I can count.')
+        for bad in (dict(entries={hid: dict(targets=[dict(key='npc:NOBODY', world='newworld.zen')])}),
+                    dict(entries={hid: dict(targets=[dict(key='npc:NPC_MILLA', world='oldworld.zen')])}),
+                    dict(entries={hid: dict(targets=[dock], typo=1)}), dict(entries={hid: dict()}),
+                    dict(entries={'LOG_00000000': dict(targets=[dock])}), dict(entries=[]),
+                    dict(entries={}, gothic_dat_sha256='ab' * 32), dict(entries={}, kind='hints-overrides')):
+            with self.assertRaises(SystemExit):
+                self.link(out=out, overrides=self.overrides(**bad))
+
+    def test_survey_and_guards(self):
+        survey = os.path.join(self.tmp, 'survey.md')
+        self.link(survey=survey)
+        text = read(survey)
+        self.assertIn('| TOPIC_TOWNTRADER (Town trade) | 5 | 5 |', text)
+        self.assertIn('| TOPIC_SKILLS (Skills) | 6 | 2 |', text)
+        before = read(self.table, 'ascii')
+        for kw in (dict(survey=self.table), dict(dumps=os.path.join(self.tmp, 'none')), dict(out=self.zones)):
+            with self.assertRaises(SystemExit):
+                self.link(**kw)
+        self.assertEqual(read(self.table, 'ascii'), before)
+        gh.write_table(self.table, 'ab' * 32, [('OWN_01', 'dialog', '*', ['zone:x'])])
+        with self.assertRaises(SystemExit):
+            self.link()
+
+
 if __name__ == '__main__':
     unittest.main()

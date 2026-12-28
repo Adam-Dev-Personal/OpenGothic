@@ -256,12 +256,14 @@ else
   (( hints_rows > 0 )) || die "$HINTS has no rows; $hints_fix (or remove it to release without hints)"
   hints_linked=$(grep -c $'^#quest\t' "$HINTS")
   (( hints_linked > 0 )) || warn "hints      no hint belongs to a quest, so the map never shows stored hints; run tools/dev/gen-hints.py link-quests --table $HINTS --gamedata $DEV/gamedata"
+  hints_notes=$(grep -c $'^#note\t' "$HINTS")
+  (( hints_notes > 0 )) || warn "hints      no journal topic has people or places, so \"General information\" on the map stays empty; run tools/dev/gen-hints.py link-notes --table $HINTS --gamedata $DEV/gamedata --dumps $DEV/generated/dumps (and --overrides, docs/tech/hints.md)"
   hints_sha="${hints_l1##*gothic_dat_sha256=}"
   dat_sha="$(python3 -I -B "$REPO/tools/dev/gen-hints.py" dat-sha --gamedata "$DEV/gamedata" 2>/dev/null)"
   if [[ "$dat_sha" == "$hints_sha" ]]; then
-    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest, GOTHIC.DAT checksum matches $DEV/gamedata), bundled as Resources/hints.tsv"
+    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest, $hints_notes note lines, GOTHIC.DAT checksum matches $DEV/gamedata), bundled as Resources/hints.tsv"
   elif (( HINTS_ANY_DAT )); then
-    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest), bundled as Resources/hints.tsv; made for GOTHIC.DAT $hints_sha, dev GOTHIC.DAT is ${dat_sha:-not found} (--hints-any-dat)"
+    info "hints      $HINTS ($hints_rows rows, $hints_linked hints with a quest, $hints_notes note lines), bundled as Resources/hints.tsv; made for GOTHIC.DAT $hints_sha, dev GOTHIC.DAT is ${dat_sha:-not found} (--hints-any-dat)"
   elif [[ -z "$dat_sha" ]]; then
     die "cannot read the dev GOTHIC.DAT under $DEV/gamedata to check $HINTS; fix the dev game data or pass --hints-any-dat"
   else
