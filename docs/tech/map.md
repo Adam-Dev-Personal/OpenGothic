@@ -13,6 +13,7 @@ Player-facing behaviour: [features/map.md](../features/map.md). Decisions: [D-00
 | T17: quest NPCs (tagged NPCs named in running missions get a gold ring) | done ([this page](#quest-npcs-t17)) |
 | L15-T2: storage: map sidecar per save, pins and waypoint shared per playthrough, atomic saves | done ([this page](#storage-l15-t2)) |
 | L25-T1: quest list, one tracked quest whose hints are marked | done ([this page](#quest-list-l25-t1)) |
+| L32-T1: note topics of the journal below the quest list | done ([this page](#general-information-l32-t1)) |
 
 ## Map key flow
 
@@ -208,7 +209,7 @@ Only on map documents (`isMap()`: the map view, or a document with world bounds)
 
 | Input | Handler | Effect |
 | --- | --- | --- |
-| Mouse wheel | `mouseWheelEvent()` | over the [quest list](#quest-list-l25-t1): scrolls it; else `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
+| Mouse wheel | `mouseWheelEvent()` | over the [quest list](#quest-list-l25-t1) or the [note topics](#general-information-l32-t1): scrolls that list; else `zoomBy(wheelFactor(delta))` around the pointer; accepted, so the camera does not zoom behind the map |
 | `+` or `=`, `-` (by `KeyEvent::code`) | `keyDownEvent()` | zoom by 1.25 around the middle of the view; after the label editor and picker keys, so typing a label is not affected |
 | Home | `keyDownEvent()` | `resetView()`: whole map, no selection, back from a sub-map ([click to zoom](#click-to-zoom-and-sub-map-l15-t4)) |
 | Left press | `mouseDownEvent()` | remembers the position (`leftDown`); nothing happens yet |
@@ -451,7 +452,7 @@ A damaged header or another major: the file is not used (`Unreadable`; a newer m
 | `fog`, `zones`, `npcs`, `chests` | sidecar | as the `game/map*` entries |
 | `mapitems` | sidecar | `u32 n` + n × `str` upper-case item instance (`MapOpenedItems`, at most 256) |
 | `hints` | sidecar | `u32 n` + n × (`str id` upper case · `str target` · `str world` · `i64 unlocked` world time in ms · `u8 flags`, bit 0 seen) (`MapHints`, at most 4096). Targets: `zone:<id>`, `npc:<INSTANCE>`, `monster:<INSTANCE>@<WAYPOINT>`, `item:<INSTANCE>`, `wp:<WAYPOINT>`; unknown kinds of newer builds are kept on load |
-| `tracked` | sidecar | `str name` of the tracked quest, raw cp1252, empty = none (`MapTrackedQuest`, at most 1024 bytes); written with `KeepIfUnknown`, so older builds with sidecars carry it along |
+| `tracked` | sidecar | `str name` of the tracked quest or note topic, raw cp1252, empty = none (`MapTrackedQuest`, at most 1024 bytes), then `u8 1` only for a note topic (L32-T1): a quest is stored as before, and a build before L32-T1 reads the name alone and drops it unless a quest of that name runs; written with `KeepIfUnknown`, so older builds with sidecars carry it along |
 | `pt` | playthrough | `str id` · `str writer` · `u64 unixTime` · `u32 revision` (+1 per write) |
 | `pins` | playthrough | as `game/mappins` |
 | `waypoint` | playthrough | `u8 present`, then `str world` · `f32 x` · `f32 z` · `str label` (`MapWaypoint`) |
@@ -505,11 +506,11 @@ A crash between the two renames leaves the new `.sav` with the previous sidecar,
 
 ### Debug interface
 
-`data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)); the tracked quest is in `data.mapQuests`. `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
+`data.mapStorage` = `{sidecar, playthrough, revision, pinSource, seedSlot, pinsTotal, mapDataSaved, lastError, waypoint, openedMapItems, hints}` ([debug-interface.md](debug-interface.md)); the tracked quest is in `data.mapQuests`, the tracked note topic in `data.mapNotes`. `remove_map_pin {all: true}` removes every pin of the current world; the `release-review` flow uses it before and after its pin scenarios, because pins now outlive a reload of the dev save.
 
 ## Hint markers (L15-H3)
 
-What is marked and where: [hints.md](hints.md#map-markers); only hints of the [tracked quest](#quest-list-l25-t1) and the pending one. `GameSession::mapHintMarkers()` caches the list by world, hint store revision, NPC count, pending id (and whether the map is open for it) and tracked quest and rebuilds it after at most 1 s; NPC positions are read live on every call through the NPC id (checked against the instance). Finding an NPC is one pass over `npcCount()` per NPC target on rebuild, not per frame.
+What is marked and where: [hints.md](hints.md#map-markers); only hints of the [tracked quest](#quest-list-l25-t1) or the people and places of the [tracked note topic](#general-information-l32-t1), and the pending hint. `GameSession::mapHintMarkers()` caches the list by world, hint store revision, NPC count, pending id (and whether the map is open for it), tracked quest or topic and quest log revision and rebuilds it after at most 1 s; NPC positions are read live on every call through the NPC id (checked against the instance). Finding an NPC is one pass over `npcCount()` per NPC target on rebuild, not per frame.
 
 `DocumentMenu`: `drawHintMarkers()` runs per page after `drawNpcs()` and before `drawPins()`, so it is above the fog and zone shading, clipped like pins, and pins and the waypoint stay on top and keep the pointer. A zone marker is drawn 2.4 marker radii above the zone's label point so the name stays readable. It draws a magenta ring (pulsing, with repaints, only for the pending hint while its map is open) around the icon of the kind; it never reads or writes fog or zone discovery. `hoveredHint()` gives the `Hint: <name>` tooltip unless a pin, the waypoint, the picker, the quest list or a popup is under the pointer. `focusPendingHint()` is called at the end of `show()` and uses [`focusOn()`](#click-to-zoom-and-sub-map-l15-t4); `hintView` remembers the view it set, so Esc closes the map while the view is still that one.
 
@@ -526,12 +527,22 @@ Zone areas (L15-T7b, [hints.md](hints.md#areas)): `drawHintAreas()` runs per pag
 | Function | Does |
 | --- | --- |
 | `hasQuestList()` | only on maps of a world of the hero (map view or map item); never on letters |
-| `questLayout()` | panel, row height and visible rows. In the free space left of the map, 170 to 260 px x interface scale wide; without enough room it lies over the map's left edge. Zooming and panning do not move it off the left side |
-| `questAt()` | what is under a point: a row, the header (`QuestHeader`), the rest of the panel (`QuestPanel`) or nothing (`QuestNone`) |
-| `questPress()` | header: fold or unfold; a row: track it, or stop if it is the tracked one. Closes an open icon picker and keeps a typed label, as any click outside the picker |
-| `drawQuests()` | rows with the name (cut with `...`, full name as tooltip) and a badge: the number of hints here, `elsewhere` (hints only in other worlds) or a dimmed `no hints`; the tracked row is gold; a scroll bar when not all rows fit. Folded, the header names the tracked quest |
+| `listLayout()` | panel, row height and the lines of both sections (`MapListPanel::layout()`). In the free space left of the map, 170 to 260 px x interface scale wide; without enough room it lies over the map's left edge. Zooming and panning do not move it off the left side |
+| `listAt()` | what is under a point (`MapListPanel::Hit`): the section and a row, its header (`Header`), the rest of the panel (`Panel`) or nothing (`None`) |
+| `listPress()` | header: fold or unfold that section; a row: track it, or stop if it is the tracked one. Closes an open icon picker and keeps a typed label, as any click outside the picker |
+| `drawLists()`, `drawList()` | panel, then per section its header and rows with the name (cut with `...`, full name as tooltip) and a badge: the number of hints here, `elsewhere` (hints only in other worlds) or a dimmed `no hints`; the tracked row is gold; a scroll bar when not all rows fit. Folded, the header names the tracked entry |
 
-**Input.** The panel comes after the delete dialog, the context menu and the whole icon picker, and before pins and the map: a press on it never starts a drag, places nothing and opens no menu; a map press released over it does nothing; the wheel over it scrolls the list (three rows per notch, nothing while folded) instead of zooming; hovering it hovers nothing below. It is not in the Esc order (Esc never folds it). Whether it is folded lasts until the game is closed and is not saved; the scroll position resets when a map opens.
+**Input.** The panel comes after the delete dialog, the context menu and the whole icon picker, and before pins and the map: a press on it never starts a drag, places nothing and opens no menu; a map press released over it does nothing; the wheel over a section scrolls that one (three rows per notch, nothing while folded) instead of zooming; hovering it hovers nothing below. It is not in the Esc order (Esc never folds it). Whether a section is folded lasts until the game is closed and is not saved; the scroll positions reset when a map opens.
+
+## General information (L32-T1)
+
+[D-036](decisions.md#d-036-journal-topics-show-their-people-on-the-map). The second section of the same panel lists the note topics of the quest log whose entries are about people or places. Which targets an entry has comes from the [`#note` lines](hints.md#link-notes) of the hint table.
+
+**State** (`GameSession`): `mapNotes()` = the topics of section Note with at least one learned entry that has targets, newest first, each with the number of such entries (`entries`) and how many have a target in the current world (`entriesHere`); cached by world and quest log revision. `trackNote(name)` and `trackedNote()` work as `trackQuest()` and `trackedQuest()`. Both share one `MapTrackedQuest`, which also holds the kind, so only one is tracked and a quest and a topic of the same name are never mixed up. A tracked topic is dropped when the quest log does not have it (another save); without the hint table it stays but marks nothing. Rules: [`common/game/mapnotetopics.h`](../../common/game/mapnotetopics.h).
+
+**Markers.** `mapHintMarkers()` adds the targets of every learned entry of the tracked topic, never more than the player has read. Positions, areas, merging and drawing are those of [hint markers](#hint-markers-l15-h3); a dead or absent NPC has no position and draws nothing. The panel badge counts entries, not markers.
+
+**Panel.** [`common/ui/maplistpanel.h`](../../common/ui/maplistpanel.h) holds the rules for both sections: lines, hit test, scrolling. Each section has its own fold state and scroll position. When not all rows fit, each gets half of the lines, and one that needs less leaves the rest to the other. An open section always keeps one row, so both headers can be reached in a low window. An empty section says so in one dimmed line.
 
 ## Context menu and waypoint (L15-T3)
 

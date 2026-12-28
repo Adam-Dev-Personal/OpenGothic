@@ -593,13 +593,16 @@ bool DebugProtocol::parseAction(const Command& c, Action& out, std::string& erro
     }
   if(id == "track_quest") {
     // empty = stop tracking
-    auto v = member(doc, {"quest"});
-    if(unknownKeys(doc, {"quest"}, what, error))
+    auto quest = member(doc, {"quest"});
+    auto note  = member(doc, {"note"});
+    if(unknownKeys(doc, {"quest", "note"}, what, error))
       return false;
-    if(v == nullptr || !v->IsString()) {
-      error = what + ": parameter \"quest\" (string, empty = none) is required";
+    auto v = quest != nullptr ? quest : note;
+    if(v == nullptr || !v->IsString() || (quest != nullptr && note != nullptr)) {
+      error = what + ": either parameter \"quest\" or \"note\" (string, empty = none) is required";
       return false;
       }
+    out.note = v == note;
     out.text.assign(v->GetString(), v->GetStringLength());
     return true;
     }

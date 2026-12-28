@@ -243,9 +243,9 @@ R"json("actions": [
   "params": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "Hint id from the loaded hints.tsv: an output unit name (dialog line) or LOG_<8 hex> (quest log entry)"}, "kind": {"type": "string", "enum": ["dialog", "log"], "description": "Default: log for LOG_ ids, else dialog; must match the table's source"}}},
   "docs": {"summary": "Runs the code path a dialog line or a quest log entry takes (L15-H2, docs/tech/hints.md): stores the hint in this save and, if its targets are new, queues the 'Hint unlocked' banner and the map. Result: `{id, unlocked, alreadyUnlocked, banner}`; a second trigger of the same id changes nothing. Refused while hints are off (`data.hints.reason`) or for ids the table does not have. Disabled while hints are off.",
    "impacts": [{"ref": "data.hints", "effect": "Id unlocked, pending hint and phase"}, {"ref": "data.mapStorage.hints", "effect": "+1"}]}},
- {"id": "track_quest", "label": "Track a quest on the map", "availableIn": ["in_world", "dialog", "document"],
-  "params": {"type": "object", "required": ["quest"], "properties": {"quest": {"type": "string", "description": "Name as in data.mapQuests.quests; empty = track none"}}},
-  "docs": {"summary": "Sets the one tracked quest, as a click in the quest list of the map does (L25-T1): the map shows the hints of this quest only. Saved with the next save game. Result: `{tracked, markers}`, the number of hint markers the map shows in this world now.", "impactedBy": [{"ref": "data.mapQuests.quests", "effect": "Valid names"}], "impacts": [{"ref": "data.mapQuests.tracked", "effect": "Set or cleared"}, {"ref": "data.mapHints", "effect": "Markers and areas of the tracked quest only"}]}}
+ {"id": "track_quest", "label": "Track a quest or note topic on the map", "availableIn": ["in_world", "dialog", "document"],
+  "params": {"type": "object", "properties": {"quest": {"type": "string", "description": "Name as in data.mapQuests.quests; empty = track none"}, "note": {"type": "string", "description": "Instead of quest: name as in data.mapNotes.notes; empty = track none"}}},
+  "docs": {"summary": "Sets the one tracked quest or note topic, as a click in the lists of the map does (L25-T1, L32-T1): the map shows the hints of this quest, or the people and places of the learned entries of this topic, only. Exactly one of the two parameters. Saved with the next save game. Result: `{tracked, markers}`, the number of hint markers the map shows in this world now.", "impactedBy": [{"ref": "data.mapQuests.quests", "effect": "Valid names"}, {"ref": "data.mapNotes.notes", "effect": "Valid note topics"}], "impacts": [{"ref": "data.mapQuests.tracked", "effect": "Set or cleared"}, {"ref": "data.mapNotes.tracked", "effect": "Set or cleared"}, {"ref": "data.mapHints", "effect": "Markers and areas of the tracked quest or topic only"}]}}
 ],
 )json"
 R"json("flows": [
@@ -494,7 +494,14 @@ static const char manifestData[] = R"json("dataSchema": {"type": "object", "desc
      "name": {"type": "string", "description": "Name in the quest log; bytes that are not UTF-8 are ?"},
      "hints": {"type": "integer", "description": "Unlocked hints that belong to it"},
      "hintsHere": {"type": "integer", "description": "Of those, with a target in the current world"}}}}}},
- "mapHints": {"type": ["object", "null"], "readOnly": true, "description": "Hint markers the map shows in the current world (L15-H3): of the tracked quest (data.mapQuests) and of the pending hint the map was opened for, derived from the per-save hint store and the hint table; null without a world", "properties": {
+ "mapNotes": {"type": ["object", "null"], "readOnly": true, "description": "Note topics of the journal below the quest list, 'General information' (L32-T1); null without a world. The list is shown with the quest list (data.mapQuests.shown)", "properties": {
+   "tracked": {"type": ["string", "null"], "description": "The tracked note topic (per save), null if none; never set together with data.mapQuests.tracked"},
+   "open": {"type": "boolean", "description": "The list is unfolded"},
+   "notes": {"type": "array", "description": "Note topics with a learned entry that has targets, newest first", "items": {"type": "object", "properties": {
+     "name": {"type": "string", "description": "Name in the quest log; bytes that are not UTF-8 are ?"},
+     "entries": {"type": "integer", "description": "Learned entries with targets"},
+     "entriesHere": {"type": "integer", "description": "Of those, with a target in the current world"}}}}}},
+ "mapHints": {"type": ["object", "null"], "readOnly": true, "description": "Hint markers the map shows in the current world (L15-H3): of the tracked quest (data.mapQuests) or note topic (data.mapNotes), and of the pending hint the map was opened for, derived from the per-save hint store and the hint table; null without a world", "properties": {
    "count": {"type": "integer", "description": "Markers, with or without a position"},
    "hover": {"type": ["string", "null"], "description": "Tooltip of the hint marker under the pointer on the open map (map_click with button none)"},
    "markers": {"type": "array", "items": {"type": "object", "properties": {
@@ -513,6 +520,7 @@ static const char manifestData[] = R"json("dataSchema": {"type": "object", "desc
    "rows": {"type": "integer", "description": "Table rows read"},
    "rejected": {"type": "integer", "description": "Well-formed rows skipped because the hint store cannot hold them (id or name over 64, target over 160 characters, zone id not lower case)"},
    "linked": {"type": "integer", "description": "Hints of the table that belong to a quest; the others never show on the map"},
+   "notes": {"type": "integer", "description": "Journal entries of note topics the table has targets for"},
    "autoJump": {"type": "boolean", "description": "[GAME] mapHintAutoJump: open the map for a new hint in the current world"},
    "unlockedCount": {"type": "integer", "description": "Hints unlocked in this save"},
    "unlocked": {"type": "array", "items": {"type": "string"}, "description": "The last 64 unlocked hint ids, in unlock order"},

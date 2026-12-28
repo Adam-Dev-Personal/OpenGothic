@@ -14,6 +14,7 @@
 #include "game/mappins.h"
 #include "game/mapchests.h"
 #include "game/mapzones.h"
+#include "ui/maplistpanel.h"
 #include "ui/mapview.h"
 
 class KeyCodec;
@@ -113,10 +114,12 @@ class DocumentMenu : public Tempest::Widget {
     // Home / double click on empty parchment: whole map, no selection, no sub-map
     void resetView();
 
-    // quest list (L25-T1): a panel on the left of maps of the hero's world. A click on a quest tracks it, so the map
-    // shows its hints; a click on the tracked quest stops that. The header folds the list, which lasts for the session.
+    // quest list (L25-T1): a panel on the left of maps of the hero's world, below it the note topics of the journal
+    // ("General information", L32-T1). A click on an entry tracks it, so the map shows its hints or people; a click on
+    // the tracked one stops that. Each header folds its section, which lasts for the session.
     bool hasQuestList() const;
-    bool isQuestListOpen() const { return questsOpen; }
+    bool isQuestListOpen() const { return listState[MapListPanel::Quests].open; }
+    bool isNoteListOpen() const { return listState[MapListPanel::Notes].open; }
 
     // zoom and pan (T14): map documents only (map view and map items), reset when a document opens
     bool           isMap() const;
@@ -257,15 +260,19 @@ class DocumentMenu : public Tempest::Widget {
     int   hintAt(const Tempest::Point& pos) const; // index into GameSession::mapHintMarkers(), -1 if none
     bool  isHintView() const;
 
-    // quest list (L25-T1): rows are indices into GameSession::mapQuests()
-    static constexpr int QuestHeader = -1; // the title row
-    static constexpr int QuestPanel  = -2; // on the panel, but on nothing to click
-    static constexpr int QuestNone   = -3;
-    bool questLayout(Tempest::Rect& panel, int& row, int& rows) const; // rows: visible rows below the header
-    int  questFirstRow(int rows) const;
-    int  questAt(const Tempest::Point& pos) const;
-    void questPress(int quest, Tempest::Event::MouseButton button);
-    void drawQuests(Tempest::Painter& p);
+    // quest list and note topics (L25-T1, L32-T1): rows are indices into GameSession::mapQuests() and mapNotes()
+    struct ListGeometry {
+      Tempest::Rect        panel;
+      int                  row   = 1; // height of a line
+      int                  space = 0; // lines there is room for
+      MapListPanel::Counts count = {};
+      MapListPanel::Layout lines;
+      };
+    bool              listLayout(ListGeometry& g) const;
+    MapListPanel::Hit listAt(const Tempest::Point& pos) const;
+    void              listPress(const MapListPanel::Hit& hit, Tempest::Event::MouseButton button);
+    void              drawLists(Tempest::Painter& p);
+    void              drawList(Tempest::Painter& p, const ListGeometry& g, MapListPanel::Section section);
 
     // chests (T18): touched chests of the pin world that are still locked or hold items, state read live
     bool hasChests() const;
@@ -352,9 +359,7 @@ class DocumentMenu : public Tempest::Widget {
 
     std::optional<MapView> hintView; // the view the pending hint's focus set (L15-H3)
 
-    bool questsOpen  = true; // quest list unfolded (L25-T1)
-    int  questScroll = 0;    // first visible row
-    int  questWheel  = 0;    // wheel movement below one row
-    int  questHover  = QuestNone;
+    MapListPanel::States listState; // folded, scrolled: quests and note topics (L25-T1, L32-T1)
+    MapListPanel::Hit    listHover;
   };
 

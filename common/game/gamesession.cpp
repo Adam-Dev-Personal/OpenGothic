@@ -1,4 +1,5 @@
 #include "gamesession.h"
+#include "mapnotetopics.h"
 #include "mapquestnpcs.h"
 #include "mapunveil.h"
 #include "savegameheader.h"
@@ -665,17 +666,72 @@ bool GameSession::isQuestRunning(std::string_view name) const {
   return false;
   }
 
+auto GameSession::findNote(std::string_view name) const -> const QuestLog::Quest* {
+  const QuestLog& log = vm->questLog();
+  for(size_t i = 0; i < log.questCount(); ++i)
+    if(auto& q = log.quest(i); q.name == name)
+      return q.section == QuestLog::Note ? &q : nullptr;
+  return nullptr;
+  }
+
+// drops a tracked quest that no longer runs, and a note topic the log does not have
+void GameSession::checkTracked() {
+  const uint64_t rev = vm->questLog().revision();
+  if(rev == trackedLogRev)
+    return;
+  trackedLogRev    = rev;
+  const auto& name = tracked.name();
+  if(name.empty())
+    return;
+  const bool isNote = tracked.kind() == MapTrackedQuest::Kind::Note;
+  if(isNote ? findNote(name) == nullptr : !isQuestRunning(name))
+    tracked.set({});
+  }
+
 auto GameSession::trackedQuest() -> const std::string& {
-  if(const uint64_t rev = vm->questLog().revision(); rev != trackedLogRev) {
-    trackedLogRev = rev;
-    if(!tracked.name().empty() && !isQuestRunning(tracked.name()))
-      tracked.set({});
-    }
-  return tracked.name();
+  checkTracked();
+  return tracked.name(MapTrackedQuest::Kind::Quest);
+  }
+
+auto GameSession::trackedNote() -> const std::string& {
+  checkTracked();
+  return tracked.name(MapTrackedQuest::Kind::Note);
   }
 
 bool GameSession::trackQuest(std::string_view name) {
   return (name.empty() || isQuestRunning(name)) && tracked.set(name);
+  }
+
+bool GameSession::trackNote(std::string_view name) {
+  const auto& notes = mapNotes();
+  const bool  known = std::any_of(notes.begin(), notes.end(), [name](const MapNote& n) { return n.name == name; });
+  return (name.empty() || known) && tracked.set(name, MapTrackedQuest::Kind::Note);
+  }
+
+auto GameSession::mapNotes() -> const std::vector<MapNote>& {
+  const QuestLog& log = vm->questLog();
+  auto&           c   = noteCache;
+  if(wrld == nullptr) {
+    c = MapNoteCache();
+    return c.notes;
+    }
+  if(c.world == wrld.get() && c.worldName == wrld->name() && c.questRev == log.revision())
+    return c.notes;
+  c.world     = wrld.get();
+  c.worldName = wrld->name();
+  c.questRev  = log.revision();
+  c.notes.clear();
+
+  const auto world = MapPins::key(wrld->name());
+  for(size_t i = log.questCount(); i > 0; --i) {
+    auto& q = log.quest(i - 1);
+    if(q.section != QuestLog::Note)
+      continue;
+    const auto n = MapNoteTopics::count(HintRuntime::table(), q.entry, world);
+    if(n.entries > 0)
+      c.notes.push_back(MapNote{q.name, n.entries, n.entriesHere});
+    }
+  return c.notes;
   }
 
 auto GameSession::mapQuests() -> const std::vector<MapQuest>& {
@@ -728,7 +784,8 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
   const auto&       quest   = trackedQuest();
   const uint64_t    now     = Application::tickCount();
   if(c.valid && c.world == wrld.get() && c.hintRev == hints.revision() && c.npcCount == wrld->npcCount() &&
-     c.pending == pending && c.openedFor == opened && c.trackedRev == tracked.revision() && now - c.time < RefreshMs) {
+     c.pending == pending && c.openedFor == opened && c.trackedRev == tracked.revision() &&
+     c.questRev == vm->questLog().revision() && now - c.time < RefreshMs) {
     // NPC positions are live; the id is checked against the instance, so a reused slot is not followed
     for(auto& m : c.markers)
       if(m.kind == MapHintMarkers::Kind::Npc && m.resolved)
@@ -745,30 +802,37 @@ auto GameSession::mapHintMarkers() -> const std::vector<MapHintMarker>& {
   c.pending  = pending;
   c.openedFor  = opened;
   c.trackedRev = tracked.revision();
+  c.questRev   = vm->questLog().revision(); // a new entry of the tracked note topic
   c.time     = now;
   c.markers.clear();
 
   const auto  world = MapPins::key(wrld->name());
   const auto* table = HintRuntime::table();
+  auto        add   = [&c](const std::string& id, const std::string& key, bool isPending, bool fromTable) {
+    MapHintMarkers::Target t;
+    if(!MapHintMarkers::parse(key, t))
+      return;
+    MapHintMarker m;
+    m.id      = id;
+    m.target  = key;
+    m.kind    = t.kind;
+    m.pending = isPending;
+    m.table   = fromTable;
+    c.markers.push_back(std::move(m));
+    };
   for(auto& rec : hints.hints()) {
     const bool  isPending = rec.id == pending;
     const auto* hint      = table != nullptr ? table->find(rec.id) : nullptr;
     // before the markers of one spot are merged below: a hidden hint must not take the place of a shown one
     if(!MapHintMarkers::isShown(hint, quest, isPending && opened))
       continue;
-    for(auto& key : MapHintMarkers::targetsFor(hint, rec.world, world, rec.target, isPending)) {
-      MapHintMarkers::Target t;
-      if(!MapHintMarkers::parse(key, t))
-        continue;
-      MapHintMarker m;
-      m.id      = rec.id;
-      m.target  = key;
-      m.kind    = t.kind;
-      m.pending = isPending;
-      m.table   = hint != nullptr;
-      c.markers.push_back(std::move(m));
-      }
+    for(auto& key : MapHintMarkers::targetsFor(hint, rec.world, world, rec.target, isPending))
+      add(rec.id, key, isPending, hint != nullptr);
     }
+  if(const auto* note = trackedNote().empty() ? nullptr : findNote(trackedNote()))
+    for(auto* entry : MapNoteTopics::linked(table, note->entry))
+      for(auto& key : MapNoteTopics::targets(*entry, world))
+        add(entry->id, key, false, true);
   // the pending hint first: it keeps its flag and its marker when several hints point at one spot
   std::stable_sort(c.markers.begin(), c.markers.end(),
                    [](const MapHintMarker& a, const MapHintMarker& b) { return a.pending && !b.pending; });

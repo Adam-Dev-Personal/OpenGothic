@@ -11,6 +11,8 @@ engine plays such a line it can show "Hint unlocked" and the map with the target
   review-sheet  hints-review.json -> hints-review.html, a self-contained page for the owner's review
   build-table   hints-review.json + hints-decisions.json -> hints.tsv (ids only, no text)
   link-quests   GOTHIC.DAT + hints.tsv -> the same hints.tsv with '#quest' lines: which quests a hint belongs to
+  link-notes    GOTHIC.DAT + world dumps + hints.tsv -> the same hints.tsv with '#note' lines: the people that the
+                entries of the journal's note topics (traders, teachers ...) are about
 
 Everything except the final hints.tsv contains game text and stays local: generated files go to
 ~/Dev/OpenGothic-dev/generated/, never into the repo, a PR or a screenshot (D111 #10). hints.tsv holds
@@ -38,6 +40,8 @@ Typical run (docs/tech/hints.md#generating-the-table):
   python3 -I tools/dev/gen-hints.py build-table --review $G/hints-review.json \\
       --decisions ~/Downloads/hints-decisions.json --out $G/hints.tsv
   python3 -I tools/dev/gen-hints.py link-quests --gamedata ~/Dev/OpenGothic-dev/gamedata --table $G/hints.tsv
+  python3 -I tools/dev/gen-hints.py link-notes --gamedata ~/Dev/OpenGothic-dev/gamedata --dumps $G/dumps \\
+      --overrides $G/note-overrides.json --table $G/hints.tsv
 
 Python standard library only.
 """
@@ -1676,6 +1680,7 @@ def cmd_build_table(a):
     print('gen-hints: wrote %s: %d rows for %d hints (%d skipped); ids only, no text' % (
         path, len(rows), len({r[0] for r in rows}), len(problems)))
     print('gen-hints: the table has no quest links yet, so the map shows none of its hints: run link-quests next')
+    print('gen-hints: and no journal topics: run link-notes after it')
 
 
 # ============================================================================================ quest links
@@ -1730,10 +1735,11 @@ def quest_topics(script):
 
 def link_table(text, topics):
     """The table text with its '#quest' lines replaced; every other line stays as it is."""
-    lines = [ln for ln in text.rstrip('\n').split('\n') if ln.split('\t')[0] != QUEST_TAG]
+    lines = [ln for ln in text.rstrip('\n').split('\n') if ln.split('\t')[0] not in (QUEST_TAG, NOTE_TAG)]
+    notes = [ln for ln in text.split('\n') if ln.split('\t')[0] == NOTE_TAG]   # always after the quest links
     ids = sorted({ln.split('\t')[0] for ln in lines[2:] if ln and not ln.startswith('#')})
     links = ['\t'.join([QUEST_TAG, i] + sorted('%08X' % fnv1a32(t) for t in topics[i])) for i in ids if i in topics]
-    return '\n'.join(lines + links) + '\n', len(links), len(ids)
+    return '\n'.join(lines + links + notes) + '\n', len(links), len(ids)
 
 
 def cmd_link_quests(a):
@@ -1749,6 +1755,211 @@ def cmd_link_quests(a):
     write_atomic(out, text, encoding='ascii')
     print('gen-hints: wrote %s: %d of %d hints belong to a quest, %d do not (never on the map)' % (
         out, linked, total, total - linked))
+
+
+# ============================================================================================ journal topics
+
+NOTE_TAG = '#note'              # a comment line for readers that do not know it (older builds)
+OFFER_TOPIC = re.compile(r'TRADER|TEACHER')   # symbols of topics that list people by what they offer
+
+
+def note_entries(script, ex):
+    """The log entries of the note topics (LOG_CREATETOPIC with LOG_NOTE), in script order: a list of
+    dict(id, text, topics, symbols, speakers, shared). speakers: the NPCs whose dialogs write the entry, directly, in a
+    choice or in a function that only this one NPC calls. shared: the functions that write it otherwise (helpers of
+    several NPCs, item use), which say nothing about who the entry is about."""
+    notes, callers, symbols = set(), collections.defaultdict(set), collections.defaultdict(set)
+    for s in script.syms:
+        if s.type == T_STRING and s.value and s.name.upper().startswith('TOPIC_'):
+            symbols[s.value[0]].add(s.name.upper())
+        if s.type != T_FUNC or s.idx not in script.ranges:
+            continue
+        for ev in script.walk(s):
+            if ev[0] != 'call':
+                continue
+            callers[ev[1]].add(s.name.upper())
+            if ev[1] == 'LOG_CREATETOPIC' and len(ev[2]) >= 2 and ev[2][-2][0] == 's' and ev[2][-1][1] == 'LOG_NOTE':
+                notes.add(ev[2][-2][1])
+    offered = collections.defaultdict(set)
+    for c in ex['choices']:
+        offered[c['target']].add(c['info'])
+
+    def speakers(fn, seen):
+        """NPC instances whose dialogs run the function; None among them: something that is no dialog."""
+        if fn in seen:
+            return set()
+        info = ex['info_by_fn'].get(fn)
+        infos = {info} if info else offered.get(fn)
+        if infos:
+            return {ex['infos'][i]['npc'] if i in ex['infos'] else None for i in infos}
+        up = callers.get(fn)
+        return set().union(*(speakers(c, seen | {fn}) for c in up)) if up else {None}
+
+    out = collections.OrderedDict()
+    for log in ex['logs']:
+        if log['topic'] not in notes:
+            continue
+        e = out.setdefault(log['text'], dict(id=log_hint_id(log['text']), text=log['text'], topics=set(), symbols=set(),
+                                             speakers=set(), shared=set()))
+        e['topics'].add(log['topic'])
+        e['symbols'] |= symbols[log['topic']]
+        who = speakers(log['fn'], frozenset())
+        if len(who) == 1 and None not in who:
+            e['speakers'] |= who
+        else:
+            e['shared'].add(log['fn'])
+    return list(out.values())
+
+
+def named_people(text, by_name):
+    """NPC names (lower case) in an entry: whole words with a capital, the longest name first."""
+    found = []
+    for name in sorted(by_name, key=lambda n: (-len(n), n)):
+        rx = re.compile(r'(?<!\w)%s(?!\w)' % re.escape(name), re.I)
+        if any(m.group(0)[0].isupper() for m in rx.finditer(text)):
+            found.append(name)
+            text = rx.sub(' ', text)
+    return found
+
+
+def note_targets(entries, npcs):
+    """Who each entry is about: {hint id: ([NPC instances], reason)}. An entry names its person as a rule, which need not
+    be the speaker. Without a clear answer there is no instance: a wrong marker is worse than none."""
+    by_name = collections.defaultdict(list)
+    for inst, v in npcs.items():
+        name = v['name'].strip().lower()
+        if name and name not in GENERIC_NAMES:
+            by_name[name].append(inst)
+    writers = set().union(*(e['speakers'] for e in entries)) if entries else set()
+    out = {}
+    for e in entries:
+        who = sorted(s for s in e['speakers'] if s in npcs)
+        if not who:
+            out[e['id']] = ([], 'written by no dialog of one person')
+            continue
+        named = named_people(e['text'], by_name)
+        own = [s for s in who if npcs[s]['name'].strip().lower() in named]
+        if len(named) == 1:
+            # the same person can have an instance per world or chapter: the ones that write it, else any that writes notes
+            same = by_name[named[0]]
+            out[e['id']] = (own or sorted(s for s in same if s in writers) or sorted(same),
+                            'names the speaker' if own else 'names somebody else')
+        elif len(named) > 1:
+            out[e['id']] = (own, 'names several people, among them the speaker') if len(own) == 1 else \
+                ([], 'names several people')
+        elif len(who) == 1 and any(OFFER_TOPIC.search(s) for s in e['symbols']):
+            out[e['id']] = (who, 'names nobody, the offer of the speaker')
+        else:
+            out[e['id']] = ([], 'names nobody')
+    return out
+
+
+def read_note_overrides(path, sha):
+    """note-overrides.json (local, hand-written corrections keyed by hint id) as {ID: [{key, world}]}; no targets = the
+    entry shows nothing. Exits with a message on any mistake: unlike the automatic links nobody else checks them."""
+    def stop(msg):
+        sys.exit('gen-hints: note overrides %s: %s' % (path, msg))
+
+    try:
+        with open(os.path.expanduser(path), encoding='utf-8') as f:
+            doc = json.load(f, object_pairs_hook=unique_keys)
+    except (OSError, ValueError, RecursionError) as e:
+        stop('cannot be read: %s' % e)
+    if not isinstance(doc, dict) or doc.get('kind') != 'note-overrides' or doc.get('schema') != SCHEMA:
+        stop('not a note-overrides file of schema %d' % SCHEMA)
+    if doc.get('gothic_dat_sha256') != sha:
+        stop('for another GOTHIC.DAT')
+    entries = doc.get('overrides')
+    if not isinstance(entries, dict):
+        stop('no "overrides" object')
+    out = {}
+    for hid, o in entries.items():
+        if not isinstance(o, dict) or set(o) - {'targets', 'note'} or not isinstance(o.get('targets'), list):
+            stop('override %s needs a "targets" list and at most a "note"' % hid)
+        out[hid] = o['targets']
+    return out
+
+
+def note_lines(targets):
+    """'#note' lines, sorted: hint id, world, target keys of that world."""
+    out = []
+    for hid, pairs in sorted(targets.items()):
+        per_world = collections.defaultdict(list)
+        for key, world in pairs:
+            if not ID_RE.fullmatch(hid) or not KEY_RE.fullmatch(key) or world not in TABLE_WORLDS:
+                raise ValueError('invalid note link: %r' % ((hid, key, world),))
+            if key not in per_world[world]:
+                per_world[world].append(key)
+        out += ['\t'.join([NOTE_TAG, hid, w] + per_world[w]) for w in sorted(per_world)]
+    return out
+
+
+def note_survey(entries, reasons, targets):
+    """Every entry with its targets as Markdown, by topic. Contains game text: local only."""
+    topics = collections.defaultdict(list)
+    for e in entries:
+        for t in e['topics']:
+            topics[(' '.join(sorted(e['symbols'])), t)].append(e)
+    out = ['# Note topics of the journal', '', 'LOCAL ONLY: contains game text. Never commit or publish this file.', '',
+           '| Topic | Entries | With targets |', '|---|---|---|']
+    order = sorted(topics)
+    for k in order:
+        out.append('| %s (%s) | %d | %d |' % (k[0], k[1], len(topics[k]), sum(1 for e in topics[k] if targets.get(e['id']))))
+    for k in order:
+        out += ['', '## %s (%s)' % k, '']
+        for e in topics[k]:
+            out.append('- %s: "%s"' % (e['id'], e['text']))
+            out.append('  - targets: %s' % (', '.join('%s in %s' % p for p in targets.get(e['id'], [])) or 'none'))
+            out.append('  - reason: %s; dialogs of: %s; other writers: %s' % (
+                reasons[e['id']], ', '.join(sorted(map(str, e['speakers']))) or 'nobody', ', '.join(sorted(e['shared'])) or 'none'))
+    return '\n'.join(out) + '\n'
+
+
+def cmd_link_notes(a):
+    path = os.path.expanduser(a.table)
+    out = os.path.expanduser(a.out or a.table)
+    survey = os.path.expanduser(a.survey) if a.survey else None
+    zones_path = a.zones or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common', 'game', 'mapzonedata.cpp')
+    refuse_overwrite([out, survey], [a.gothic_dat, a.overrides, zones_path])
+    refuse_overwrite([survey], [out, path])
+    dat = read_dat(a)
+    sha = read_table(path)[1]
+    if hashlib.sha256(dat).hexdigest() != sha:
+        sys.exit('gen-hints: %s was made for GOTHIC.DAT %s, not for this one' % (path, sha))
+    with open(zones_path, encoding='utf-8') as f:
+        zones = parse_zones(f.read())
+    points, item_vobs = read_dumps(os.path.expanduser(a.dumps))
+    if not points:
+        sys.exit('gen-hints: no world dumps in %s; the worlds of the people are unknown without them' % a.dumps)
+    script = Script(dat)
+    ex = extract_script(script, {})
+    lookup = build_lookup(ex, zones, points, item_vobs)
+    entries = note_entries(script, ex)
+
+    reasons, targets = {}, {}
+    for hid, (who, reason) in note_targets(entries, lookup['npcs']).items():
+        homes = [lookup['npcs'][n]['home'] for n in who]
+        targets[hid] = [('npc:' + n, h['world'] if h else ANY_WORLD) for n, h in zip(who, homes)]
+        reasons[hid] = reason
+    if a.overrides:
+        kw = key_worlds(target_index(lookup))
+        for hid, wanted in read_note_overrides(a.overrides, sha).items():
+            if hid not in targets:
+                sys.exit('gen-hints: note overrides %s: %s is no entry of a note topic' % (a.overrides, hid))
+            valid, dropped = override_targets(dict(targets=wanted), kw)
+            if dropped:
+                sys.exit('gen-hints: note overrides %s: %s has unknown targets: %s' % (a.overrides, hid, ', '.join(dropped)))
+            targets[hid] = [(t['key'], t['world']) for t in valid]
+            reasons[hid] = 'override (automatic: %s)' % reasons[hid]
+
+    with open(path, encoding='ascii', newline='') as f:
+        lines = [ln for ln in f.read().rstrip('\n').split('\n') if ln.split('\t')[0] != NOTE_TAG]
+    write_atomic(out, '\n'.join(lines + note_lines(targets)) + '\n', encoding='ascii')
+    print('gen-hints: wrote %s: %d of %d entries of note topics have targets, %d do not (never on the map)' % (
+        out, sum(1 for t in targets.values() if t), len(targets), sum(1 for t in targets.values() if not t)))
+    if survey:
+        write_atomic(survey, note_survey(entries, reasons, targets))
+        print('gen-hints: wrote %s (local only, contains game text)' % survey)
 
 
 def read_dat(a):
@@ -1811,6 +2022,16 @@ def main(argv=None):
     p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')
     p.add_argument('--out', help='default: --table, which is replaced')
     p.set_defaults(func=cmd_link_quests)
+    p = sub.add_parser('link-notes', help='add the people of the journal topics to a hints.tsv (ids only)')
+    p.add_argument('--table', required=True)
+    p.add_argument('--gamedata', required=True)
+    p.add_argument('--dumps', required=True, help='dir with <WORLD>.tsv from dump-world')
+    p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')
+    p.add_argument('--zones', help='mapzonedata.cpp (default: this repo)')
+    p.add_argument('--overrides', help='note-overrides.json (local): corrections that win over the automatic links')
+    p.add_argument('--survey', help='also write every entry with its targets to this file (local, contains text)')
+    p.add_argument('--out', help='default: --table, which is replaced')
+    p.set_defaults(func=cmd_link_notes)
     p = sub.add_parser('dat-sha', help='print the SHA-256 of the GOTHIC.DAT in --gamedata')
     p.add_argument('--gamedata', required=True)
     p.add_argument('--gothic-dat', help='GOTHIC.DAT path instead of the lookup in --gamedata')

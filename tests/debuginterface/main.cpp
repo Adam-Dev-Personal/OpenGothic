@@ -446,6 +446,11 @@ static void testActions() {
   CHECK(ac("track_quest", R"({"quest":""})") && act.text.empty());
   CHECK(!ac("track_quest", "{}") && !ac("track_quest", R"({"quest":1})") &&
         !ac("track_quest", R"({"quest":"A","x":1})"));
+  // or a note topic (L32-T1), never both
+  CHECK(ac("track_quest", R"({"quest":"A"})") && !act.note);
+  CHECK(ac("track_quest", R"({"note":"Glimmer Traders"})") && act.note && act.text == "Glimmer Traders");
+  CHECK(ac("track_quest", R"({"note":""})") && act.note && act.text.empty());
+  CHECK(!ac("track_quest", R"({"note":1})") && !ac("track_quest", R"({"quest":"A","note":"B"})"));
 
   CHECK(DebugProtocol::saveFile(0) == "save_slot_0.sav");
   CHECK(DebugProtocol::saveFile(7) == "save_slot_7.sav");
@@ -612,6 +617,10 @@ static void testManifest() {
         mapQuests["properties"].HasMember("shown") && mapQuests["properties"].HasMember("open"));
   for(const char* k : {"name", "hints", "hintsHere"})
     CHECK(mapQuests["properties"]["quests"]["items"]["properties"].HasMember(k));
+  auto& mapNotes = m["dataSchema"]["properties"]["mapNotes"];
+  CHECK(mapNotes.IsObject() && mapNotes["properties"].HasMember("tracked") && mapNotes["properties"].HasMember("open"));
+  for(const char* k : {"name", "entries", "entriesHere"})
+    CHECK(mapNotes["properties"]["notes"]["items"]["properties"].HasMember(k));
   auto& mapNpcs = m["dataSchema"]["properties"]["mapNpcs"];
   CHECK(mapNpcs.IsObject() && mapNpcs["properties"].HasMember("count") && mapNpcs["properties"].HasMember("shown") &&
         mapNpcs["properties"].HasMember("tags"));
@@ -640,8 +649,8 @@ static void testManifest() {
   auto& hints = m["dataSchema"]["properties"]["hints"];
   CHECK(hints.IsObject() && hints["properties"].HasMember("loaded") && hints["properties"].HasMember("reason") &&
         hints["properties"].HasMember("unlocked") && hints["properties"].HasMember("pending") &&
-        hints["properties"].HasMember("linked") && hints["properties"].HasMember("autoJump") &&
-        hints["properties"].HasMember("phase"));
+        hints["properties"].HasMember("linked") && hints["properties"].HasMember("notes") &&
+        hints["properties"].HasMember("autoJump") && hints["properties"].HasMember("phase"));
   CHECK(m["dataSchema"]["properties"]["settings"]["properties"].HasMember("mapHintAutoJump"));
   for(auto& [id, states] : states2)
     if(id == "trigger_hint")

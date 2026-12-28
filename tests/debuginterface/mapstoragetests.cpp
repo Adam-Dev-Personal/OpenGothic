@@ -908,6 +908,24 @@ static void testStores() {
   MapBytes qein(qe.bytes());
   CHECK(q2.set("other") && q2.load(qein, err) && q2.name().empty());
 
+  // or a note topic (L32-T1): one of both, and never taken for a quest of the same name
+  using Kind = MapTrackedQuest::Kind;
+  MapTrackedQuest n;
+  CHECK(n.set("Glimmer Traders") && n.kind() == Kind::Quest && n.name(Kind::Note).empty());
+  MapBytes nq;
+  n.save(nq);
+  CHECK(n.set("Glimmer Traders", Kind::Note) && n.revision() == 2);
+  CHECK(n.name(Kind::Note) == "Glimmer Traders" && n.name(Kind::Quest).empty());
+  MapBytes nb;
+  n.save(nb);
+  CHECK(nb.bytes() == nq.bytes() + '\x01'); // a quest is stored as before
+  MapBytes nin(nb.bytes()), nqin(nq.bytes());
+  CHECK(q2.load(nin, err) && q2.kind() == Kind::Note && q2.name() == "Glimmer Traders");
+  CHECK(q2.load(nqin, err) && q2.kind() == Kind::Quest && q2.name() == "Glimmer Traders");
+  MapBytes nbad(nq.bytes() + '\x02');
+  CHECK(!q2.load(nbad, err) && q2.name().empty() && q2.kind() == Kind::Quest);
+  CHECK(n.set("", Kind::Note) && n.kind() == Kind::Quest && n.name().empty());
+
   // hints: ids upper case, normalised targets, monotonic
   CHECK(MapHints::normalizeTarget("zone:city_harbour") == "zone:city_harbour");
   CHECK(MapHints::normalizeTarget("zone:City Harbour").empty());

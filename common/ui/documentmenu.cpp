@@ -70,9 +70,11 @@ void DocumentMenu::show(const DocumentMenu::Show &doc) {
   chestValid     = false; // the chests may have changed since the map was last open
   hoverNpc.clear();
   hintView.reset();
-  questScroll = 0;
-  questWheel  = 0;
-  questHover  = QuestNone;
+  for(auto& s : listState) {
+    s.scroll = 0;
+    s.wheel  = 0;
+    }
+  listHover = MapListPanel::Hit();
   focusPendingHint();
   update();
   }
@@ -208,7 +210,7 @@ void DocumentMenu::mouseUpEvent(MouseEvent& e) {
   const bool wasDrag = dragging;
   leftDown           = false;
   dragging           = false;
-  if(!wasDrag && questAt(e.pos()) == QuestNone)
+  if(!wasDrag && !listAt(e.pos()).onPanel())
     leftClick(e.pos());
   update();
   }
@@ -254,17 +256,10 @@ void DocumentMenu::mouseWheelEvent(MouseEvent& e) {
     return;
     }
   mousePos = e.pos();
-  if(questAt(e.pos()) != QuestNone) {
-    if(!questsOpen)
-      return;
-    static constexpr int DeltaPerRow = 40; // three rows per notch of 120
-    Rect                 panel;
-    int                  row = 0, rows = 0;
-    questLayout(panel, row, rows);
-    questWheel += e.delta;
-    questScroll = questFirstRow(rows) - questWheel / DeltaPerRow;
-    questScroll = questFirstRow(rows);
-    questWheel %= DeltaPerRow;
+  if(const auto hit = listAt(e.pos()); hit.onPanel()) {
+    ListGeometry g;
+    listLayout(g);
+    MapListPanel::scroll(g.space, g.count, listState, hit.section, e.delta);
     pinHover(e.pos());
     return;
     }
@@ -599,7 +594,7 @@ void DocumentMenu::paintEvent(PaintEvent &e) {
     }
   if(clip)
     p.popState();
-  drawQuests(p);
+  drawLists(p);
   drawPicker(p);
   drawTooltip(p);
   drawPopups(p);
@@ -1053,12 +1048,12 @@ bool DocumentMenu::pinPress(const Point& pos, Event::MouseButton button) {
 void DocumentMenu::pinHover(const Point& pos) {
   syncPins();
   mousePos          = pos;
-  const int  quest  = popupOpen() ? QuestNone : questAt(pos);
-  const bool leaves = quest == QuestNone && questHover != QuestNone;
-  questHover        = quest;
+  const auto list   = popupOpen() ? MapListPanel::Hit() : listAt(pos);
+  const bool leaves = !list.onPanel() && listHover.onPanel();
+  listHover         = list;
   if(leaves)
     update();
-  if(popupOpen() || questHover != QuestNone) {
+  if(popupOpen() || listHover.onPanel()) {
     // a popup or the quest list is on top: only its own entries are hovered
     menuHover      = menuOpen ? menuItemAt(pos) : -1;
     confirmHover   = confirmOpen ? confirmCellAt(pos) : -1;
@@ -1292,12 +1287,22 @@ void DocumentMenu::drawTooltip(Painter& p) {
   std::string text;
   if(popupOpen())
     return;
-  if(questHover >= 0) {
+  if(listHover.row >= 0) {
     // the list cuts long names
-    auto& quests = Gothic::inst().gameSession()->mapQuests();
-    if(!hasQuestList() || size_t(questHover) >= quests.size())
+    if(!hasQuestList())
       return;
-    text = quests[size_t(questHover)].name;
+    auto&        game = *Gothic::inst().gameSession();
+    const size_t row  = size_t(listHover.row);
+    if(listHover.section == MapListPanel::Notes) {
+      if(row >= game.mapNotes().size())
+        return;
+      text = game.mapNotes()[row].name;
+      }
+    else {
+      if(row >= game.mapQuests().size())
+        return;
+      text = game.mapQuests()[row].name;
+      }
     }
   else if(hoverWaypoint) {
     text = "Waypoint";
@@ -1402,8 +1407,8 @@ bool DocumentMenu::popupPress(const Point& pos, Event::MouseButton button) {
     update();
     return true;
     }
-  if(const int quest = questAt(pos); quest != QuestNone) {
-    questPress(quest, button);
+  if(const auto hit = listAt(pos); hit.onPanel()) {
+    listPress(hit, button);
     return true;
     }
   if(button == Event::ButtonRight) {
@@ -1674,7 +1679,7 @@ void DocumentMenu::drawPopups(Painter& p) {
     }
   }
 
-// --- quest list (L25-T1, docs/tech/map.md "Quest list") ---
+// --- quest list and note topics (L25-T1, L32-T1, docs/tech/map.md "Quest list") ---
 
 static std::string cutText(const GthFont& fnt, std::string_view text, int w) {
   if(fnt.textSize(text).w <= w)
@@ -1691,119 +1696,148 @@ bool DocumentMenu::hasQuestList() const {
   return isMap() && !pinWorld.empty() && Gothic::inst().gameSession() != nullptr;
   }
 
-bool DocumentMenu::questLayout(Rect& panel, int& row, int& rows) const {
+bool DocumentMenu::listLayout(ListGeometry& g) const {
   const auto pgs = pageLayout();
   if(!hasQuestList() || pgs.empty())
     return false;
+  auto&       game  = *Gothic::inst().gameSession();
   const auto  viewR = viewRect(pgs);
   const float scale = Gothic::interfaceScale(this);
   const int   pad   = int(4.f * scale);
-  row               = std::max(1, Resources::font(scale).pixelSize() + 2 * pad);
+  g.row             = std::max(1, Resources::font(scale).pixelSize() + 2 * pad);
 
   // beside the map if there is room, else over its left edge
   const int left  = margins().left + pad;
   const int width = std::clamp(int(viewR.x) - pad - left, int(170.f * scale), int(260.f * scale));
-  panel.x         = std::max(left, int(viewR.x) - pad - width);
-  panel.y         = std::max(margins().top, int(viewR.y)) + pad;
-  panel.w         = std::max(1, std::min(width, w() - margins().right - panel.x));
-  const int count = std::max(1, int(Gothic::inst().gameSession()->mapQuests().size())); // 1: the "none" line
-  const int space = std::min(h() - margins().bottom, int(viewR.y + viewR.h)) - pad - panel.y;
-  rows            = questsOpen ? std::clamp(space / row - 1, 1, count) : 0;
-  panel.h         = row * (rows + 1);
+  g.panel.x       = std::max(left, int(viewR.x) - pad - width);
+  g.panel.y       = std::max(margins().top, int(viewR.y)) + pad;
+  g.panel.w       = std::max(1, std::min(width, w() - margins().right - g.panel.x));
+  g.space         = (std::min(h() - margins().bottom, int(viewR.y + viewR.h)) - pad - g.panel.y) / g.row;
+  g.count         = {int(game.mapQuests().size()), int(game.mapNotes().size())};
+  g.lines         = MapListPanel::layout(g.space, g.count, listState);
+  g.panel.h       = g.row * g.lines.lines;
   return true;
   }
 
-int DocumentMenu::questFirstRow(int rows) const {
-  const int count = int(Gothic::inst().gameSession()->mapQuests().size());
-  return std::clamp(questScroll, 0, std::max(0, count - rows));
-  }
-
-int DocumentMenu::questAt(const Point& pos) const {
+MapListPanel::Hit DocumentMenu::listAt(const Point& pos) const {
   auto inside = [&pos](const Rect& r) { return pos.x >= r.x && pos.x < r.x + r.w && pos.y >= r.y && pos.y < r.y + r.h; };
-  Rect panel, picker;
-  int  row = 0, rows = 0, cell = 0;
+  Rect         picker;
+  int          cell = 0;
+  ListGeometry g;
   // the picker is drawn on top, also its label row
-  if((pickerLayout(picker, cell) && inside(picker)) || !questLayout(panel, row, rows) || !inside(panel))
-    return QuestNone;
-  const int line = (pos.y - panel.y) / row;
-  if(line == 0)
-    return QuestHeader;
-  const int quest = questFirstRow(rows) + line - 1;
-  return size_t(quest) < Gothic::inst().gameSession()->mapQuests().size() ? quest : QuestPanel;
+  if((pickerLayout(picker, cell) && inside(picker)) || !listLayout(g) || !inside(g.panel))
+    return MapListPanel::Hit();
+  return MapListPanel::hit(g.lines, g.count, (pos.y - g.panel.y) / g.row);
   }
 
-void DocumentMenu::questPress(int quest, Event::MouseButton button) {
+void DocumentMenu::listPress(const MapListPanel::Hit& hit, Event::MouseButton button) {
   if(pickerOpen) {
     // as any click outside the picker
     if(editingLabel)
       commitLabelEdit();
     resetPinUi();
     }
-  if(button == Event::ButtonLeft && quest == QuestHeader) {
-    questsOpen = !questsOpen;
+  if(button == Event::ButtonLeft && hit.row == MapListPanel::Hit::Header) {
+    auto& s = listState[size_t(hit.section)];
+    s.open  = !s.open;
     }
-  else if(button == Event::ButtonLeft && quest >= 0) {
-    auto&       game = *Gothic::inst().gameSession();
-    const auto& name = game.mapQuests()[size_t(quest)].name;
-    game.trackQuest(name == game.trackedQuest() ? std::string_view() : std::string_view(name));
+  else if(button == Event::ButtonLeft && hit.row >= 0) {
+    auto& game = *Gothic::inst().gameSession();
+    if(hit.section == MapListPanel::Notes) {
+      const std::string name = game.mapNotes()[size_t(hit.row)].name;
+      game.trackNote(name == game.trackedNote() ? std::string_view() : std::string_view(name));
+      }
+    else {
+      const std::string name = game.mapQuests()[size_t(hit.row)].name;
+      game.trackQuest(name == game.trackedQuest() ? std::string_view() : std::string_view(name));
+      }
     }
   pinHover(mousePos);
   update();
   }
 
-void DocumentMenu::drawQuests(Painter& p) {
-  Rect panel;
-  int  row = 0, rows = 0;
-  if(!questLayout(panel, row, rows))
+void DocumentMenu::drawLists(Painter& p) {
+  ListGeometry g;
+  if(!listLayout(g))
     return;
-  auto&       game    = *Gothic::inst().gameSession();
-  const auto& quests  = game.mapQuests();
-  const auto& tracked = game.trackedQuest();
-  const float scale   = Gothic::interfaceScale(this);
-  const auto& fnt     = Resources::font(scale);
-  const auto& dim     = Resources::font(Resources::FontType::Disabled, scale);
-  const int   pad     = int(4.f * scale);
-  const float x0 = float(panel.x), x1 = float(panel.x + panel.w);
-  const Color gold(0.85f, 0.7f, 0.35f, 0.9f), hover(1.f, 1.f, 1.f, 0.22f);
+  const float x0 = float(g.panel.x), x1 = float(g.panel.x + g.panel.w);
+  const float y0 = float(g.panel.y), y1 = float(g.panel.y + g.panel.h);
+  const Color gold(0.85f, 0.7f, 0.35f, 0.9f);
 
-  fillBox(p, x0 - 1.f, float(panel.y - 1), x1 + 1.f, float(panel.y + panel.h + 1), gold);
-  fillBox(p, x0, float(panel.y), x1, float(panel.y + panel.h), Color(0.08f, 0.06f, 0.04f, 0.92f));
+  fillBox(p, x0 - 1.f, y0 - 1.f, x1 + 1.f, y1 + 1.f, gold);
+  fillBox(p, x0, y0, x1, y1, Color(0.08f, 0.06f, 0.04f, 0.92f));
+  const float split = y0 + float(g.lines.head[MapListPanel::Notes] * g.row);
+  fillBox(p, x0, split, x1, split + 1.f, gold);
+  drawList(p, g, MapListPanel::Quests);
+  drawList(p, g, MapListPanel::Notes);
+  }
 
-  // header; folded it names the tracked quest
-  int y = panel.y;
-  if(questHover == QuestHeader)
-    fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + row - 1), hover);
-  std::string title = questsOpen ? "- Quests" : "+ Quests";
-  if(!questsOpen && !tracked.empty())
+void DocumentMenu::drawList(Painter& p, const ListGeometry& g, MapListPanel::Section section) {
+  auto&        game    = *Gothic::inst().gameSession();
+  const bool   isNote  = section == MapListPanel::Notes;
+  const size_t id      = size_t(section);
+  const bool   open    = listState[id].open;
+  const auto&  tracked = isNote ? game.trackedNote() : game.trackedQuest();
+  const float  scale   = Gothic::interfaceScale(this);
+  const auto&  fnt     = Resources::font(scale);
+  const auto&  dim     = Resources::font(Resources::FontType::Disabled, scale);
+  const auto&  panel   = g.panel;
+  const int    pad     = int(4.f * scale);
+  const float  x0 = float(panel.x), x1 = float(panel.x + panel.w);
+  const Color  gold(0.85f, 0.7f, 0.35f, 0.9f), hover(1.f, 1.f, 1.f, 0.22f);
+  auto isHover = [this, section](int row) { return listHover.section == section && listHover.row == row; };
+
+  // header; folded it names the tracked entry
+  int y = panel.y + g.lines.head[id] * g.row;
+  if(isHover(MapListPanel::Hit::Header))
+    fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + g.row - 1), hover);
+  std::string title = open ? "- " : "+ ";
+  title += isNote ? "General information" : "Quests";
+  if(!open && !tracked.empty())
     title += ": " + tracked;
   fnt.drawText(p, panel.x + 2 * pad, y + pad + fnt.pixelSize(), cutText(fnt, title, panel.w - 4 * pad));
-  if(!questsOpen)
+  if(!open)
     return;
-  if(quests.empty()) {
-    dim.drawText(p, panel.x + 2 * pad, y + row + pad + dim.pixelSize(), "No running quests");
+  const int count = g.count[id], first = g.lines.first[id], rows = g.lines.rows[id];
+  if(count == 0) {
+    dim.drawText(p, panel.x + 2 * pad, y + g.row + pad + dim.pixelSize(),
+                 cutText(dim, isNote ? "No people or places yet" : "No running quests", panel.w - 4 * pad));
     return;
     }
 
-  const int first = questFirstRow(rows);
-  for(int i = first; i < first + rows && size_t(i) < quests.size(); ++i) {
-    auto& q = quests[size_t(i)];
-    y += row;
-    if(q.name == tracked)
-      fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + row - 1), Color(0.85f, 0.7f, 0.35f, 0.55f));
-    if(i == questHover)
-      fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + row - 1), hover);
-    // right: how many of its hints this world shows
-    const auto&       f     = q.hints > 0 ? fnt : dim;
-    const std::string badge = q.hintsHere > 0 ? std::to_string(q.hintsHere) : q.hints > 0 ? "elsewhere" : "no hints";
+  const float top = float(y + g.row);
+  for(int i = first; i < first + rows && i < count; ++i) {
+    // right: how many of its hints or entries this world shows
+    std::string name;
+    size_t      all = 0, here = 0;
+    if(isNote) {
+      auto& n = game.mapNotes()[size_t(i)];
+      name    = n.name;
+      all     = n.entries;
+      here    = n.entriesHere;
+      }
+    else {
+      auto& q = game.mapQuests()[size_t(i)];
+      name    = q.name;
+      all     = q.hints;
+      here    = q.hintsHere;
+      }
+    y += g.row;
+    if(name == tracked)
+      fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + g.row - 1), Color(0.85f, 0.7f, 0.35f, 0.55f));
+    if(isHover(i))
+      fillBox(p, x0 + 1.f, float(y + 1), x1 - 1.f, float(y + g.row - 1), hover);
+    const auto&       f     = all > 0 ? fnt : dim;
+    const std::string badge = here > 0 ? std::to_string(here) : all > 0 ? "elsewhere" : "no hints";
     const int         bw    = f.textSize(badge).w;
     f.drawText(p, panel.x + panel.w - 2 * pad - bw, y + pad + f.pixelSize(), badge);
-    f.drawText(p, panel.x + 2 * pad, y + pad + f.pixelSize(), cutText(f, q.name, panel.w - 6 * pad - bw));
+    f.drawText(p, panel.x + 2 * pad, y + pad + f.pixelSize(), cutText(f, name, panel.w - 6 * pad - bw));
     }
-  if(size_t(rows) < quests.size()) {
+  if(rows < count) {
     // scroll bar
-    const float h = float(rows * row), n = float(quests.size());
-    const float top = float(panel.y + row) + h * float(first) / n;
-    fillBox(p, x1 - float(pad) * 0.75f, top, x1 - 1.f, top + h * float(rows) / n, gold);
+    const float h = float(rows * g.row), n = float(count);
+    const float bar = top + h * float(first) / n;
+    fillBox(p, x1 - float(pad) * 0.75f, bar, x1 - 1.f, bar + h * float(rows) / n, gold);
     }
   }
 
@@ -2419,7 +2453,7 @@ int DocumentMenu::hintAt(const Point& pos) const {
 
 int DocumentMenu::hoveredHintMarker() const {
   // pins, the waypoint, the picker, popups and the quest list come first: a hint marker never takes their pointer
-  if(popupOpen() || questHover != QuestNone || dragging || hoverPin >= 0 || hoverWaypoint ||
+  if(popupOpen() || listHover.onPanel() || dragging || hoverPin >= 0 || hoverWaypoint ||
      pickerCellAt(mousePos) >= 0)
     return -1;
   return hintAt(mousePos);

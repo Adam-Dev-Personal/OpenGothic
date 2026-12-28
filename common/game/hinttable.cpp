@@ -69,6 +69,15 @@ static bool isLowerHex(std::string_view s) {
   return true;
   }
 
+static bool isLogId(std::string_view s) {
+  if(s.size() != 12 || s.substr(0, 4) != "LOG_")
+    return false;
+  for(char c : s.substr(4))
+    if(!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')))
+      return false;
+  return true;
+  }
+
 static std::vector<std::string_view> split(std::string_view s, char sep) {
   std::vector<std::string_view> ret;
   for(size_t start = 0;;) {
@@ -82,6 +91,7 @@ static std::vector<std::string_view> split(std::string_view s, char sep) {
 
 void HintTable::clear() {
   hints.clear();
+  notes.clear();
   rows = 0;
   }
 
@@ -107,6 +117,35 @@ size_t HintTable::readLinks(const std::vector<std::string_view>& lines) {
       }
     }
   return size_t(std::count_if(hints.begin(), hints.end(), [](const Hint& h) { return !h.quests.empty(); }));
+  }
+
+// As the quest links: a malformed line, or a second one for the same entry and world, is skipped as a whole.
+size_t HintTable::readNotes(const std::vector<std::string_view>& lines) {
+  for(auto ln : lines) {
+    if(ln.substr(0, NoteTag.size()) != NoteTag)
+      continue;
+    const auto c = split(ln, '\t');
+    if(c.size() < 4 || c[0] != NoteTag || !isLogId(c[1]) || !isWorld(c[2]))
+      continue;
+    Row row;
+    row.world = std::string(c[2]);
+    for(size_t i = 3; i < c.size(); ++i)
+      if(isKey(c[i]) && std::find(row.targets.begin(), row.targets.end(), c[i]) == row.targets.end())
+        row.targets.emplace_back(c[i]);
+    if(row.targets.size() + 3 != c.size())
+      continue;
+    auto it =
+      std::lower_bound(notes.begin(), notes.end(), c[1], [](const Hint& h, std::string_view v) { return h.id < v; });
+    if(it == notes.end() || it->id != c[1]) {
+      Hint h;
+      h.id     = std::string(c[1]);
+      h.source = Source::Log;
+      it       = notes.insert(it, std::move(h));
+      }
+    if(std::none_of(it->rows.begin(), it->rows.end(), [&row](const Row& r) { return r.world == row.world; }))
+      it->rows.push_back(std::move(row));
+    }
+  return notes.size();
   }
 
 HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view gothicDatSha) {
@@ -216,6 +255,7 @@ HintTable::LoadResult HintTable::parse(std::string_view text, std::string_view g
   ret.count    = rows;
   ret.rejected = rejected;
   ret.linked   = readLinks(lines);
+  ret.notes    = readNotes(lines);
   return ret;
   }
 
@@ -253,6 +293,12 @@ const HintTable::Hint* HintTable::find(std::string_view id) const {
   auto it =
     std::lower_bound(hints.begin(), hints.end(), id, [](const Hint& h, std::string_view v) { return h.id < v; });
   return it != hints.end() && it->id == id ? &*it : nullptr;
+  }
+
+const HintTable::Hint* HintTable::findNote(std::string_view id) const {
+  auto it =
+    std::lower_bound(notes.begin(), notes.end(), id, [](const Hint& h, std::string_view v) { return h.id < v; });
+  return it != notes.end() && it->id == id ? &*it : nullptr;
   }
 
 const HintTable::Row* HintTable::rowFor(const Hint& h, std::string_view worldKey) {

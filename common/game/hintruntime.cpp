@@ -145,6 +145,7 @@ static const LoadedTable& loadedTable() {
         t.status.rows     = r.count;
         t.status.rejected = r.rejected;
         t.status.linked   = r.linked;
+        t.status.notes    = r.notes;
         }
       }
     catch(...) {
@@ -154,12 +155,14 @@ static const LoadedTable& loadedTable() {
       t.status.rows     = 0;
       t.status.rejected = 0;
       t.status.linked   = 0;
+      t.status.notes    = 0;
       }
     if(t.status.loaded && t.status.rejected > 0)
       Log::i("hints: on, ", t.status.rows, " rows, ", t.status.rejected, " rejected, ", t.status.linked,
-             " hints with a quest (", t.status.path, ")");
+             " hints with a quest, ", t.status.notes, " journal notes (", t.status.path, ")");
     else if(t.status.loaded)
-      Log::i("hints: on, ", t.status.rows, " rows, ", t.status.linked, " hints with a quest (", t.status.path, ")");
+      Log::i("hints: on, ", t.status.rows, " rows, ", t.status.linked, " hints with a quest, ", t.status.notes,
+             " journal notes (", t.status.path, ")");
     else
       Log::i("hints: off, ", t.status.reason, " (", t.status.path, ")");
     return t;

@@ -17,6 +17,7 @@
 | 3 | L15-H2 | done | dialog hints: a line or log entry that tells you where something is shows "Hint unlocked" and opens the map |
 | 3 | L15-H3 | done | the hint's target is marked on the map |
 | 3 | L25-T1 | done | quest list on the map: track a quest to see its hints |
+| 3 | L32-T1 | done | general information on the map: track a journal topic (traders, teachers) to see its people |
 
 Details on this page may change while the feature is built; the page is updated with each phase.
 
@@ -124,7 +125,7 @@ Details on this page may change while the feature is built; the page is updated 
 
 *(L25-T1)*
 
-- On the left of the map is a list of your **running quests**, newest first. Finished, failed and obsolete quests and general notes are not in it.
+- On the left of the map is a list of your **running quests**, newest first. Finished, failed and obsolete quests are not in it; general notes have [their own list](#general-information) below.
 - **Click a quest to track it.** Its row turns gold and the map marks the hints you have heard for it: markers and tinted areas, as described above. Click another quest to switch; click the tracked one again to stop. You track one quest at a time.
 - The right side of each row says what to expect: a **number** = that many hints show in this world; **elsewhere** = its hints are about another world; **no hints** (dimmed) = you have heard none that belong to it. You can track such a quest too; the map then marks nothing until you hear a hint.
 - Click the **Quests** title to fold the list; folded, it names the tracked quest. Click again to unfold it. The game remembers this until you quit.
@@ -134,6 +135,19 @@ Details on this page may change while the feature is built; the page is updated 
 - When the tracked quest is finished or fails, tracking stops by itself.
 - The tracked quest is saved with each save game. Saves from before this feature start without one.
 - Everything else on the map (people, quest rings, chests, zones, pins, the waypoint) does not depend on the tracked quest.
+
+### General information
+
+*(L32-T1)*
+
+- Below the quests is a second list, **General information**: the topics of your journal's general notes that are about people or places, such as the traders or teachers of a town, newest first.
+- **Click a topic to track it.** The map then marks everyone your own entries under that topic are about, with the same markers as hints. Somebody you have not learned about yet is never shown, and a topic appears only once you have such an entry.
+- You track **one thing at a time**, a quest or a topic: choosing one ends the other. Click the tracked one again to stop.
+- The **number** on the right is how many of your entries point to something in this world; **elsewhere** = only to other worlds.
+- A person is marked where they are now. Somebody who is dead or not in this world gets no marker.
+- Both lists fold on their own with a click on their title and scroll on their own. When there is little room they share it.
+- The tracked topic is saved with each save game, like a tracked quest. An older version of the game ignores it.
+- Topics that only explain something (a language, a recipe, what a skill does) are not listed. The links come from the installed hint list (`hints.tsv`); without it, or with an older one, the list stays empty.
 
 ## Saves and pins
 
@@ -158,9 +172,10 @@ Details on this page may change while the feature is built; the page is updated 
 | M | open the map of the current world; press again to close it | 1 |
 | Esc, M, Tab (inventory key) | close the map (Esc first closes an open dialog, menu or icon bar, then steps back out of a zoom or a city map, see below) | 1, L15-T3, L15-T4 |
 | Right click | open the context menu: **Pin** or **Waypoint** on an empty spot, **Remove pin** on a pin, **Remove waypoint** on the waypoint. It never closes the map | L15-T3 |
-| Mouse wheel | zoom in / out around the pointer (whole map up to 4x); over the quest list: scroll it | T14, L25-T1 |
+| Mouse wheel | zoom in / out around the pointer (whole map up to 4x); over one of the lists on the left: scroll it | T14, L25-T1, L32-T1 |
 | Left click on a quest in the list | track it; on the tracked quest: stop tracking | L25-T1 |
-| Left click on the **Quests** title | fold or unfold the list | L25-T1 |
+| Left click on a topic under **General information** | track it; on the tracked topic: stop tracking | L32-T1 |
+| Left click on the **Quests** or **General information** title | fold or unfold that list | L25-T1, L32-T1 |
 | +, - | zoom in / out around the middle of the map | T14 |
 | Left button held and dragged | move the zoomed map (a movement of more than a few pixels; shorter is a click) | T14 |
 | Home, double click on empty parchment | show the whole map again: no zoom, no highlight, back from a city map to the world map | T14, L15-T4 |
@@ -230,5 +245,5 @@ There is no menu entry yet; change it in `Gothic.ini`.
 - Which quests a hint belongs to is worked out from the game's scripts: the quest that is started or gets a log entry in the same conversation step. Hints without such a link never show for a quest, even if they would help with one.
 - Quest rings need the person's name as it appears on screen: quests that call someone only by a title or nickname ("the innkeeper") or by a German genitive ("Hakons Laden") ring nobody. Common names such as Bauer, Wache, Guard or Mercenary, names shorter than four letters, and names two people in the world share never get a ring. Matching uses the language of your game. Nothing about quest rings is saved; they are worked out from your quest log.
 
-Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map), [D-035](../tech/decisions.md#d-035-the-map-shows-the-hints-of-one-tracked-quest).
+Decisions: [D-005](../tech/decisions.md#d-005-world-map-with-fog-of-war-pins-and-markers), [D-011](../tech/decisions.md#d-011-map-view-without-a-map-item-read-from-the-items-script), [D-014](../tech/decisions.md#d-014-fog-of-war-cells-in-an-optional-save-entry), [D-015](../tech/decisions.md#d-015-own-map-pins-in-world-coordinates-and-an-optional-save-entry), [D-019](../tech/decisions.md#d-019-map-zoom-and-pan-as-a-view-transform-zoom-scaled-pins-fog-masked-by-the-map-texture), [D-020](../tech/decisions.md#d-020-map-zones-from-a-generated-table-discovered-on-entry), [D-021](../tech/decisions.md#d-021-npc-tags-on-the-map-by-instance-name-from-dialogs-and-focus), [D-022](../tech/decisions.md#d-022-map-chests-touched-chests-stored-by-id-lock-and-items-read-live), [D-023](../tech/decisions.md#d-023-quest-npcs-on-the-map-tagged-npcs-named-in-running-missions-matched-live), [D-024](../tech/decisions.md#d-024-map-sidecar-files-pins-shared-per-playthrough-atomic-saves), [D-025](../tech/decisions.md#d-025-dialog-hint-table-generated-locally-ids-only-bound-to-gothicdat), [D-027](../tech/decisions.md#d-027-dialog-hints-at-runtime-lazy-table-one-record-per-hint-banner-then-paused-map), [D-035](../tech/decisions.md#d-035-the-map-shows-the-hints-of-one-tracked-quest), [D-036](../tech/decisions.md#d-036-journal-topics-show-their-people-on-the-map).
 - Unveiled people ([Map items unveil friendly people](#phase-3-automatic-markers)) are only known for the world you are in; other worlds show them once you are there. Every person is marked separately, so a crowded area shows many markers. Nothing about unveiling is saved, so saves and older versions are unaffected.
